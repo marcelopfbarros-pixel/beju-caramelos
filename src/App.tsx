@@ -920,6 +920,10 @@ export const App: React.FC = () => {
     if (!target) return;
     if (target.status !== 'PENDENTE' && target.status !== 'CANCELADO' && !forceCancelFirst) return;
 
+    if (target.status === 'ENTREGUE') {
+      await syncOrderDeliveryStock(target, 'ENTREGUE', 'CANCELADO');
+    }
+
     setOrders(prev => prev.filter(o => o.id !== orderId));
     setFinancialRecords(prev => prev.filter(r => r.pedidoId !== orderId));
     setSelectedOrder(prev => (prev?.id === orderId ? undefined : prev));
@@ -1143,6 +1147,18 @@ export const App: React.FC = () => {
   const handleRestoreFullBackup = (data: FullBackupPayload) => {
     if (data.units && data.units.length > 0) setUnits(data.units);
     if (data.categories && data.categories.length > 0) setCategories(data.categories);
+    if (data.digitalMenus && data.digitalMenus.length > 0) {
+      setDigitalMenus(data.digitalMenus);
+      if (isSupabaseOnline) {
+        void Promise.all(
+          data.digitalMenus.map(menu =>
+            SupabaseService.saveDigitalMenu(menu).catch(err =>
+              console.error('Erro ao restaurar cardápio digital:', err)
+            )
+          )
+        );
+      }
+    }
     if (data.products && data.products.length > 0) setProducts(data.products);
     if (data.orders && data.orders.length > 0) setOrders(data.orders);
     if (data.stock && data.stock.length > 0) setStock(data.stock);

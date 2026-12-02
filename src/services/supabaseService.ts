@@ -31,6 +31,7 @@ import {
   ActivityNoticeSeverity
 } from '../types';
 import { decodePaymentInstructions, encodePaymentInstructions } from '../utils/paymentStatus';
+import { extractLocalDateYyyyMmDd } from '../utils/deliveryTimeRange';
 
 export class SupabaseService {
   static isConfigured(): boolean {
@@ -2106,14 +2107,54 @@ export class SupabaseService {
   ): Promise<{ deletedEntriesCount: number }> {
     if (!this.isConfigured()) return { deletedEntriesCount: 0 };
 
-    // 1. Server-side integrity guard: never delete a batch with reconciled/linked entries
+    // 1. Server-side integrity guard: never delete a batch with reconciled/linked entries or closed periods
     const { data: batchRows, error: fetchErr } = await supabase!
       .from('extrato_lancamentos')
-      .select('id, status')
+      .select('id, status, competencia')
       .eq('lote_id', loteId);
     if (fetchErr) throw fetchErr;
 
     const entries = batchRows || [];
+    const touchedCompetencias = new Set<string>();
+    entries.forEach(r => {
+      const comp = r.competencia ? String(r.competencia).trim() : '';
+      if (/^\d{4}-\d{2}$/.test(comp)) touchedCompetencias.add(comp);
+    });
+
+    if (touchedCompetencias.size === 0) {
+      const { data: batchHeader, error: headerErr } = await supabase!
+        .from('extratos_importados')
+        .select('periodo_inicio, periodo_fim, created_at')
+        .eq('id', loteId)
+        .maybeSingle();
+      if (headerErr) throw headerErr;
+      if (batchHeader) {
+        const candidates = [
+          extractLocalDateYyyyMmDd(batchHeader.periodo_inicio ? String(batchHeader.periodo_inicio) : '').slice(0, 7),
+          extractLocalDateYyyyMmDd(batchHeader.periodo_fim ? String(batchHeader.periodo_fim) : '').slice(0, 7),
+          extractLocalDateYyyyMmDd(batchHeader.created_at ? String(batchHeader.created_at) : '').slice(0, 7),
+        ];
+        candidates.forEach(c => {
+          if (/^\d{4}-\d{2}$/.test(c)) touchedCompetencias.add(c);
+        });
+      }
+    }
+
+    if (touchedCompetencias.size > 0) {
+      const { data: lockedPeriods, error: lockErr } = await supabase!
+        .from('conciliacao_periodos_fechados')
+        .select('competencia, status')
+        .in('competencia', Array.from(touchedCompetencias))
+        .eq('status', 'FECHADO');
+      if (lockErr) throw lockErr;
+      if ((lockedPeriods || []).length > 0) {
+        const months = (lockedPeriods || []).map(p => String(p.competencia)).join(', ');
+        throw new Error(
+          `Não é possível excluir este lote pois a competência ${months} está fechada. Reabra o período primeiro.`
+        );
+      }
+    }
+
     const hasReconciledStatus = entries.some(
       r => r.status === 'CONCILIADO' || r.status === 'PARCIAL'
     );

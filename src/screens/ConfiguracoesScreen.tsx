@@ -330,6 +330,7 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
       return {
         units,
         categories,
+        digitalMenus,
         products,
         orders,
         stock,
@@ -347,6 +348,7 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
     const [
       dbUnits,
       dbCats,
+      dbDigitalMenus,
       dbProds,
       dbOrders,
       dbStock,
@@ -361,6 +363,7 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
     ] = await Promise.all([
       SupabaseService.getUnits().catch(() => units),
       SupabaseService.getCategories().catch(() => categories),
+      SupabaseService.getDigitalMenus().catch(() => digitalMenus),
       SupabaseService.getProducts().catch(() => products),
       SupabaseService.getOrders().catch(() => orders),
       SupabaseService.getStock().catch(() => stock),
@@ -377,6 +380,7 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
     return {
       units: dbUnits.length ? dbUnits : units,
       categories: dbCats.length ? dbCats : categories,
+      digitalMenus: dbDigitalMenus.length ? dbDigitalMenus : digitalMenus,
       products: dbProds.length ? dbProds : products,
       orders: dbOrders.length ? dbOrders : orders,
       stock: dbStock.length ? dbStock : stock,
@@ -395,6 +399,7 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
     const totalRecords =
       (payload.units?.length || 0) +
       (payload.categories?.length || 0) +
+      (payload.digitalMenus?.length || 0) +
       (payload.products?.length || 0) +
       (payload.orders?.length || 0) +
       (payload.stock?.length || 0) +
@@ -443,7 +448,8 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
         payload.financialChannels || [],
         payload.stockMovements || [],
         payload.appConfigs || {},
-        payload.deliveryFeeZones || []
+        payload.deliveryFeeZones || [],
+        payload.digitalMenus || []
       );
       recordBackupMeta('XLSX', payload);
     } finally {

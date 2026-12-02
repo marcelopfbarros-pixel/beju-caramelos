@@ -135,6 +135,7 @@ export function formatUnitAddress(unit?: StoreUnit): string {
 }
 
 export function isPixPaymentPending(order: Partial<Order>): boolean {
+  if (order.status === 'CANCELADO' || order.status === 'ENTREGUE') return false;
   const method = (order.formaPagamento || '').trim().toLowerCase();
   return method === 'pix' && getEffectivePaymentStatus(order) !== 'PAGO';
 }

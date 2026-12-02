@@ -143,6 +143,13 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
   }, [urlUnitId, selectedUnitId]);
 
   useEffect(() => {
+    if (urlUnitId) return;
+    if (storeUnits.length > 0 && !storeUnits.some(u => u.id === selectedUnitId)) {
+      setSelectedUnitId(storeUnits[0].id);
+    }
+  }, [urlUnitId, storeUnits, selectedUnitId]);
+
+  useEffect(() => {
     if (urlMenu && selectedMenuId !== urlMenu.id) {
       setSelectedMenuId(urlMenu.id);
     }
@@ -161,10 +168,10 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
   const activeProducts = useMemo(
     () =>
       filterProductsForCardapio(products, {
-        unitId: selectedUnitId,
+        unitId: currentSellingUnit?.id || selectedUnitId,
         menuId: activeMenu?.id || null
       }),
-    [products, selectedUnitId, activeMenu]
+    [products, currentSellingUnit?.id, selectedUnitId, activeMenu]
   );
 
   const categoryMap = useMemo(

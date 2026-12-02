@@ -3,6 +3,7 @@ import {
   ReconciliationPeriodLock,
   StatementImportBatch,
 } from '../types';
+import { extractLocalDateYyyyMmDd } from './deliveryTimeRange';
 
 export interface BatchCompetenceSummary {
   batch: StatementImportBatch;
@@ -34,9 +35,9 @@ export function summarizeBatchForCompetence(
   const belongsToCompetencia =
     batchEntries.some(s => s.competencia === competencia) ||
     (batchEntries.length === 0 &&
-      (batch.periodoInicio?.slice(0, 7) === competencia ||
-        batch.periodoFim?.slice(0, 7) === competencia ||
-        batch.createdAt?.slice(0, 7) === competencia));
+      (extractLocalDateYyyyMmDd(batch.periodoInicio).slice(0, 7) === competencia ||
+        extractLocalDateYyyyMmDd(batch.periodoFim).slice(0, 7) === competencia ||
+        extractLocalDateYyyyMmDd(batch.createdAt).slice(0, 7) === competencia));
 
   let pendentesCount = 0;
   let ignoradosCount = 0;

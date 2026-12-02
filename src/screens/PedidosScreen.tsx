@@ -2293,7 +2293,7 @@ ${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
                         setShowCustomerSuggestions(true);
                       }}
                       iconClassName="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                      inputClassName="w-full bg-white border border-slate-300 rounded-lg pl-8 pr-8 py-1.5 sm:py-2 focus:outline-none focus:border-brand-500"
+                      inputClassName="w-full bg-white border border-slate-300 rounded-lg pl-8 pr-8 py-1.5 sm:py-2 focus:outline-none focus:border-brand-500 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                     />
                     {!isCanceledOrderModal && showCustomerSuggestions && (() => {
                       const query = (editingOrder.clienteNome || '').trim().toLowerCase();
@@ -2851,7 +2851,7 @@ ${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
                           }
                         }
                       }}
-                      inputClassName="w-full bg-white border border-slate-300 rounded-lg pl-8 pr-8 py-1.5 sm:py-2 text-xs font-medium text-slate-800 focus:outline-none focus:border-brand-500"
+                      inputClassName="w-full bg-white border border-slate-300 rounded-lg pl-8 pr-8 py-1.5 sm:py-2 text-xs font-medium text-slate-800 focus:outline-none focus:border-brand-500 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                       clearButtonClassName="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
                     />
 

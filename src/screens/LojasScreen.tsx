@@ -1166,7 +1166,7 @@ export const LojasScreen: React.FC<LojasScreenProps> = ({
                 value={unitProductSearch}
                 onChange={setUnitProductSearch}
                 placeholder="Buscar produto por nome ou SKU..."
-                className="flex-1"
+                className="flex-1 min-w-0"
                 inputClassName="w-full pl-8 pr-8 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:outline-none focus:border-brand-500"
               />
               <button
@@ -1534,7 +1534,7 @@ export const LojasScreen: React.FC<LojasScreenProps> = ({
       )}
 
       {replenishmentSuccessMsg && (
-        <div className="fixed bottom-5 right-5 z-50 bg-sky-600 text-white px-4 py-2.5 rounded-xl shadow-lg text-xs font-bold flex items-center gap-2 print:hidden">
+        <div className="fixed bottom-4 left-3 right-3 sm:left-auto sm:right-5 sm:bottom-5 z-50 bg-sky-600 text-white px-4 py-2.5 rounded-xl shadow-lg text-xs font-bold flex items-center gap-2 print:hidden">
           <CheckCircle className="w-4 h-4 shrink-0" />
           <span>{replenishmentSuccessMsg}</span>
         </div>

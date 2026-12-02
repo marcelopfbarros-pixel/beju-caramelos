@@ -24,7 +24,7 @@ export const SearchInput: React.FC<SearchInputProps> = ({
   placeholder = 'Buscar...',
   ariaLabel,
   className = '',
-  inputClassName = 'w-full h-9 pl-9 pr-8 py-0 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-500 shadow-2xs',
+  inputClassName = 'w-full h-9 pl-9 pr-8 py-0 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-500 shadow-2xs disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed',
   iconClassName = 'w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none',
   clearButtonClassName = 'absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer',
   disabled = false,

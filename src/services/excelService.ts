@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { Order, Product, Category, StoreUnit, StockItem, StockMovement, Customer, ProductionOrder, UserProfile, OrderFinancialRecord, FinancialPaymentChannel } from '../types';
+import { Order, Product, Category, DigitalMenu, StoreUnit, StockItem, StockMovement, Customer, ProductionOrder, UserProfile, OrderFinancialRecord, FinancialPaymentChannel } from '../types';
 import { formatDeliveryTimeRange } from '../utils/deliveryTimeRange';
 import { formatCurrencyBR } from '../components/CurrencyInput';
 import { isLowStockItem } from '../utils/stockAvailability';
@@ -7,6 +7,7 @@ import { isLowStockItem } from '../utils/stockAvailability';
 export interface FullBackupPayload {
   units?: StoreUnit[];
   categories?: Category[];
+  digitalMenus?: DigitalMenu[];
   products?: Product[];
   orders?: Order[];
   stock?: StockItem[];
@@ -45,6 +46,7 @@ function countBackupRecords(payload: FullBackupPayload): number {
   return (
     (payload.units?.length || 0) +
     (payload.categories?.length || 0) +
+    (payload.digitalMenus?.length || 0) +
     (payload.products?.length || 0) +
     (payload.orders?.length || 0) +
     (payload.stock?.length || 0) +
@@ -200,7 +202,8 @@ export class ExcelService {
     financialChannels: FinancialPaymentChannel[] = [],
     stockMovements: StockMovement[] = [],
     appConfigs: Record<string, unknown> = {},
-    deliveryFeeZones: Array<Record<string, unknown>> = []
+    deliveryFeeZones: Array<Record<string, unknown>> = [],
+    digitalMenus: DigitalMenu[] = []
   ): void {
     const wb = XLSX.utils.book_new();
 
@@ -237,7 +240,9 @@ export class ExcelService {
       'Unidade': p.unidade,
       'Tempo Produção (min)': p.tempoProducaoMinutos,
       'Foto URL': p.fotoUrl,
-      'Ativo': p.ativo ? 'SIM' : 'NÃO'
+      'Ativo': p.ativo ? 'SIM' : 'NÃO',
+      'Cardápio Unidades JSON': JSON.stringify(p.cardapioUnidades || []),
+      'Cardápio IDs JSON': JSON.stringify(p.cardapioIds || [])
     })));
     XLSX.utils.book_append_sheet(wb, wsProds, 'Produtos');
 
@@ -389,6 +394,20 @@ export class ExcelService {
     );
     XLSX.utils.book_append_sheet(wb, wsDeliveryZones, 'Taxas_Entrega_Bairros');
 
+    // 14. Aba Cardápios Digitais Personalizados
+    const wsMenus = XLSX.utils.json_to_sheet(
+      digitalMenus.map(m => ({
+        'ID': m.id,
+        'Slug': m.slug,
+        'Nome': m.nome,
+        'Descrição': m.descricao || '',
+        'Ordem': m.ordem,
+        'Ativo': m.ativo ? 'SIM' : 'NÃO',
+        'Criado Em': m.createdAt || ''
+      }))
+    );
+    XLSX.utils.book_append_sheet(wb, wsMenus, 'Cardapios_Digitais');
+
     XLSX.writeFile(wb, `Beju_Caramelos_Backup_Completo_${new Date().toISOString().slice(0, 10)}.xlsx`);
   }
 
@@ -444,6 +463,7 @@ export class ExcelService {
     const expectedKeys: Array<keyof FullBackupPayload> = [
       'units',
       'categories',
+      'digitalMenus',
       'products',
       'orders',
       'stock',
@@ -464,6 +484,7 @@ export class ExcelService {
     const result: FullBackupPayload = {
       units: Array.isArray(dataObj.units) ? dataObj.units : undefined,
       categories: Array.isArray(dataObj.categories) ? dataObj.categories : undefined,
+      digitalMenus: Array.isArray(dataObj.digitalMenus) ? dataObj.digitalMenus : undefined,
       products: Array.isArray(dataObj.products) ? dataObj.products : undefined,
       orders: Array.isArray(dataObj.orders) ? dataObj.orders : undefined,
       stock: Array.isArray(dataObj.stock) ? dataObj.stock : undefined,
@@ -514,17 +535,40 @@ export class ExcelService {
 
     if (wb.SheetNames.includes('Produtos')) {
       const raw = XLSX.utils.sheet_to_json(wb.Sheets['Produtos']) as any[];
-      result.products = raw.map(r => ({
-        id: String(r['ID'] || `p-${Date.now()}`),
-        sku: String(r['SKU'] || ''),
-        descricao: String(r['Descrição'] || ''),
-        categoriaId: String(r['Categoria ID'] || 'cat-1'),
-        precoUnitario: Number(r['Preço Unitário (R$)'] || 0),
-        unidade: (r['Unidade'] || 'UN') as any,
-        tempoProducaoMinutos: Number(r['Tempo Produção (min)'] || 30),
-        fotoUrl: String(r['Foto URL'] || ''),
-        ativo: String(r['Ativo'] || 'SIM').toUpperCase() === 'SIM'
-      }));
+      result.products = raw.map(r => {
+        const prod: Product = {
+          id: String(r['ID'] || `p-${Date.now()}`),
+          sku: String(r['SKU'] || ''),
+          descricao: String(r['Descrição'] || ''),
+          categoriaId: String(r['Categoria ID'] || 'cat-1'),
+          precoUnitario: Number(r['Preço Unitário (R$)'] || 0),
+          unidade: (r['Unidade'] || 'UN') as any,
+          tempoProducaoMinutos: Number(r['Tempo Produção (min)'] || 30),
+          fotoUrl: String(r['Foto URL'] || ''),
+          ativo: String(r['Ativo'] || 'SIM').toUpperCase() === 'SIM'
+        };
+        if (r['Cardápio Unidades JSON'] !== undefined && r['Cardápio Unidades JSON'] !== '') {
+          try {
+            const parsed = JSON.parse(String(r['Cardápio Unidades JSON']));
+            if (Array.isArray(parsed)) {
+              prod.cardapioUnidades = parsed.map(String);
+            }
+          } catch {
+            // keep omitted for backward compatibility
+          }
+        }
+        if (r['Cardápio IDs JSON'] !== undefined && r['Cardápio IDs JSON'] !== '') {
+          try {
+            const parsed = JSON.parse(String(r['Cardápio IDs JSON']));
+            if (Array.isArray(parsed)) {
+              prod.cardapioIds = parsed.map(String);
+            }
+          } catch {
+            // keep omitted for backward compatibility
+          }
+        }
+        return prod;
+      });
     }
 
     if (wb.SheetNames.includes('Pedidos')) {
@@ -710,6 +754,19 @@ export class ExcelService {
           : null,
         ativo: String(r['Ativo'] || 'SIM').toUpperCase() === 'SIM',
         created_at: r['Criado Em'] ? String(r['Criado Em']) : undefined
+      }));
+    }
+
+    if (wb.SheetNames.includes('Cardapios_Digitais')) {
+      const raw = XLSX.utils.sheet_to_json(wb.Sheets['Cardapios_Digitais']) as any[];
+      result.digitalMenus = raw.map(r => ({
+        id: String(r['ID'] || `menu-${Date.now()}`),
+        slug: String(r['Slug'] || ''),
+        nome: String(r['Nome'] || 'Cardápio'),
+        descricao: r['Descrição'] ? String(r['Descrição']) : undefined,
+        ordem: Number(r['Ordem'] || 0),
+        ativo: String(r['Ativo'] || 'SIM').toUpperCase() === 'SIM',
+        createdAt: r['Criado Em'] ? String(r['Criado Em']) : undefined
       }));
     }
 

@@ -457,7 +457,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div
               role="tooltip"
               style={{ top: hoveredAviso.top, left: hoveredAviso.left }}
-              className={`fixed z-[80] pointer-events-none w-72 sm:w-80 rounded-2xl bg-white border-2 ${borderAccent} shadow-2xl p-3.5 space-y-2 animate-in fade-in duration-100`}
+              className={`fixed z-[65] pointer-events-none w-72 sm:w-80 max-h-[calc(100dvh-24px)] overflow-y-auto rounded-2xl bg-white border-2 ${borderAccent} shadow-2xl p-3.5 space-y-2 animate-in fade-in duration-100`}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${pillAccent}`}>

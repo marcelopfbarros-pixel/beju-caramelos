@@ -405,6 +405,7 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
           <select
             value={labelFormat}
             onChange={(e) => setLabelFormat(e.target.value as 'A4361' | '6181')}
+            aria-label="Formato da etiqueta"
             className="h-8 bg-white border border-rose-200 text-rose-800 rounded-lg px-2.5 py-0 text-xs font-semibold"
             title="Padrão de Etiqueta Pimaco / Avery"
           >
