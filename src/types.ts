@@ -37,6 +37,16 @@ export interface Category {
   ativo: boolean;
 }
 
+export interface DigitalMenu {
+  id: string;
+  slug: string;
+  nome: string;
+  descricao?: string;
+  ativo: boolean;
+  ordem: number;
+  createdAt?: string;
+}
+
 export interface Product {
   id: string;
   sku: string;
@@ -47,6 +57,8 @@ export interface Product {
   categoriaId: string;
   tempoProducaoMinutos: number;
   ativo: boolean;
+  cardapioUnidades?: string[];
+  cardapioIds?: string[];
 }
 
 export interface OrderItem {
@@ -84,6 +96,7 @@ export interface Order {
   instrucoesPagamento?: string;
   observacoes?: string;
   detalheEntrega?: string;
+  motivoCancelamento?: string;
   itens: OrderItem[];
 }
 
@@ -294,4 +307,32 @@ export interface ReconciliationPeriodLock {
   reabertoPor?: string;
   reabertoEm?: string;
   resumoSnapshot?: Record<string, unknown>;
+}
+
+export type ActivityNoticeType =
+  | 'PEDIDO_CANCELADO'
+  | 'PEDIDO_EXCLUIDO'
+  | 'NOVO_USUARIO'
+  | 'USUARIO_STATUS'
+  | 'PEDIDO_ATRASADO'
+  | 'ESTOQUE_FALTA'
+  | 'PEDIDO_GRANDE'
+  | 'PEDIDO_REPOSICAO'
+  | 'PRODUCAO_CANCELADA'
+  | 'NF_PENDENTE'
+  | 'OUTRO';
+
+export type ActivityNoticeSeverity = 'ALERTA' | 'DESTAQUE' | 'INFO';
+
+export interface ActivityNoticeEvent {
+  id: string;
+  tipo: ActivityNoticeType;
+  severidade: ActivityNoticeSeverity;
+  titulo: string;
+  mensagem: string;
+  atorNome: string;
+  unidadeId?: string;
+  referenciaId?: string;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
 }

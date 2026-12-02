@@ -3,6 +3,7 @@ import { StoreUnit, Product, Category, StockItem, Order } from '../types';
 import { Building2, Plus, Phone, MapPin, X, CheckCircle, Shield, Printer, LayoutGrid, List, Layers, Filter, Search, Loader2, ClipboardList, AlertTriangle, ChevronDown, ChevronRight, RefreshCw } from 'lucide-react';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
+import { SearchInput } from '../components/SearchInput';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
 import { canManageUnits, UserRole } from '../utils/permissions';
 import {
@@ -506,16 +507,11 @@ export const LojasScreen: React.FC<LojasScreenProps> = ({
         </div>
 
         <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 w-full md:flex-1 md:min-w-[140px] md:max-w-xs">
-          <div className="relative w-full">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Buscar por nome, código ou cidade..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full h-9 pl-9 pr-3 py-0 bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-brand-500 shadow-2xs"
-            />
-          </div>
+          <SearchInput
+            value={searchTerm}
+            onChange={setSearchTerm}
+            placeholder="Buscar por nome, código ou cidade..."
+          />
         </div>
       </div>
 
@@ -1166,16 +1162,13 @@ export const LojasScreen: React.FC<LojasScreenProps> = ({
             </div>
 
             <div className="px-6 py-3 border-b border-slate-100 flex items-center gap-2">
-              <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={unitProductSearch}
-                  onChange={(e) => setUnitProductSearch(e.target.value)}
-                  placeholder="Buscar produto por nome ou SKU..."
-                  className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:outline-none focus:border-brand-500"
-                />
-              </div>
+              <SearchInput
+                value={unitProductSearch}
+                onChange={setUnitProductSearch}
+                placeholder="Buscar produto por nome ou SKU..."
+                className="flex-1"
+                inputClassName="w-full pl-8 pr-8 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:outline-none focus:border-brand-500"
+              />
               <button
                 type="button"
                 onClick={() => {

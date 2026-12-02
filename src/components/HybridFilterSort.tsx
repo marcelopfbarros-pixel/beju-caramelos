@@ -27,6 +27,11 @@ interface HybridFilterSortProps {
   onSecondFilterChange?: (value: string) => void;
   secondFilterOptions?: SelectOption[];
   secondFilterActive?: boolean;
+  thirdFilterLabel?: string;
+  thirdFilterValue?: string;
+  onThirdFilterChange?: (value: string) => void;
+  thirdFilterOptions?: SelectOption[];
+  thirdFilterActive?: boolean;
   sortValue: string;
   onSortChange: (value: string) => void;
   sortOptions: SelectOption[];
@@ -59,6 +64,11 @@ export const HybridFilterSort: React.FC<HybridFilterSortProps> = ({
   onSecondFilterChange,
   secondFilterOptions,
   secondFilterActive = false,
+  thirdFilterLabel = 'Filtro 3:',
+  thirdFilterValue,
+  onThirdFilterChange,
+  thirdFilterOptions,
+  thirdFilterActive = false,
   sortValue,
   onSortChange,
   sortOptions,
@@ -110,6 +120,17 @@ export const HybridFilterSort: React.FC<HybridFilterSortProps> = ({
           onChange: onSecondFilterChange,
           options: secondFilterOptions,
           active: secondFilterActive
+        }]
+      : []),
+    ...(thirdFilterOptions && onThirdFilterChange && thirdFilterValue !== undefined
+      ? [{
+          key: 'thirdFilter',
+          title: thirdFilterLabel,
+          icon: <Filter className={`w-3.5 h-3.5 shrink-0 ${thirdFilterActive ? 'text-blue-600' : 'text-emerald-600'}`} />,
+          value: thirdFilterValue,
+          onChange: onThirdFilterChange,
+          options: thirdFilterOptions,
+          active: thirdFilterActive
         }]
       : []),
     {

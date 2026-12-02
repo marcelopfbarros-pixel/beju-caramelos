@@ -13,6 +13,14 @@ import {
   stockReservationKey,
 } from './utils/stockAvailability';
 import { extractLocalDateYyyyMmDd } from './utils/deliveryTimeRange';
+import { AvisosPanel } from './components/AvisosPanel';
+import { formatCurrencyBR } from './components/CurrencyInput';
+import {
+  AvisoFeedItem,
+  LARGE_ORDER_MIN_QTY,
+  LARGE_ORDER_MIN_VALUE,
+  buildAvisosFeed,
+} from './utils/avisosFeed';
 
 const RightBar = lazy(() => import('./components/RightBar').then(m => ({ default: m.RightBar })));
 const PedidosScreen = lazy(() => import('./screens/PedidosScreen').then(m => ({ default: m.PedidosScreen })));
@@ -33,9 +41,13 @@ import {
   getWhatsAppAutomationSettings,
   formatStatusNotificationMessage,
   dispatchWhatsAppMessage,
-  normalizePhoneForWhatsApp
+  normalizePhoneForWhatsApp,
+  isPixPaymentPending,
+  resolveOrderPixKey
 } from './services/whatsappAutomationService';
 import {
+  Check,
+  Copy,
   MessageSquare,
   Send,
   X
@@ -43,6 +55,7 @@ import {
 import { 
   StoreUnit, 
   Category, 
+  DigitalMenu,
   Product, 
   Order, 
   OrderStatus,
@@ -59,13 +72,17 @@ import {
   CardapioThankYouConfig,
   FinancialPaymentChannel,
   OrderFinancialRecord,
-  PaymentStatus
+  PaymentStatus,
+  ActivityNoticeEvent,
+  ActivityNoticeSeverity,
+  ActivityNoticeType
 } from './types';
 
 export const App: React.FC = () => {
   // State from Local Storage / Database
   const [units, setUnits] = useState<StoreUnit[]>(() => AppStorage.getUnits());
   const [categories, setCategories] = useState<Category[]>(() => AppStorage.getCategories());
+  const [digitalMenus, setDigitalMenus] = useState<DigitalMenu[]>(() => AppStorage.getDigitalMenus());
   const [products, setProducts] = useState<Product[]>(() => AppStorage.getProducts());
   const [orders, setOrders] = useState<Order[]>(() =>
     SupabaseService.isConfigured() ? [] : AppStorage.getOrders()
@@ -213,6 +230,83 @@ export const App: React.FC = () => {
   const [selectedDeliveryIds, setSelectedDeliveryIds] = useState<string[]>([]);
   const [focusRoteiroSignal, setFocusRoteiroSignal] = useState<number>(0);
   const [isTutorialOpen, setIsTutorialOpen] = useState<boolean>(false);
+  const [isAvisosOpen, setIsAvisosOpen] = useState<boolean>(false);
+  const [avisosLastSeenAt, setAvisosLastSeenAt] = useState<string>(() => {
+    try {
+      return localStorage.getItem('juju_avisos_last_seen_at') || '1970-01-01T00:00:00.000Z';
+    } catch {
+      return '1970-01-01T00:00:00.000Z';
+    }
+  });
+  const [readAvisoIds, setReadAvisoIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('juju_avisos_read_ids');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === 'string').slice(-300)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const readAvisoIdSet = React.useMemo(() => new Set(readAvisoIds), [readAvisoIds]);
+  const [activityNotices, setActivityNotices] = useState<ActivityNoticeEvent[]>(() => {
+    if (SupabaseService.isConfigured()) return [];
+    try {
+      const raw = localStorage.getItem('juju_avisos_events_v1');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const actorNameRef = useRef<string>('Equipe');
+
+  const recordActivityNotice = useCallback(
+    async (input: {
+      tipo: ActivityNoticeType;
+      severidade?: ActivityNoticeSeverity;
+      titulo: string;
+      mensagem: string;
+      unidadeId?: string;
+      referenciaId?: string;
+      metadata?: Record<string, unknown>;
+    }) => {
+      const nowIso = new Date().toISOString();
+      const tempId = `aviso-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const localEvent: ActivityNoticeEvent = {
+        id: tempId,
+        tipo: input.tipo,
+        severidade: input.severidade || 'INFO',
+        titulo: input.titulo,
+        mensagem: input.mensagem,
+        atorNome: actorNameRef.current || 'Equipe',
+        unidadeId: input.unidadeId,
+        referenciaId: input.referenciaId,
+        metadata: input.metadata,
+        createdAt: nowIso,
+      };
+
+      setActivityNotices(prev => {
+        const next = [localEvent, ...prev].slice(0, 120);
+        if (!SupabaseService.isConfigured()) {
+          try {
+            localStorage.setItem('juju_avisos_events_v1', JSON.stringify(next));
+          } catch {
+            // ignore storage quota errors
+          }
+        }
+        return next;
+      });
+
+      if (SupabaseService.isConfigured()) {
+        const saved = await SupabaseService.logActivityNotice(localEvent);
+        if (saved) {
+          setActivityNotices(prev => prev.map(ev => (ev.id === tempId ? saved : ev)));
+        }
+      }
+    },
+    []
+  );
 
   const handleOpenRoteiroTool = useCallback(() => {
     setFocusRoteiroSignal(s => s + 1);
@@ -227,6 +321,7 @@ export const App: React.FC = () => {
     order: Order;
     status: OrderStatus;
   } | null>(null);
+  const [promptCopied, setPromptCopied] = useState(false);
 
   // Supabase Online Status & User Session
   const [isSupabaseOnline, setIsSupabaseOnline] = useState<boolean>(SupabaseService.isConfigured());
@@ -277,10 +372,11 @@ export const App: React.FC = () => {
   const loadPublicCatalogFromSupabase = useCallback(async () => {
     if (!SupabaseService.isConfigured()) return;
     try {
-      const [fetchedUnits, fetchedCats, fetchedProds, fetchedStock, fetchedReserved, dbIntro, dbThankYou] =
+      const [fetchedUnits, fetchedCats, fetchedMenus, fetchedProds, fetchedStock, fetchedReserved, dbIntro, dbThankYou] =
         await Promise.all([
           SupabaseService.getUnits(),
           SupabaseService.getCategories(),
+          SupabaseService.getDigitalMenus().catch(() => [] as DigitalMenu[]),
           SupabaseService.getProducts(),
           SupabaseService.getStock(),
           SupabaseService.getPublicReservedStock(),
@@ -290,6 +386,8 @@ export const App: React.FC = () => {
 
       if (fetchedUnits.length > 0) setUnits(fetchedUnits);
       setCategories(fetchedCats);
+      setDigitalMenus(fetchedMenus);
+      AppStorage.saveDigitalMenus(fetchedMenus);
       setProducts(fetchedProds);
       setStock(fetchedStock);
       setPublicReservedStock(fetchedReserved);
@@ -352,9 +450,14 @@ export const App: React.FC = () => {
         setUnits(fetchedUnits);
       }
 
-      // 2. Fetch Categories
-      const fetchedCats = await SupabaseService.getCategories();
+      // 2. Fetch Categories & Digital Menus
+      const [fetchedCats, fetchedMenus] = await Promise.all([
+        SupabaseService.getCategories(),
+        SupabaseService.getDigitalMenus().catch(() => [] as DigitalMenu[])
+      ]);
       setCategories(fetchedCats);
+      setDigitalMenus(fetchedMenus);
+      AppStorage.saveDigitalMenus(fetchedMenus);
 
       // 3. Fetch Products
       const fetchedProds = await SupabaseService.getProducts();
@@ -385,9 +488,13 @@ export const App: React.FC = () => {
         setUsers(fetchedUsers);
       }
 
-      // 9. Fetch Stock Movements
-      const fetchedMovements = await SupabaseService.getStockMovements();
+      // 9. Fetch Stock Movements & Activity Notices
+      const [fetchedMovements, fetchedNotices] = await Promise.all([
+        SupabaseService.getStockMovements(),
+        SupabaseService.getActivityNotices(7)
+      ]);
       setStockMovements(fetchedMovements);
+      setActivityNotices(fetchedNotices);
 
       // 9b. Fetch Financeiro (Meios de Pagamento & Conciliação/NF) apenas para ADMIN e GERENTE
       const storedProfile = AppStorage.getUserProfile();
@@ -730,12 +837,56 @@ export const App: React.FC = () => {
       await syncOrderDeliveryStock(newOrder, previousOrder?.status, newOrder.status);
     }
 
+    if (
+      newOrder.status === 'CANCELADO' &&
+      (!previousOrder ||
+        previousOrder.status !== 'CANCELADO' ||
+        previousOrder.motivoCancelamento !== newOrder.motivoCancelamento)
+    ) {
+      const reasonTxt = (newOrder.motivoCancelamento || '').trim();
+      void recordActivityNotice({
+        tipo: 'PEDIDO_CANCELADO',
+        severidade: 'ALERTA',
+        titulo: `Ih, melou o caramelo! Pedido ${newOrder.numeroPedido} cancelado`,
+        mensagem: reasonTxt
+          ? `${newOrder.clienteNome} (R$ ${formatCurrencyBR(newOrder.valorTotal)}) — Motivo: "${reasonTxt}"`
+          : `${newOrder.clienteNome} (R$ ${formatCurrencyBR(newOrder.valorTotal)})`,
+        unidadeId: newOrder.unidadeOrigemId,
+        referenciaId: newOrder.id,
+      });
+    } else if (!previousOrder) {
+      const isRep =
+        newOrder.numeroPedido.toUpperCase().startsWith('#REP-') ||
+        (newOrder.observacoes || '').includes('Reposição');
+      const totalQty = (newOrder.itens || []).reduce((s, i) => s + (Number(i.quantidade) || 0), 0);
+      if (isRep) {
+        void recordActivityNotice({
+          tipo: 'PEDIDO_REPOSICAO',
+          severidade: 'DESTAQUE',
+          titulo: `Alô ateliê! Reposição ${newOrder.numeroPedido} solicitada`,
+          mensagem: `${totalQty} unidade(s) para abastecer a loja ${units.find(u => u.id === newOrder.unidadeOrigemId)?.nome || ''}.`,
+          unidadeId: newOrder.unidadeOrigemId,
+          referenciaId: newOrder.id,
+        });
+      } else if (totalQty >= LARGE_ORDER_MIN_QTY || newOrder.valorTotal >= LARGE_ORDER_MIN_VALUE) {
+        void recordActivityNotice({
+          tipo: 'PEDIDO_GRANDE',
+          severidade: 'DESTAQUE',
+          titulo: `Encomendão no radar! ${newOrder.numeroPedido} de ${newOrder.clienteNome}`,
+          mensagem: `${totalQty} unidade(s) • R$ ${formatCurrencyBR(newOrder.valorTotal)} — capricha nos laços!`,
+          unidadeId: newOrder.unidadeOrigemId,
+          referenciaId: newOrder.id,
+        });
+      }
+    }
+
     if (statusChanged && !isCardapioDigitalOpen && !options?.skipWhatsAppNotification) {
       const waCfg = getWhatsAppAutomationSettings();
       if (waCfg.apiEnabled && waCfg.apiEndpointUrl.trim()) {
         const msg = formatStatusNotificationMessage(newOrder, newOrder.status, products, units, waCfg);
         dispatchWhatsAppMessage(newOrder.clienteTelefone, msg, waCfg);
       } else if (waCfg.autoPromptOnStatusChange) {
+        setPromptCopied(false);
         setStatusNotificationPrompt({ order: newOrder, status: newOrder.status });
       }
     }
@@ -751,6 +902,9 @@ export const App: React.FC = () => {
           )
         );
         setSelectedOrder(saved);
+        setStatusNotificationPrompt(prev =>
+          prev && prev.order.id === newOrder.id ? { ...prev, order: saved } : prev
+        );
       } catch (err) {
         console.error('Erro ao salvar pedido no Supabase:', err);
       } finally {
@@ -761,18 +915,29 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleDeleteOrder = async (orderId: string) => {
+  const handleDeleteOrder = async (orderId: string, forceCancelFirst = false) => {
     const target = orders.find(o => o.id === orderId);
-    if (!target || target.status !== 'PENDENTE') return;
+    if (!target) return;
+    if (target.status !== 'PENDENTE' && target.status !== 'CANCELADO' && !forceCancelFirst) return;
 
     setOrders(prev => prev.filter(o => o.id !== orderId));
+    setFinancialRecords(prev => prev.filter(r => r.pedidoId !== orderId));
     setSelectedOrder(prev => (prev?.id === orderId ? undefined : prev));
+
+    void recordActivityNotice({
+      tipo: 'PEDIDO_EXCLUIDO',
+      severidade: 'INFO',
+      titulo: `Pedido ${target.numeroPedido} removido da fila`,
+      mensagem: `${target.clienteNome} • Status anterior: ${target.status} (R$ ${formatCurrencyBR(target.valorTotal)}).`,
+      unidadeId: target.unidadeOrigemId,
+      referenciaId: target.id,
+    });
 
     if (isSupabaseOnline) {
       try {
-        await SupabaseService.deleteOrder(orderId);
+        await SupabaseService.deleteOrder(orderId, forceCancelFirst && target.status !== 'CANCELADO');
       } catch (err) {
-        console.error('Erro ao excluir pedido pendente no Supabase:', err);
+        console.error('Erro ao excluir pedido no Supabase:', err);
       }
     }
   };
@@ -786,6 +951,19 @@ export const App: React.FC = () => {
 
     if (targetOrder) {
       await syncOrderDeliveryStock(targetOrder, targetOrder.status, status);
+      if (status === 'CANCELADO' && targetOrder.status !== 'CANCELADO') {
+        const reasonTxt = (targetOrder.motivoCancelamento || '').trim();
+        void recordActivityNotice({
+          tipo: 'PEDIDO_CANCELADO',
+          severidade: 'ALERTA',
+          titulo: `Ih, melou o caramelo! Pedido ${targetOrder.numeroPedido} cancelado`,
+          mensagem: reasonTxt
+            ? `${targetOrder.clienteNome} (R$ ${formatCurrencyBR(targetOrder.valorTotal)}) — Motivo: "${reasonTxt}"`
+            : `${targetOrder.clienteNome} (R$ ${formatCurrencyBR(targetOrder.valorTotal)})`,
+          unidadeId: targetOrder.unidadeOrigemId,
+          referenciaId: targetOrder.id,
+        });
+      }
     }
 
     // 2. Trigger WhatsApp status notification prompt or background API dispatch
@@ -795,6 +973,7 @@ export const App: React.FC = () => {
         const msg = formatStatusNotificationMessage(updatedOrder, status, products, units, waCfg);
         dispatchWhatsAppMessage(updatedOrder.clienteTelefone, msg, waCfg);
       } else if (waCfg.autoPromptOnStatusChange) {
+        setPromptCopied(false);
         setStatusNotificationPrompt({ order: updatedOrder, status });
       }
     }
@@ -879,6 +1058,52 @@ export const App: React.FC = () => {
         await SupabaseService.deleteCategory(catId);
       } catch (err) {
         console.error('Erro ao deletar categoria no Supabase:', err);
+      }
+    }
+  };
+
+  // Handlers for Custom Digital Menus
+  const handleSaveDigitalMenu = async (menu: DigitalMenu) => {
+    setDigitalMenus(prev => {
+      const exists = prev.some(m => m.id === menu.id || m.slug === menu.slug);
+      const next = exists
+        ? prev.map(m => (m.id === menu.id || m.slug === menu.slug ? menu : m))
+        : [...prev, menu];
+      AppStorage.saveDigitalMenus(next);
+      return next;
+    });
+    if (isSupabaseOnline) {
+      try {
+        const saved = await SupabaseService.saveDigitalMenu(menu);
+        setDigitalMenus(prev => {
+          const next = prev.map(m => (m.id === menu.id || m.slug === saved.slug ? saved : m));
+          AppStorage.saveDigitalMenus(next);
+          return next;
+        });
+      } catch (err) {
+        console.error('Erro ao salvar cardápio no Supabase:', err);
+      }
+    }
+  };
+
+  const handleDeleteDigitalMenu = async (menuId: string) => {
+    setDigitalMenus(prev => {
+      const next = prev.filter(m => m.id !== menuId);
+      AppStorage.saveDigitalMenus(next);
+      return next;
+    });
+    setProducts(prev =>
+      prev.map(p =>
+        Array.isArray(p.cardapioIds) && p.cardapioIds.includes(menuId)
+          ? { ...p, cardapioIds: p.cardapioIds.filter(id => id !== menuId) }
+          : p
+      )
+    );
+    if (isSupabaseOnline) {
+      try {
+        await SupabaseService.deleteDigitalMenu(menuId);
+      } catch (err) {
+        console.error('Erro ao deletar cardápio no Supabase:', err);
       }
     }
   };
@@ -1042,6 +1267,9 @@ export const App: React.FC = () => {
   // Handlers for Users Management
   const handleSaveUser = async (user: UserProfile) => {
     const normalizedEmail = user.email.trim().toLowerCase();
+    const isBrandNewUser = !users.some(
+      u => (user.id && u.id === user.id) || u.email.toLowerCase() === normalizedEmail
+    );
     setUsers(prev => {
       const exists = prev.some(u => (user.id && u.id === user.id) || u.email.toLowerCase() === normalizedEmail);
       const next = exists
@@ -1052,6 +1280,17 @@ export const App: React.FC = () => {
       }
       return next;
     });
+
+    if (isBrandNewUser) {
+      void recordActivityNotice({
+        tipo: 'NOVO_USUARIO',
+        severidade: 'DESTAQUE',
+        titulo: `Bem-vindo(a) ao time doce! Novo usuário: ${user.nome}`,
+        mensagem: `${user.nome} (${user.email}) entrou para a equipe com perfil ${user.role}.`,
+        unidadeId: user.unidadePadraoId,
+        referenciaId: normalizedEmail,
+      });
+    }
 
     if (isSupabaseOnline) {
       try {
@@ -1070,6 +1309,7 @@ export const App: React.FC = () => {
   };
 
   const handleToggleUserActive = async (userIdOrEmail: string, ativo: boolean) => {
+    const targetUser = users.find(u => u.id === userIdOrEmail || u.email === userIdOrEmail);
     setUsers(prev => {
       const next = prev.map(u => (u.id === userIdOrEmail || u.email === userIdOrEmail ? { ...u, ativo } : u));
       if (!SupabaseService.isConfigured()) {
@@ -1077,6 +1317,16 @@ export const App: React.FC = () => {
       }
       return next;
     });
+
+    if (targetUser) {
+      void recordActivityNotice({
+        tipo: 'USUARIO_STATUS',
+        severidade: 'INFO',
+        titulo: `Usuário ${targetUser.nome} ${ativo ? 'reativado' : 'desativado'}`,
+        mensagem: `Acesso de ${targetUser.email} atualizado para ${ativo ? 'Ativo' : 'Inativo'}.`,
+        referenciaId: targetUser.id || targetUser.email,
+      });
+    }
 
     if (isSupabaseOnline) {
       try {
@@ -1279,6 +1529,17 @@ export const App: React.FC = () => {
       return [finalPo, ...prev];
     });
 
+    if (finalPo.status === 'CANCELADA' && previousPO?.status !== 'CANCELADA') {
+      void recordActivityNotice({
+        tipo: 'PRODUCAO_CANCELADA',
+        severidade: 'ALERTA',
+        titulo: `Forno pausado! Produção ${finalPo.codigoOrdem} cancelada`,
+        mensagem: `Unidade: ${units.find(u => u.id === finalPo.unidadeId)?.nome || finalPo.unidadeId}.`,
+        unidadeId: finalPo.unidadeId,
+        referenciaId: finalPo.id,
+      });
+    }
+
     if (isSupabaseOnline) {
       try {
         const saved = await SupabaseService.saveProductionOrder(finalPo);
@@ -1418,6 +1679,128 @@ export const App: React.FC = () => {
   const confirmedOrdersCount = React.useMemo(
     () => scopedOrders.filter(o => o.status === 'CONFIRMADO').length,
     [scopedOrders]
+  );
+
+  actorNameRef.current = effectiveUserProfile.nome || effectiveUserProfile.email || 'Equipe';
+
+  const avisosFinancialScope = React.useMemo(
+    () => (canViewFinancials(effectiveUserProfile.role) ? financialRecords : []),
+    [effectiveUserProfile.role, financialRecords]
+  );
+
+  const avisos24h = React.useMemo(
+    () =>
+      buildAvisosFeed({
+        events: activityNotices,
+        orders: allowedOrders,
+        stock: allowedStock,
+        products,
+        units: allowedUnits,
+        productionOrders,
+        financialRecords: avisosFinancialScope,
+        window: '24h',
+      }),
+    [
+      activityNotices,
+      allowedOrders,
+      allowedStock,
+      products,
+      allowedUnits,
+      productionOrders,
+      avisosFinancialScope,
+    ]
+  );
+
+  const avisos7d = React.useMemo(
+    () =>
+      buildAvisosFeed({
+        events: activityNotices,
+        orders: allowedOrders,
+        stock: allowedStock,
+        products,
+        units: allowedUnits,
+        productionOrders,
+        financialRecords: avisosFinancialScope,
+        window: '7d',
+      }),
+    [
+      activityNotices,
+      allowedOrders,
+      allowedStock,
+      products,
+      allowedUnits,
+      productionOrders,
+      avisosFinancialScope,
+    ]
+  );
+
+  const isAvisoRead = useCallback(
+    (item: AvisoFeedItem) =>
+      readAvisoIdSet.has(item.id) ||
+      (Boolean(avisosLastSeenAt) && item.createdAt <= avisosLastSeenAt),
+    [readAvisoIdSet, avisosLastSeenAt]
+  );
+
+  const unreadAvisos24h = React.useMemo(
+    () => avisos24h.filter(item => !isAvisoRead(item)),
+    [avisos24h, isAvisoRead]
+  );
+
+  const avisosUnreadCount = unreadAvisos24h.length;
+
+  const handleMarkAvisoRead = useCallback((avisoId: string) => {
+    if (!avisoId) return;
+    setReadAvisoIds(prev => {
+      if (prev.includes(avisoId)) return prev;
+      const next = [...prev, avisoId].slice(-300);
+      try {
+        localStorage.setItem('juju_avisos_read_ids', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  const handleMarkAvisosRead = useCallback(() => {
+    const nowIso = new Date().toISOString();
+    setAvisosLastSeenAt(nowIso);
+    try {
+      localStorage.setItem('juju_avisos_last_seen_at', nowIso);
+    } catch {
+      // ignore storage quota errors
+    }
+    const visibleIds = [...avisos24h, ...avisos7d].map(i => i.id);
+    if (visibleIds.length > 0) {
+      setReadAvisoIds(prev => {
+        const merged = Array.from(new Set([...prev, ...visibleIds])).slice(-300);
+        try {
+          localStorage.setItem('juju_avisos_read_ids', JSON.stringify(merged));
+        } catch {
+          // ignore storage quota errors
+        }
+        return merged;
+      });
+    }
+  }, [avisos24h, avisos7d]);
+
+  const handleNavigateAviso = useCallback(
+    (item: AvisoFeedItem) => {
+      handleMarkAvisoRead(item.id);
+      if (item.targetScreen && canAccessScreen(effectiveUserProfile.role, item.targetScreen)) {
+        setCurrentScreen(item.targetScreen);
+        if (item.targetScreen === 'pedidos' && (item.targetOrderId || item.targetOrderStatus)) {
+          setPedidosStatusFilterRequest({
+            status: item.targetOrderStatus || 'TODOS',
+            expandGroups: true,
+            editOrderId: item.targetOrderId,
+            nonce: Date.now(),
+          });
+        }
+      }
+      setIsAvisosOpen(false);
+    },
+    [effectiveUserProfile.role, handleMarkAvisoRead]
   );
 
   const pendingOrdersByStore = React.useMemo(() => {
@@ -1668,6 +2051,8 @@ export const App: React.FC = () => {
       setFinancialRecords([]);
       setProductionOrders([]);
       setStockMovements([]);
+      setActivityNotices([]);
+      setIsAvisosOpen(false);
       setSelectedOrder(undefined);
       setSelectedDeliveryIds([]);
       setRevenueGoals({});
@@ -1711,6 +2096,7 @@ export const App: React.FC = () => {
           products={products}
           categories={categories}
           units={units}
+          digitalMenus={digitalMenus}
           stock={stock}
           orders={supabaseUser || isOperatorAuthenticated ? orders : []}
           customers={supabaseUser || isOperatorAuthenticated ? customers : []}
@@ -1823,6 +2209,21 @@ export const App: React.FC = () => {
           activeProductsCount={activeProductsCount}
           activeUnitsCount={activeUnitsCount}
           selectedDeliveriesCount={selectedDeliveryIds.length}
+          avisos24hCount={avisos24h.length}
+          avisosUnreadCount={avisosUnreadCount}
+          latestAvisoPreview={unreadAvisos24h[0] ? { emoji: unreadAvisos24h[0].emoji, titulo: unreadAvisos24h[0].titulo } : null}
+          avisosPreviewItems={unreadAvisos24h.slice(0, 12).map(item => ({
+            id: item.id,
+            emoji: item.emoji,
+            badgeLabel: item.badgeLabel,
+            titulo: item.titulo,
+            mensagem: item.mensagem,
+            atorNome: item.atorNome,
+            createdAt: item.createdAt,
+            severidade: item.severidade
+          }))}
+          onMarkAvisoRead={handleMarkAvisoRead}
+          onOpenAvisos={() => setIsAvisosOpen(true)}
         />
 
         {/* Column 2: Center Main Content Screen */}
@@ -1877,6 +2278,23 @@ export const App: React.FC = () => {
               activeUnitId={activeUnitId}
               userRole={effectiveUserProfile.role}
               onUpdateStock={async (newStock) => {
+                newStock.forEach(nextItem => {
+                  const prevItem = stock.find(
+                    s => s.unidadeId === nextItem.unidadeId && s.produtoId === nextItem.produtoId
+                  );
+                  if (prevItem && prevItem.quantidadeAtual > 0 && nextItem.quantidadeAtual <= 0) {
+                    const prodName = products.find(p => p.id === nextItem.produtoId)?.descricao || 'Produto';
+                    const unitName = units.find(u => u.id === nextItem.unidadeId)?.nome || 'Unidade';
+                    void recordActivityNotice({
+                      tipo: 'ESTOQUE_FALTA',
+                      severidade: 'ALERTA',
+                      titulo: `Zerou o pote! ${prodName} em falta`,
+                      mensagem: `Saldo zerado em ${unitName}. Hora de produzir ou transferir!`,
+                      unidadeId: nextItem.unidadeId,
+                      referenciaId: `${nextItem.unidadeId}::${nextItem.produtoId}`,
+                    });
+                  }
+                });
                 setStock(newStock);
                 AppStorage.saveStock(newStock);
                 if (isSupabaseOnline) {
@@ -1974,11 +2392,15 @@ export const App: React.FC = () => {
             <ProdutosScreen
               products={products}
               categories={categories}
+              units={units}
+              digitalMenus={digitalMenus}
               userRole={effectiveUserProfile.role}
               onSaveProduct={handleSaveProduct}
               onDeleteProduct={handleDeleteProduct}
               onSaveCategory={handleSaveCategory}
               onDeleteCategory={handleDeleteCategory}
+              onSaveDigitalMenu={handleSaveDigitalMenu}
+              onDeleteDigitalMenu={handleDeleteDigitalMenu}
               onBatchImportProducts={handleBatchImportProducts}
             />
           )}
@@ -1994,6 +2416,23 @@ export const App: React.FC = () => {
               onDeleteUnit={handleDeleteUnit}
               onSaveOrder={handleSaveOrder}
               onUpdateStock={async (newStock) => {
+                newStock.forEach(nextItem => {
+                  const prevItem = stock.find(
+                    s => s.unidadeId === nextItem.unidadeId && s.produtoId === nextItem.produtoId
+                  );
+                  if (prevItem && prevItem.quantidadeAtual > 0 && nextItem.quantidadeAtual <= 0) {
+                    const prodName = products.find(p => p.id === nextItem.produtoId)?.descricao || 'Produto';
+                    const unitName = units.find(u => u.id === nextItem.unidadeId)?.nome || 'Unidade';
+                    void recordActivityNotice({
+                      tipo: 'ESTOQUE_FALTA',
+                      severidade: 'ALERTA',
+                      titulo: `Zerou o pote! ${prodName} em falta`,
+                      mensagem: `Saldo zerado em ${unitName}. Hora de produzir ou transferir!`,
+                      unidadeId: nextItem.unidadeId,
+                      referenciaId: `${nextItem.unidadeId}::${nextItem.produtoId}`,
+                    });
+                  }
+                });
                 setStock(newStock);
                 AppStorage.saveStock(newStock);
                 if (isSupabaseOnline) {
@@ -2046,6 +2485,9 @@ export const App: React.FC = () => {
               cardapioThankYouConfig={cardapioThankYouConfig}
               onSaveCardapioThankYouConfig={handleSaveCardapioThankYouConfig}
               activeUnitId={activeUnitId}
+              digitalMenus={digitalMenus}
+              onSaveDigitalMenu={handleSaveDigitalMenu}
+              onDeleteDigitalMenu={handleDeleteDigitalMenu}
               onOpenCardapioDigital={() => setIsCardapioDigitalOpen(true)}
             />
           )}
@@ -2056,6 +2498,7 @@ export const App: React.FC = () => {
               products={products}
               categories={categories}
               units={allowedUnits}
+              digitalMenus={digitalMenus}
               customers={customers}
               onSaveCustomer={handleSaveCustomer}
               stock={allowedStock}
@@ -2088,6 +2531,7 @@ export const App: React.FC = () => {
             products={products}
             categories={categories}
             units={allowedUnits}
+            digitalMenus={digitalMenus}
             customers={customers}
             onSaveCustomer={handleSaveCustomer}
             stock={allowedStock}
@@ -2117,60 +2561,108 @@ export const App: React.FC = () => {
         onClose={() => setIsTutorialOpen(false)}
       />
 
-      {/* Floating WhatsApp Status Notification Prompt */}
-      {statusNotificationPrompt && (
-        <div className="fixed bottom-4 left-3 right-3 sm:left-auto sm:right-5 sm:bottom-5 z-50 sm:max-w-sm w-auto sm:w-full bg-white border border-emerald-300 rounded-2xl shadow-2xl p-4 space-y-3 animate-in fade-in slide-in-from-bottom-4 print:hidden">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <div className="p-2 rounded-xl bg-emerald-100 text-emerald-700">
-                <MessageSquare className="w-4 h-4" />
-              </div>
-              <div>
-                <h4 className="text-xs font-bold text-slate-900">
-                  Notificar {statusNotificationPrompt.order.clienteNome} no WhatsApp?
-                </h4>
-                <p className="text-[11px] text-slate-500 font-mono">
-                  {statusNotificationPrompt.order.numeroPedido} • Status: {statusNotificationPrompt.status}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setStatusNotificationPrompt(null)}
-              className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+      <AvisosPanel
+        isOpen={isAvisosOpen}
+        onClose={() => setIsAvisosOpen(false)}
+        notices24h={avisos24h}
+        notices7d={avisos7d}
+        unreadCount={avisosUnreadCount}
+        readAvisoIds={readAvisoIdSet}
+        avisosLastSeenAt={avisosLastSeenAt}
+        onMarkAvisoRead={handleMarkAvisoRead}
+        onMarkAllRead={handleMarkAvisosRead}
+        onNavigateNotice={handleNavigateAviso}
+      />
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                const msg = formatStatusNotificationMessage(
-                  statusNotificationPrompt.order,
-                  statusNotificationPrompt.status,
-                  products,
-                  units
-                );
-                dispatchWhatsAppMessage(statusNotificationPrompt.order.clienteTelefone, msg);
-                setStatusNotificationPrompt(null);
-              }}
-              className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>Enviar no WhatsApp</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setStatusNotificationPrompt(null)}
-              className="py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
-            >
-              Agora não
-            </button>
+      {/* Floating WhatsApp Status Notification Prompt */}
+      {statusNotificationPrompt && (() => {
+        const promptMessage = formatStatusNotificationMessage(
+          statusNotificationPrompt.order,
+          statusNotificationPrompt.status,
+          products,
+          units
+        );
+        const showPixBadge =
+          isPixPaymentPending(statusNotificationPrompt.order) &&
+          statusNotificationPrompt.status !== 'CANCELADO' &&
+          statusNotificationPrompt.status !== 'ENTREGUE';
+        const resolvedPix = showPixBadge
+          ? resolveOrderPixKey(statusNotificationPrompt.order, units)
+          : '';
+
+        return (
+          <div className="fixed bottom-4 left-3 right-3 sm:left-auto sm:right-5 sm:bottom-5 z-50 sm:max-w-md w-auto sm:w-full bg-white border border-emerald-300 rounded-2xl shadow-2xl p-4 space-y-2.5 animate-in fade-in slide-in-from-bottom-4 print:hidden">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="p-2 rounded-xl bg-emerald-100 text-emerald-700 shrink-0">
+                  <MessageSquare className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-xs font-bold text-slate-900 truncate">
+                    Notificar {statusNotificationPrompt.order.clienteNome} no WhatsApp?
+                  </h4>
+                  <p className="text-[11px] text-slate-500 font-mono truncate">
+                    {statusNotificationPrompt.order.numeroPedido} • Status: {statusNotificationPrompt.status}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStatusNotificationPrompt(null)}
+                aria-label="Fechar aviso do WhatsApp"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {showPixBadge && (
+              <div className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-mono font-bold text-emerald-800 truncate">
+                Chave PIX: {resolvedPix}
+              </div>
+            )}
+
+            <div className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words text-[11px] bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-slate-700 leading-relaxed select-all">
+              {promptMessage}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  dispatchWhatsAppMessage(statusNotificationPrompt.order.clienteTelefone, promptMessage);
+                  setStatusNotificationPrompt(null);
+                }}
+                className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Enviar no WhatsApp</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(promptMessage);
+                  setPromptCopied(true);
+                  setTimeout(() => setPromptCopied(false), 2000);
+                }}
+                title="Copiar resumo para área de transferência"
+                aria-label="Copiar resumo"
+                className="py-2 px-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1 shrink-0"
+              >
+                {promptCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{promptCopied ? 'Copiado' : 'Copiar'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusNotificationPrompt(null)}
+                className="py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                Agora não
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
       {isPendingOrdersDialogOpen && totalPendingOrdersForAppOpen > 0 && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-red-50 border-2 border-red-200 rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4">

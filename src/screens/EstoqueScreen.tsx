@@ -13,13 +13,13 @@ import {
   Printer,
   LayoutGrid,
   List,
-  Search,
   Layers,
   Filter,
   History
 } from 'lucide-react';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
+import { SearchInput } from '../components/SearchInput';
 import { EstoqueReportModal } from '../components/EstoqueReportModal';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
 import { ChevronDown, ChevronRight } from 'lucide-react';
@@ -544,16 +544,11 @@ export const EstoqueScreen: React.FC<EstoqueScreenProps> = ({
         </div>
 
         <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 w-full md:flex-1 md:min-w-[140px] md:max-w-xs">
-          <div className="relative w-full">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Buscar produto, SKU ou unidade..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full h-9 pl-9 pr-3 py-0 bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-brand-500 shadow-2xs"
-            />
-          </div>
+          <SearchInput
+            value={searchTerm}
+            onChange={setSearchTerm}
+            placeholder="Buscar produto, SKU ou unidade..."
+          />
         </div>
       </div>
 
@@ -1172,16 +1167,12 @@ export const EstoqueScreen: React.FC<EstoqueScreenProps> = ({
                   )}
                 </div>
 
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={historySearchTerm}
-                    onChange={(e) => setHistorySearchTerm(e.target.value)}
-                    placeholder="Filtrar por produto, unidade, motivo ou pedido/OP..."
-                    className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-brand-500"
-                  />
-                </div>
+                <SearchInput
+                  value={historySearchTerm}
+                  onChange={setHistorySearchTerm}
+                  placeholder="Filtrar por produto, unidade, motivo ou pedido/OP..."
+                  inputClassName="w-full pl-8 pr-8 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-brand-500"
+                />
               </div>
 
               {/* Movements list */}

@@ -2,6 +2,7 @@ import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { 
   StoreUnit, 
   Category, 
+  DigitalMenu,
   Product, 
   Order, 
   OrderItem, 
@@ -24,7 +25,10 @@ import {
   StatementEntryStatus,
   StatementFormat,
   StatementImportBatch,
-  BankStatementEntry
+  BankStatementEntry,
+  ActivityNoticeEvent,
+  ActivityNoticeType,
+  ActivityNoticeSeverity
 } from '../types';
 import { decodePaymentInstructions, encodePaymentInstructions } from '../utils/paymentStatus';
 
@@ -189,7 +193,9 @@ export class SupabaseService {
       unidade: p.unidade_medida,
       categoriaId: p.categoria_id,
       tempoProducaoMinutos: p.tempo_producao_minutos || 30,
-      ativo: p.ativo
+      ativo: p.ativo,
+      cardapioUnidades: Array.isArray(p.cardapio_unidades) ? p.cardapio_unidades.map(String) : [],
+      cardapioIds: Array.isArray(p.cardapio_ids) ? p.cardapio_ids.map(String) : []
     }));
   }
 
@@ -205,7 +211,9 @@ export class SupabaseService {
       unidade_medida: prod.unidade,
       categoria_id: prod.categoriaId,
       tempo_producao_minutos: prod.tempoProducaoMinutos,
-      ativo: prod.ativo
+      ativo: prod.ativo,
+      cardapio_unidades: Array.isArray(prod.cardapioUnidades) ? prod.cardapioUnidades : [],
+      cardapio_ids: Array.isArray(prod.cardapioIds) ? prod.cardapioIds : []
     };
 
     const { data, error } = await supabase!
@@ -224,7 +232,9 @@ export class SupabaseService {
       unidade: data.unidade_medida,
       categoriaId: data.categoria_id,
       tempoProducaoMinutos: data.tempo_producao_minutos,
-      ativo: data.ativo
+      ativo: data.ativo,
+      cardapioUnidades: Array.isArray(data.cardapio_unidades) ? data.cardapio_unidades.map(String) : [],
+      cardapioIds: Array.isArray(data.cardapio_ids) ? data.cardapio_ids.map(String) : []
     };
   }
 
@@ -234,6 +244,73 @@ export class SupabaseService {
       .from('produtos')
       .delete()
       .eq('id', productId);
+    if (error) throw error;
+  }
+
+  // ==========================================
+  // CARDÁPIOS DIGITAIS PERSONALIZADOS
+  // ==========================================
+  static async getDigitalMenus(): Promise<DigitalMenu[]> {
+    if (!this.isConfigured()) return [];
+    const { data, error } = await supabase!
+      .from('cardapios')
+      .select('id, slug, nome, descricao, ativo, ordem, created_at')
+      .order('ordem', { ascending: true })
+      .order('nome', { ascending: true });
+
+    if (error) {
+      console.error('Erro ao buscar cardápios do Supabase:', error);
+      throw error;
+    }
+
+    return (data || []).map((m: any) => ({
+      id: String(m.id),
+      slug: String(m.slug),
+      nome: String(m.nome),
+      descricao: m.descricao ? String(m.descricao) : undefined,
+      ativo: m.ativo !== false,
+      ordem: Number(m.ordem ?? 0),
+      createdAt: m.created_at ? String(m.created_at) : undefined
+    }));
+  }
+
+  static async saveDigitalMenu(menu: DigitalMenu): Promise<DigitalMenu> {
+    if (!this.isConfigured()) return menu;
+
+    const isNew = menu.id.startsWith('menu-');
+    const payload = {
+      ...(isNew ? {} : { id: menu.id }),
+      slug: menu.slug.trim(),
+      nome: menu.nome.trim(),
+      descricao: menu.descricao?.trim() || null,
+      ativo: menu.ativo,
+      ordem: Number(menu.ordem ?? 0)
+    };
+
+    const { data, error } = await supabase!
+      .from('cardapios')
+      .upsert(payload, isNew ? { onConflict: 'slug' } : undefined)
+      .select('id, slug, nome, descricao, ativo, ordem, created_at')
+      .single();
+
+    if (error) throw error;
+    return {
+      id: String(data.id),
+      slug: String(data.slug),
+      nome: String(data.nome),
+      descricao: data.descricao ? String(data.descricao) : undefined,
+      ativo: data.ativo !== false,
+      ordem: Number(data.ordem ?? 0),
+      createdAt: data.created_at ? String(data.created_at) : undefined
+    };
+  }
+
+  static async deleteDigitalMenu(menuId: string): Promise<void> {
+    if (!this.isConfigured()) return;
+    const { error } = await supabase!
+      .from('cardapios')
+      .delete()
+      .eq('id', menuId);
     if (error) throw error;
   }
 
@@ -290,6 +367,7 @@ export class SupabaseService {
         valorPago: paymentMeta.valorPago,
         trocoPara: o.troco_para ? Number(o.troco_para) : undefined,
         instrucoesPagamento: paymentMeta.instrucoesPagamento,
+        motivoCancelamento: paymentMeta.motivoCancelamento,
         observacoes: o.observacoes || '',
         detalheEntrega: o.detalhe_entrega || '',
         itens: (o.itens || []).map((i: any) => ({
@@ -344,7 +422,8 @@ export class SupabaseService {
       instrucoes_pagamento: encodePaymentInstructions(
         order.instrucoesPagamento,
         order.statusPagamento,
-        order.valorPago
+        order.valorPago,
+        order.status === 'CANCELADO' ? order.motivoCancelamento : undefined
       ),
       observacoes: order.observacoes || null,
       detalhe_entrega: order.detalheEntrega || null,
@@ -421,14 +500,20 @@ export class SupabaseService {
     if (error) throw error;
   }
 
-  static async deleteOrder(orderId: string): Promise<void> {
+  static async deleteOrder(orderId: string, forceCancelFirst = false): Promise<void> {
     if (!this.isConfigured() || orderId.startsWith('ord-')) return;
+    if (forceCancelFirst) {
+      await supabase!
+        .from('pedidos')
+        .update({ status: 'CANCELADO', updated_at: new Date().toISOString() })
+        .eq('id', orderId);
+    }
     await supabase!.from('itens_pedido').delete().eq('pedido_id', orderId);
     const { error } = await supabase!
       .from('pedidos')
       .delete()
       .eq('id', orderId)
-      .eq('status', 'PENDENTE');
+      .in('status', ['PENDENTE', 'CANCELADO']);
     if (error) throw error;
   }
 
@@ -1986,6 +2071,89 @@ export class SupabaseService {
     return { batchId, insertedEntries, duplicateCount };
   }
 
+  static async getStatementImportBatches(): Promise<StatementImportBatch[]> {
+    if (!this.isConfigured()) return [];
+    const { data, error } = await supabase!
+      .from('extratos_importados')
+      .select(
+        'id, canal_id, canal_nome, arquivo_nome, formato, periodo_inicio, periodo_fim, total_linhas, linhas_novas, linhas_duplicadas, importado_por, created_at'
+      )
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.warn('Erro ao carregar extratos_importados:', error);
+      return [];
+    }
+
+    return (data || []).map(r => ({
+      id: String(r.id),
+      canalId: r.canal_id ? String(r.canal_id) : undefined,
+      canalNome: String(r.canal_nome || ''),
+      arquivoNome: String(r.arquivo_nome || ''),
+      formato: (r.formato || 'CSV') as StatementFormat,
+      periodoInicio: r.periodo_inicio ? String(r.periodo_inicio) : undefined,
+      periodoFim: r.periodo_fim ? String(r.periodo_fim) : undefined,
+      totalLinhas: Number(r.total_linhas) || 0,
+      linhasNovas: Number(r.linhas_novas) || 0,
+      linhasDuplicadas: Number(r.linhas_duplicadas) || 0,
+      importadoPor: r.importado_por ? String(r.importado_por) : undefined,
+      createdAt: r.created_at ? String(r.created_at) : undefined,
+    }));
+  }
+
+  static async deleteStatementImportBatch(
+    loteId: string
+  ): Promise<{ deletedEntriesCount: number }> {
+    if (!this.isConfigured()) return { deletedEntriesCount: 0 };
+
+    // 1. Server-side integrity guard: never delete a batch with reconciled/linked entries
+    const { data: batchRows, error: fetchErr } = await supabase!
+      .from('extrato_lancamentos')
+      .select('id, status')
+      .eq('lote_id', loteId);
+    if (fetchErr) throw fetchErr;
+
+    const entries = batchRows || [];
+    const hasReconciledStatus = entries.some(
+      r => r.status === 'CONCILIADO' || r.status === 'PARCIAL'
+    );
+    if (hasReconciledStatus) {
+      throw new Error(
+        'Não é possível excluir este lote pois ele já possui lançamento(s) conciliado(s). Desfaça as conciliações primeiro.'
+      );
+    }
+
+    const entryIds = entries.map(r => String(r.id)).filter(Boolean);
+    if (entryIds.length > 0) {
+      const { data: linkRows, error: linkErr } = await supabase!
+        .from('extrato_conciliacao_vinculos')
+        .select('id')
+        .in('extrato_lancamento_id', entryIds)
+        .limit(1);
+      if (linkErr) throw linkErr;
+      if ((linkRows || []).length > 0) {
+        throw new Error(
+          'Não é possível excluir este lote pois ele já possui lançamento(s) conciliado(s). Desfaça as conciliações primeiro.'
+        );
+      }
+
+      // Delete entries BEFORE deleting batch header (FK lote_id is ON DELETE SET NULL)
+      const { error: delEntriesErr } = await supabase!
+        .from('extrato_lancamentos')
+        .delete()
+        .eq('lote_id', loteId);
+      if (delEntriesErr) throw delEntriesErr;
+    }
+
+    const { error: delBatchErr } = await supabase!
+      .from('extratos_importados')
+      .delete()
+      .eq('id', loteId);
+    if (delBatchErr) throw delBatchErr;
+
+    return { deletedEntriesCount: entryIds.length };
+  }
+
   static async confirmStatementReconciliation(params: {
     statementIds: string[];
     links: Array<{ statementId: string; orderId: string; amount: number }>;
@@ -2165,5 +2333,88 @@ export class SupabaseService {
       reabertoEm: data.reaberto_em ? String(data.reaberto_em) : undefined,
       resumoSnapshot: (data.resumo_snapshot as Record<string, unknown>) || undefined,
     };
+  }
+
+  // ==========================================
+  // MURAL DE AVISOS (HISTÓRICO DE ATIVIDADE)
+  // ==========================================
+  static async getActivityNotices(days = 7): Promise<ActivityNoticeEvent[]> {
+    if (!this.isConfigured()) return [];
+    try {
+      const sinceIso = new Date(Date.now() - Math.max(1, days) * 86400000).toISOString();
+      const { data, error } = await supabase!
+        .from('avisos_atividade')
+        .select('id, tipo, severidade, titulo, mensagem, ator_nome, unidade_id, referencia_id, metadata, created_at')
+        .gte('created_at', sinceIso)
+        .order('created_at', { ascending: false })
+        .limit(120);
+
+      if (error) {
+        console.warn('Falha ao buscar avisos_atividade:', error);
+        return [];
+      }
+
+      return (data || []).map((row: any) => ({
+        id: String(row.id),
+        tipo: String(row.tipo || 'OUTRO') as ActivityNoticeType,
+        severidade: (row.severidade || 'INFO') as ActivityNoticeSeverity,
+        titulo: String(row.titulo || ''),
+        mensagem: String(row.mensagem || ''),
+        atorNome: String(row.ator_nome || 'Equipe'),
+        unidadeId: row.unidade_id ? String(row.unidade_id) : undefined,
+        referenciaId: row.referencia_id ? String(row.referencia_id) : undefined,
+        metadata: (row.metadata as Record<string, unknown>) || undefined,
+        createdAt: String(row.created_at || new Date().toISOString()),
+      }));
+    } catch (err) {
+      console.warn('Erro ao consultar avisos_atividade:', err);
+      return [];
+    }
+  }
+
+  static async logActivityNotice(
+    event: Omit<ActivityNoticeEvent, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ): Promise<ActivityNoticeEvent | null> {
+    if (!this.isConfigured()) return null;
+    try {
+      const isUuid = (v?: string) =>
+        Boolean(v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v));
+
+      const { data, error } = await supabase!
+        .from('avisos_atividade')
+        .insert({
+          tipo: event.tipo,
+          severidade: event.severidade || 'INFO',
+          titulo: event.titulo,
+          mensagem: event.mensagem,
+          ator_nome: event.atorNome || 'Equipe',
+          unidade_id: isUuid(event.unidadeId) ? event.unidadeId : null,
+          referencia_id: event.referenciaId || null,
+          metadata: event.metadata || {},
+        })
+        .select('id, tipo, severidade, titulo, mensagem, ator_nome, unidade_id, referencia_id, metadata, created_at')
+        .single();
+
+      if (error || !data) {
+        console.warn('Falha ao gravar aviso de atividade:', error);
+        return null;
+      }
+
+      return {
+        id: String(data.id),
+        tipo: String(data.tipo) as ActivityNoticeType,
+        severidade: (data.severidade || 'INFO') as ActivityNoticeSeverity,
+        titulo: String(data.titulo),
+        mensagem: String(data.mensagem),
+        atorNome: String(data.ator_nome || 'Equipe'),
+        unidadeId: data.unidade_id ? String(data.unidade_id) : undefined,
+        referenciaId: data.referencia_id ? String(data.referencia_id) : undefined,
+        metadata: (data.metadata as Record<string, unknown>) || undefined,
+        createdAt: String(data.created_at),
+      };
+    } catch (err) {
+      console.warn('Erro ao gravar aviso de atividade:', err);
+      return null;
+    }
   }
 }

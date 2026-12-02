@@ -9,9 +9,10 @@ import {
   ProductionShift, 
   ProductionStatus 
 } from '../types';
-import { ChefHat, Clock, Download, ArrowRight, ChevronRight, ChevronDown, Plus, X, Save, Trash2, Printer, LayoutGrid, Table as TableIcon, Search } from 'lucide-react';
+import { ChefHat, Clock, Download, ArrowRight, ChevronRight, ChevronDown, Plus, X, Save, Trash2, Printer, LayoutGrid, Table as TableIcon } from 'lucide-react';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
+import { SearchInput } from '../components/SearchInput';
 import { ProducaoReportModal } from '../components/ProducaoReportModal';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
 import { isReplenishmentOrder } from '../utils/orderStatusStyles';
@@ -855,16 +856,11 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
         </div>
 
         <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 w-full md:flex-1 md:min-w-[140px] md:max-w-xs">
-          <div className="relative w-full">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Buscar produto, SKU, loja ou Nº pedido..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full h-9 pl-9 pr-3 py-0 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-500 shadow-2xs"
-            />
-          </div>
+          <SearchInput
+            value={searchTerm}
+            onChange={setSearchTerm}
+            placeholder="Buscar produto, SKU, loja ou Nº pedido..."
+          />
         </div>
       </div>
 

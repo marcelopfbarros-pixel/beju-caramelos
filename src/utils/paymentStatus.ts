@@ -36,36 +36,68 @@ export function getOrderRemainingAmount(order: Partial<Order>): number {
 }
 
 const PAYMENT_TAG_REGEX = /\s*\[\[PAGTO:(PENDENTE|SINAL|PAGO)(?::(\d+(?:\.\d+)?))?\]\]\s*/;
+const CANCEL_TAG_REGEX = /\s*\[\[CANCEL:([^\]]+)\]\]\s*/;
 
 export function encodePaymentInstructions(
   baseText?: string,
   statusPagamento?: PaymentStatus,
-  valorPago?: number
+  valorPago?: number,
+  motivoCancelamento?: string
 ): string | null {
-  const cleanBase = (baseText || '').replace(PAYMENT_TAG_REGEX, '').trim();
+  const cleanBase = (baseText || '')
+    .replace(PAYMENT_TAG_REGEX, '')
+    .replace(CANCEL_TAG_REGEX, '')
+    .trim();
   const status = statusPagamento || 'PENDENTE';
-  if (status === 'PENDENTE') {
-    return cleanBase || null;
+  const parts: string[] = [];
+  if (cleanBase) parts.push(cleanBase);
+
+  if (status !== 'PENDENTE') {
+    const tag =
+      status === 'SINAL' && typeof valorPago === 'number' && Number.isFinite(valorPago) && valorPago > 0
+        ? `[[PAGTO:SINAL:${valorPago.toFixed(2)}]]`
+        : `[[PAGTO:${status}]]`;
+    parts.push(tag);
   }
-  const tag =
-    status === 'SINAL' && typeof valorPago === 'number' && Number.isFinite(valorPago) && valorPago > 0
-      ? `[[PAGTO:SINAL:${valorPago.toFixed(2)}]]`
-      : `[[PAGTO:${status}]]`;
-  return cleanBase ? `${cleanBase} ${tag}` : tag;
+
+  const trimmedReason = (motivoCancelamento || '').trim();
+  if (trimmedReason) {
+    parts.push(`[[CANCEL:${encodeURIComponent(trimmedReason)}]]`);
+  }
+
+  return parts.length > 0 ? parts.join(' ') : null;
 }
 
 export function decodePaymentInstructions(raw?: string | null): {
   instrucoesPagamento: string;
   statusPagamento: PaymentStatus;
   valorPago?: number;
+  motivoCancelamento?: string;
 } {
   const text = raw || '';
   const match = text.match(PAYMENT_TAG_REGEX);
-  const cleanBase = text.replace(PAYMENT_TAG_REGEX, '').trim();
+  const cancelMatch = text.match(CANCEL_TAG_REGEX);
+  const cleanBase = text
+    .replace(PAYMENT_TAG_REGEX, '')
+    .replace(CANCEL_TAG_REGEX, '')
+    .trim();
+
+  let motivoCancelamento: string | undefined;
+  if (cancelMatch?.[1]) {
+    try {
+      const decoded = decodeURIComponent(cancelMatch[1]).trim();
+      if (decoded) motivoCancelamento = decoded;
+    } catch {
+      const fallback = cancelMatch[1].trim();
+      if (fallback) motivoCancelamento = fallback;
+    }
+  }
+
   if (!match) {
     return {
       instrucoesPagamento: cleanBase,
       statusPagamento: 'PENDENTE',
+      ...(motivoCancelamento ? { motivoCancelamento } : {}),
     };
   }
   const status = match[1] as PaymentStatus;
@@ -74,5 +106,6 @@ export function decodePaymentInstructions(raw?: string | null): {
     instrucoesPagamento: cleanBase,
     statusPagamento: status,
     valorPago: typeof parsedPaid === 'number' && Number.isFinite(parsedPaid) ? parsedPaid : undefined,
+    ...(motivoCancelamento ? { motivoCancelamento } : {}),
   };
 }

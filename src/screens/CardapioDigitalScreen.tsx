@@ -1,9 +1,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { CurrencyInput, formatCurrencyBR } from '../components/CurrencyInput';
 import { TimeSelect15 } from '../components/TimeSelect15';
+import { SearchInput } from '../components/SearchInput';
 import {
   Product,
   Category,
+  DigitalMenu,
   StoreUnit,
   StockItem,
   Order,
@@ -17,7 +19,6 @@ import {
 import {
   ShoppingBag,
   Sparkles,
-  Search,
   Plus,
   Minus,
   Trash2,
@@ -48,8 +49,10 @@ import { WhatsAppParserService } from '../services/whatsappParserService';
 import {
   calculateNearestUnitAndDeliveryFee,
   getWhatsAppAutomationSettings,
+  isPixPaymentPending,
   normalizePhoneForWhatsApp,
-  formatUnitAddress
+  formatUnitAddress,
+  resolveOrderPixKey
 } from '../services/whatsappAutomationService';
 import {
   addHoursToDateTime,
@@ -58,11 +61,13 @@ import {
   formatDeliveryTimeRange
 } from '../utils/deliveryTimeRange';
 import { computeReservedStockMap, getUnitProductAvailability } from '../utils/stockAvailability';
+import { filterProductsForCardapio } from '../utils/cardapioVisibility';
 
 interface CardapioDigitalScreenProps {
   products: Product[];
   categories: Category[];
   units: StoreUnit[];
+  digitalMenus?: DigitalMenu[];
   stock?: StockItem[];
   orders?: Order[];
   customers?: Customer[];
@@ -83,6 +88,7 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
   products,
   categories,
   units,
+  digitalMenus = [],
   stock = [],
   orders = [],
   customers = [],
@@ -98,6 +104,25 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
     return units.some(u => u.id === raw && u.ativo) ? raw : null;
   }, [units]);
 
+  const activeDigitalMenus = useMemo(
+    () =>
+      digitalMenus
+        .filter(m => m.ativo)
+        .sort((a, b) => a.ordem - b.ordem || a.nome.localeCompare(b.nome, 'pt-BR')),
+    [digitalMenus]
+  );
+
+  const urlMenu = useMemo(() => {
+    const raw = new URLSearchParams(window.location.search).get('menu');
+    if (!raw) return null;
+    const norm = raw.trim().toLowerCase();
+    return (
+      activeDigitalMenus.find(
+        m => m.slug.toLowerCase() === norm || m.id.toLowerCase() === norm
+      ) || null
+    );
+  }, [activeDigitalMenus]);
+
   const reservedStockMap = useMemo(
     () => (orders.length > 0 ? computeReservedStockMap(orders) : publicReservedStock || new Map<string, number>()),
     [orders, publicReservedStock]
@@ -109,6 +134,7 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
   );
 
   const [selectedUnitId, setSelectedUnitId] = useState<string>(() => urlUnitId || storeUnits[0]?.id || '');
+  const [selectedMenuId, setSelectedMenuId] = useState<string>(() => urlMenu?.id || '');
 
   useEffect(() => {
     if (urlUnitId && selectedUnitId !== urlUnitId) {
@@ -116,24 +142,29 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
     }
   }, [urlUnitId, selectedUnitId]);
 
+  useEffect(() => {
+    if (urlMenu && selectedMenuId !== urlMenu.id) {
+      setSelectedMenuId(urlMenu.id);
+    }
+  }, [urlMenu, selectedMenuId]);
+
+  const activeMenu = useMemo(
+    () => activeDigitalMenus.find(m => m.id === selectedMenuId) || null,
+    [activeDigitalMenus, selectedMenuId]
+  );
+
   const currentSellingUnit = useMemo(
     () => units.find(u => u.id === selectedUnitId) || storeUnits[0],
     [units, selectedUnitId, storeUnits]
   );
 
-  const unitProductIds = useMemo(() => {
-    if (!selectedUnitId) return new Set<string>();
-    return new Set(stock.filter(s => s.unidadeId === selectedUnitId).map(s => s.produtoId));
-  }, [stock, selectedUnitId]);
-
-  const hasUnitSpecificProducts = unitProductIds.size > 0;
-
   const activeProducts = useMemo(
     () =>
-      products.filter(
-        p => p.ativo && (!hasUnitSpecificProducts || unitProductIds.has(p.id))
-      ),
-    [products, hasUnitSpecificProducts, unitProductIds]
+      filterProductsForCardapio(products, {
+        unitId: selectedUnitId,
+        menuId: activeMenu?.id || null
+      }),
+    [products, selectedUnitId, activeMenu]
   );
 
   const categoryMap = useMemo(
@@ -404,7 +435,7 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
     calculateNearestUnitAndDeliveryFee(enderecoCompleto, cleanCep, units)
       .then(res => {
         if (cancelled) return;
-        if (res.nearestUnit) {
+        if (res.nearestUnit && !urlUnitId) {
           setSelectedUnitId(res.nearestUnit.id);
         }
         setDistanceKm(res.distanceKm);
@@ -726,30 +757,33 @@ ${order.tipoEntrega === 'DELIVERY' ? `*Taxa de Entrega${distanceKm > 0 ? ` (~${d
             Seu pedido já entrou na fila de atendimento da unidade <strong>{selectedUnit?.nome}</strong>.
           </p>
 
-          {confirmedOrder.formaPagamento === 'pix' && selectedUnit?.chavePix && (
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-left space-y-2">
-              <span className="text-[10px] font-mono font-bold uppercase text-brand-700 block">
-                Pagamento via PIX — Chave da Unidade ({selectedUnit.nome})
-              </span>
-              <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2">
-                <span className="font-mono text-xs font-bold text-slate-800 truncate">
-                  {selectedUnit.chavePix}
+          {isPixPaymentPending(confirmedOrder) && (() => {
+            const resolvedPixKey = resolveOrderPixKey(confirmedOrder, units);
+            return (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-left space-y-2">
+                <span className="text-[10px] font-mono font-bold uppercase text-brand-700 block">
+                  Pagamento via PIX — Chave da Unidade ({selectedUnit?.nome || 'Beju Caramelos'})
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(selectedUnit.chavePix);
-                    setPixCopied(true);
-                    setTimeout(() => setPixCopied(false), 2000);
-                  }}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded bg-brand-600 hover:bg-brand-700 text-white text-[11px] font-bold shrink-0 cursor-pointer"
-                >
-                  {pixCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{pixCopied ? 'Copiada!' : 'Copiar Chave'}</span>
-                </button>
+                <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                  <span className="font-mono text-xs font-bold text-slate-800 truncate">
+                    {resolvedPixKey}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(resolvedPixKey);
+                      setPixCopied(true);
+                      setTimeout(() => setPixCopied(false), 2000);
+                    }}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded bg-brand-600 hover:bg-brand-700 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                  >
+                    {pixCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{pixCopied ? 'Copiada!' : 'Copiar Chave'}</span>
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           <div className="flex flex-col sm:flex-row gap-2 pt-2">
             <button
@@ -831,6 +865,9 @@ ${order.tipoEntrega === 'DELIVERY' ? `*Taxa de Entrega${distanceKm > 0 ? ` (~${d
                 <span>R$ {formatCurrencyBR(confirmedOrder.valorTotal)}</span>
               </div>
               <p className="pt-1"><strong>Pagamento:</strong> {confirmedOrder.formaPagamento.toUpperCase()}</p>
+              {isPixPaymentPending(confirmedOrder) && (
+                <p><strong>Chave PIX:</strong> {resolveOrderPixKey(confirmedOrder, units)}</p>
+              )}
               {confirmedOrder.observacoes && (
                 <p><strong>Obs:</strong> {confirmedOrder.observacoes}</p>
               )}
@@ -892,14 +929,19 @@ ${order.tipoEntrega === 'DELIVERY' ? `*Taxa de Entrega${distanceKm > 0 ? ` (~${d
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
-                  Beju Caramelos • Cardápio
+                  {activeMenu ? `Beju Caramelos • ${activeMenu.nome}` : 'Beju Caramelos • Cardápio'}
                 </h1>
-                {currentSellingUnit && (
+                {(activeMenu || currentSellingUnit) && (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                     {activeProducts.length} {activeProducts.length === 1 ? 'produto' : 'produtos'}
                   </span>
                 )}
               </div>
+              {activeMenu?.descricao && (
+                <p className="text-[11px] text-indigo-700 font-medium mt-0.5 truncate max-w-md">
+                  {activeMenu.descricao}
+                </p>
+              )}
               {currentSellingUnit && (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-600 mt-0.5">
                   <span className="font-semibold text-brand-700 inline-flex items-center gap-1">
@@ -923,8 +965,28 @@ ${order.tipoEntrega === 'DELIVERY' ? `*Taxa de Entrega${distanceKm > 0 ? ` (~${d
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {!urlUnitId && storeUnits.length > 1 && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!urlMenu && activeDigitalMenus.length > 0 && (
+              <select
+                aria-label="Selecionar Cardápio"
+                title="Selecionar Cardápio"
+                value={selectedMenuId}
+                onChange={e => {
+                  setSelectedMenuId(e.target.value);
+                  setCart({});
+                  setSelectedCategoryId('ALL');
+                }}
+                className="px-2.5 py-1.5 bg-indigo-50/70 hover:bg-white border border-indigo-200 rounded-full text-xs font-semibold text-indigo-900 outline-none focus:border-indigo-500 cursor-pointer"
+              >
+                <option value="">Cardápio da Unidade</option>
+                {activeDigitalMenus.map(m => (
+                  <option key={m.id} value={m.id}>
+                    ✨ {m.nome}
+                  </option>
+                ))}
+              </select>
+            )}
+            {!urlUnitId && !activeMenu && storeUnits.length > 1 && (
               <select
                 aria-label="Trocar Unidade"
                 title="Trocar Unidade"
@@ -963,16 +1025,14 @@ ${order.tipoEntrega === 'DELIVERY' ? `*Taxa de Entrega${distanceKm > 0 ? ` (~${d
         <div className="space-y-4">
           {/* Search & Category Tabs */}
           <div className="space-y-3">
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={e => setSearchTerm(e.target.value)}
-                placeholder="Buscar doces, bolos, caramelos..."
-                className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-200 rounded-xl text-xs shadow-2xs focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition-all"
-              />
-            </div>
+            <SearchInput
+              value={searchTerm}
+              onChange={setSearchTerm}
+              placeholder="Buscar doces, bolos, caramelos..."
+              iconClassName="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              inputClassName="w-full pl-10 pr-9 py-2.5 bg-white border border-slate-200 rounded-xl text-xs shadow-2xs focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 transition-all"
+              clearButtonClassName="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+            />
 
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -1031,7 +1091,9 @@ ${order.tipoEntrega === 'DELIVERY' ? `*Taxa de Entrega${distanceKm > 0 ? ` (~${d
             {filteredProducts.length === 0 ? (
               <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center space-y-2">
                 <p className="text-xs font-semibold text-slate-600">
-                  Nenhum produto encontrado para esta unidade ou filtro.
+                  {activeProducts.length === 0
+                    ? 'Nenhum produto está habilitado para este cardápio no momento.'
+                    : 'Nenhum produto encontrado para esta unidade ou filtro.'}
                 </p>
                 {(searchTerm || selectedCategoryId !== 'ALL') && (
                   <button

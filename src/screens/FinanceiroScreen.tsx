@@ -16,6 +16,7 @@ import {
 import { HybridFilterSort } from '../components/HybridFilterSort';
 import { CurrencyInput, formatCurrencyBR } from '../components/CurrencyInput';
 import { PrintReportHeader } from '../components/PrintReportHeader';
+import { SearchInput } from '../components/SearchInput';
 import { FinanceiroReportModal } from '../components/FinanceiroReportModal';
 import { ConciliacaoTab } from '../components/ConciliacaoTab';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
@@ -75,7 +76,6 @@ import {
   Printer,
   Receipt,
   Save,
-  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -2408,16 +2408,11 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         </div>
 
         <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 w-full md:flex-1 md:min-w-[140px] md:max-w-xs">
-          <div className="relative w-full">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Buscar pedido, cliente, valor, meio ou NF..."
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-              className="w-full h-9 pl-9 pr-3 py-0 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-500 shadow-2xs"
-            />
-          </div>
+          <SearchInput
+            value={searchTerm}
+            onChange={setSearchTerm}
+            placeholder="Buscar pedido, cliente, valor, meio ou NF..."
+          />
         </div>
       </div>
 

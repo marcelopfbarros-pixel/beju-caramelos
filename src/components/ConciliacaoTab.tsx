@@ -26,17 +26,24 @@ import {
 } from '../utils/reconciliationMatcher';
 import { formatCompetenciaLabel } from '../utils/conciliacaoReportExcel';
 import { extractLocalDateYyyyMmDd } from '../utils/deliveryTimeRange';
+import {
+  BatchCompetenceSummary,
+  summarizeBatchForCompetence,
+} from '../utils/statementBatchHelpers';
 import { SupabaseService } from '../services/supabaseService';
 import { ImportarExtratoModal } from './ImportarExtratoModal';
 import { ConciliacaoReportModal } from './ConciliacaoReportModal';
+import { SearchInput } from './SearchInput';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   FileText,
+  FolderArchive,
   Lock,
   LockOpen,
   RotateCcw,
-  Search,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -112,6 +119,7 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
   moduleTabs,
 }) => {
   const [statements, setStatements] = useState<BankStatementEntry[]>([]);
+  const [importBatches, setImportBatches] = useState<StatementImportBatch[]>([]);
   const [periodLocks, setPeriodLocks] = useState<ReconciliationPeriodLock[]>([]);
   const [loadingData, setLoadingData] = useState(false);
 
@@ -128,6 +136,8 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
 
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [isBatchesModalOpen, setIsBatchesModalOpen] = useState(false);
+  const [deletingBatchId, setDeletingBatchId] = useState<string | null>(null);
 
   // Ignore reason modal
   const [isIgnoreModalOpen, setIsIgnoreModalOpen] = useState(false);
@@ -158,11 +168,13 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
     setLoadingData(true);
     Promise.all([
       SupabaseService.getStatementEntries(),
+      SupabaseService.getStatementImportBatches(),
       SupabaseService.getReconciliationPeriodLocks(),
     ])
-      .then(([loadedStatements, loadedLocks]) => {
+      .then(([loadedStatements, loadedBatches, loadedLocks]) => {
         if (!active) return;
         setStatements(loadedStatements);
+        setImportBatches(loadedBatches);
         setPeriodLocks(loadedLocks);
       })
       .finally(() => {
@@ -714,9 +726,19 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
     newRows: Array<ParsedStatementRow & { canalId?: string; canalNome: string }>
   ) => {
     if (SupabaseService.isConfigured()) {
-      const { insertedEntries, duplicateCount } =
+      const { batchId, insertedEntries, duplicateCount } =
         await SupabaseService.saveStatementBatchWithEntries(batch, newRows);
       setStatements(prev => [...insertedEntries, ...prev]);
+      setImportBatches(prev => [
+        {
+          ...batch,
+          id: batchId,
+          linhasNovas: insertedEntries.length,
+          linhasDuplicadas: duplicateCount,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
       if (insertedEntries[0]?.competencia) {
         setCompetencia(insertedEntries[0].competencia);
       }
@@ -726,8 +748,10 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
         }!`
       );
     } else {
+      const localBatchId = `lote-local-${Date.now()}`;
       const offlineRows: BankStatementEntry[] = newRows.map((r, i) => ({
         id: `st-local-${Date.now()}-${i}`,
+        loteId: localBatchId,
         competencia: r.competencia,
         canalId: r.canalId,
         canalNome: r.canalNome,
@@ -744,10 +768,62 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
         allocations: [],
       }));
       setStatements(prev => [...offlineRows, ...prev]);
+      setImportBatches(prev => [
+        {
+          ...batch,
+          id: localBatchId,
+          linhasNovas: offlineRows.length,
+          linhasDuplicadas: 0,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
       if (offlineRows[0]?.competencia) setCompetencia(offlineRows[0].competencia);
       notify(`${offlineRows.length} crédito(s) importado(s) na sessão local.`);
     }
     setSubTab('PENDENTE');
+  };
+
+  const isAdmin = userProfile.role === 'ADMIN';
+
+  const competenciaBatchSummaries = useMemo(
+    () =>
+      importBatches
+        .map(batch =>
+          summarizeBatchForCompetence(batch, statements, competencia, periodLocks, isAdmin)
+        )
+        .filter(summary => summary.belongsToCompetencia)
+        .sort((a, b) => (b.batch.createdAt || '').localeCompare(a.batch.createdAt || '')),
+    [importBatches, statements, competencia, periodLocks, isAdmin]
+  );
+
+  const handleDeleteBatch = async (summary: BatchCompetenceSummary) => {
+    if (!isAdmin || isPeriodLocked || !summary.canDelete || deletingBatchId) return;
+    const { batch } = summary;
+    setDeletingBatchId(batch.id);
+    try {
+      if (SupabaseService.isConfigured()) {
+        await SupabaseService.deleteStatementImportBatch(batch.id);
+      }
+      const removedIds = new Set(
+        statements.filter(s => s.loteId === batch.id).map(s => s.id)
+      );
+      setStatements(prev => prev.filter(s => s.loteId !== batch.id));
+      setSelectedStatementIds(prev => {
+        if (prev.size === 0 || removedIds.size === 0) return prev;
+        const next = new Set(prev);
+        removedIds.forEach(id => next.delete(id));
+        return next;
+      });
+      setImportBatches(prev => prev.filter(b => b.id !== batch.id));
+      notify(
+        `Lote "${batch.arquivoNome}" excluído (${removedIds.size} lançamento(s) removido(s)).`
+      );
+    } catch (err: any) {
+      alert(err?.message || 'Erro ao excluir lote importado.');
+    } finally {
+      setDeletingBatchId(null);
+    }
   };
 
   const handleLockPeriod = async () => {
@@ -910,6 +986,23 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
             <CheckCircle2 className="w-4 h-4 shrink-0" />
           </button>
 
+          {isAdmin && (
+            <button
+              type="button"
+              disabled={isPeriodLocked || busyAction}
+              onClick={() => setIsBatchesModalOpen(true)}
+              title={
+                isPeriodLocked
+                  ? 'Lotes Importados (reabra o período para gerenciar)'
+                  : `Lotes Importados (${competenciaBatchSummaries.length})`
+              }
+              aria-label="Lotes Importados"
+              className="inline-flex items-center justify-center h-8 w-8 p-0 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-45 text-slate-700 shadow-2xs cursor-pointer transition-colors"
+            >
+              <FolderArchive className="w-4 h-4 text-indigo-600 shrink-0" />
+            </button>
+          )}
+
           <button
             type="button"
             disabled={isPeriodLocked || busyAction}
@@ -1066,16 +1159,15 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
                       {filteredStatements.length} crédito(s)
                     </span>
                   </div>
-                  <div className="relative w-full sm:w-56">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={searchStatements}
-                      onChange={e => setSearchStatements(e.target.value)}
-                      placeholder="Buscar pagador, descrição ou valor..."
-                      className="w-full h-7 pl-8 pr-2.5 rounded-md border border-slate-300 bg-white text-[11px] outline-none focus:border-blue-500"
-                    />
-                  </div>
+                  <SearchInput
+                    value={searchStatements}
+                    onChange={setSearchStatements}
+                    placeholder="Buscar pagador, descrição ou valor..."
+                    className="sm:w-56"
+                    iconClassName="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    inputClassName="w-full h-7 pl-8 pr-7 rounded-md border border-slate-300 bg-white text-[11px] outline-none focus:border-blue-500"
+                    clearButtonClassName="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                  />
                 </div>
                 <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
                   {loadingData ? (
@@ -1170,16 +1262,15 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
                       {filteredOpenOrders.length} em aberto
                     </span>
                   </div>
-                  <div className="relative w-full sm:w-56">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={searchOrders}
-                      onChange={e => setSearchOrders(e.target.value)}
-                      placeholder="Buscar nº pedido, cliente..."
-                      className="w-full h-7 pl-8 pr-2.5 rounded-md border border-slate-300 bg-white text-[11px] outline-none focus:border-blue-500"
-                    />
-                  </div>
+                  <SearchInput
+                    value={searchOrders}
+                    onChange={setSearchOrders}
+                    placeholder="Buscar nº pedido, cliente..."
+                    className="sm:w-56"
+                    iconClassName="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    inputClassName="w-full h-7 pl-8 pr-7 rounded-md border border-slate-300 bg-white text-[11px] outline-none focus:border-blue-500"
+                    clearButtonClassName="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                  />
                 </div>
                 <div className="flex-1 overflow-y-auto divide-y divide-slate-100 bg-white">
                   {filteredOpenOrders.length === 0 ? (
@@ -1654,6 +1745,7 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
                   'Transferência entre contas',
                   'Tarifa / Ajuste bancário',
                   'Crédito não operacional',
+                  'Já conciliado',
                 ].map(preset => (
                   <button
                     key={preset}
@@ -1829,6 +1921,162 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
               </div>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Lotes Importados Modal (ADMIN + open period only) */}
+      {isBatchesModalOpen && isAdmin && (
+        <div
+          className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-[70] flex items-center justify-center p-3 sm:p-4"
+          onClick={() => !deletingBatchId && setIsBatchesModalOpen(false)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-2xl shadow-xl max-w-2xl w-full max-h-[88dvh] flex flex-col overflow-hidden text-xs"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <FolderArchive className="w-4 h-4 text-indigo-600 shrink-0" />
+                <h2 className="text-sm font-bold text-slate-900 truncate">
+                  Lotes Importados — {formatCompetenciaLabel(competencia)}
+                </h2>
+                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 shrink-0">
+                  {competenciaBatchSummaries.length} lote(s)
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(deletingBatchId)}
+                onClick={() => setIsBatchesModalOpen(false)}
+                aria-label="Fechar"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-4 sm:px-5 py-2.5 bg-amber-50/70 border-b border-amber-200/80 text-[11px] text-amber-900 flex items-start gap-2 shrink-0">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                Lotes que já possuem ao menos 1 lançamento conciliado (ou pertencem a uma competência fechada) ficam protegidos contra exclusão.
+              </span>
+            </div>
+
+            <div className="p-3 sm:p-5 space-y-2.5 overflow-y-auto flex-1 min-h-0">
+              {competenciaBatchSummaries.length === 0 ? (
+                <div className="py-10 text-center text-slate-400">
+                  Nenhum lote de extrato encontrado para {formatCompetenciaLabel(competencia)}.
+                </div>
+              ) : (
+                competenciaBatchSummaries.map(summary => {
+                  const { batch } = summary;
+                  const isDeletingThis = deletingBatchId === batch.id;
+                  const importedAtLabel = batch.createdAt
+                    ? new Date(batch.createdAt).toLocaleString('pt-BR', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        year: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })
+                    : null;
+
+                  return (
+                    <div
+                      key={batch.id}
+                      className="rounded-xl border border-slate-200 bg-white p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <span className="font-bold text-slate-900 truncate max-w-[240px]" title={batch.arquivoNome}>
+                            {batch.arquivoNome}
+                          </span>
+                          <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
+                            {batch.formato}
+                          </span>
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
+                            {batch.canalNome}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                          {batch.periodoInicio && batch.periodoFim && (
+                            <span className="font-mono">
+                              Período: {formatDateBR(batch.periodoInicio)} → {formatDateBR(batch.periodoFim)}
+                            </span>
+                          )}
+                          {batch.importadoPor && <span className="truncate">Por: {batch.importadoPor}</span>}
+                          {importedAtLabel && <span className="font-mono">{importedAtLabel}</span>}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200">
+                            {summary.totalEntries} lançamento(s) · R$ {formatCurrencyBR(summary.totalBruto)}
+                          </span>
+                          {summary.pendentesCount > 0 && (
+                            <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                              {summary.pendentesCount} pendente(s)
+                            </span>
+                          )}
+                          {summary.ignoradosCount > 0 && (
+                            <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                              {summary.ignoradosCount} ignorado(s)
+                            </span>
+                          )}
+                          {summary.conciliadosCount > 0 && (
+                            <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                              {summary.conciliadosCount} conciliado(s)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-end shrink-0">
+                        {summary.canDelete ? (
+                          <button
+                            type="button"
+                            disabled={Boolean(deletingBatchId) || isPeriodLocked}
+                            onClick={() => void handleDeleteBatch(summary)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold shadow-2xs cursor-pointer transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>{isDeletingThis ? 'Excluindo...' : 'Excluir lote'}</span>
+                          </button>
+                        ) : (
+                          <span
+                            title={
+                              summary.conciliadosCount > 0
+                                ? 'Desfaça as conciliações deste lote antes de excluí-lo'
+                                : summary.blockReason || 'Exclusão bloqueada'
+                            }
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-300 text-slate-600 font-semibold text-[11px]"
+                          >
+                            <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                            <span>
+                              {summary.conciliadosCount > 0
+                                ? `Bloqueado (${summary.conciliadosCount} conciliado(s))`
+                                : summary.blockReason}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex justify-end shrink-0">
+              <button
+                type="button"
+                disabled={Boolean(deletingBatchId)}
+                onClick={() => setIsBatchesModalOpen(false)}
+                className="px-4 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

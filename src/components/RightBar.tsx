@@ -6,6 +6,7 @@ import {
   Order,
   Product,
   Category,
+  DigitalMenu,
   StoreUnit,
   StockItem,
   MonthlyRevenueGoals,
@@ -14,6 +15,7 @@ import {
   FinancialPaymentChannel,
   OrderFinancialPaymentEntry,
 } from '../types';
+import { filterProductsForCardapio } from '../utils/cardapioVisibility';
 import { getMonthGoalForUnit, getYearGoalForUnit } from '../utils/revenueGoals';
 import { formatDeliveryTimeRange } from '../utils/deliveryTimeRange';
 import { canEditRevenueGoals, canViewFinancials, UserRole } from '../utils/permissions';
@@ -81,6 +83,7 @@ import {
   OptimizedRouteResult
 } from '../services/routeOptimizerService';
 import {
+  buildOrderPixBlock,
   formatStatusNotificationMessage,
   dispatchWhatsAppMessage,
   normalizePhoneForWhatsApp,
@@ -92,6 +95,7 @@ interface RightBarProps {
   orders: Order[];
   products: Product[];
   categories?: Category[];
+  digitalMenus?: DigitalMenu[];
   units: StoreUnit[];
   customers?: Customer[];
   onSaveCustomer?: (customer: Customer) => void;
@@ -121,6 +125,7 @@ export const RightBar: React.FC<RightBarProps> = ({
   orders,
   products,
   categories = [],
+  digitalMenus = [],
   units,
   customers = [],
   onSaveCustomer,
@@ -166,9 +171,10 @@ export const RightBar: React.FC<RightBarProps> = ({
   const [depositDraftValue, setDepositDraftValue] = useState<number>(0);
   const [isProgramacaoModalOpen, setIsProgramacaoModalOpen] = useState(false);
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
-  const [cardapioUnitId, setCardapioUnitId] = useState<string>(() =>
-    activeUnitId !== 'all' ? activeUnitId : units.find(u => u.ativo)?.id || ''
-  );
+  const [cardapioTargetKey, setCardapioTargetKey] = useState<string>(() => {
+    const defaultUnit = activeUnitId !== 'all' ? activeUnitId : units.find(u => u.ativo)?.id || '';
+    return defaultUnit ? `UNIT::${defaultUnit}` : '';
+  });
   const [cardapioLinkCopied, setCardapioLinkCopied] = useState(false);
   const [progStartDate, setProgStartDate] = useState<string>(() => toLocalDateKey(new Date().toISOString()));
   const [progEndDate, setProgEndDate] = useState<string>(() => {
@@ -502,6 +508,8 @@ export const RightBar: React.FC<RightBarProps> = ({
         ? `*Modalidade:* Entrega (${order.enderecoEntrega || 'Endereço informado'}${order.detalheEntrega ? ` • ${order.detalheEntrega}` : ''})`
         : `*Modalidade:* Retirada no Balcão (${pickupUnit?.nome || 'Loja'})${pickupAddress ? `\n*Endereço de Coleta:* ${pickupAddress}` : ''}`;
 
+    const pixBlock = buildOrderPixBlock(order, units);
+
     return `🍰 *Beju Caramelos*
 Olá, *${order.clienteNome}*! Confirmamos o seu pedido:
 
@@ -519,7 +527,7 @@ ${itensList}
 ${order.tipoEntrega === 'DELIVERY' || order.taxaEntrega > 0 ? `*Taxa de Entrega:* R$ ${formatCurrencyBR(order.taxaEntrega)}\n` : ''}${order.desconto > 0 ? `*Desconto:* -R$ ${formatCurrencyBR(order.desconto)}\n` : ''}*TOTAL A PAGAR:* R$ ${formatCurrencyBR(order.valorTotal)}
 
 *Forma de Pagamento:* ${paymentLabel}${paymentStatusNote}${order.trocoPara ? ` (Troco para R$ ${formatCurrencyBR(order.trocoPara)})` : ''}
-${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${originUnit?.chavePix || pickupUnit?.chavePix || 'financeiro@bejucaramelos.com.br'}\n_Favor enviar o comprovante por aqui para finalizarmos o preparo!_` : ''}
+${pixBlock}
 ${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}
 Obrigado por escolher a Beju Caramelos! ✨`
       .replace(/\n{3,}/g, '\n\n')
@@ -1957,49 +1965,90 @@ Obrigado por escolher a Beju Caramelos! ✨`
               </button>
 
               {expandedTool === 'CARDAPIO_CLIENTES' && (() => {
-                const effectiveCardapioUnitId =
-                  activeUnits.find(u => u.id === cardapioUnitId)?.id || activeUnits[0]?.id || '';
-                const selectedUnit = activeUnits.find(u => u.id === effectiveCardapioUnitId);
-                const unitProductIds = new Set(
-                  stock.filter(s => s.unidadeId === effectiveCardapioUnitId).map(s => s.produtoId)
-                );
-                const unitActiveProductCount = products.filter(
-                  p => p.ativo && (unitProductIds.size === 0 || unitProductIds.has(p.id))
-                ).length;
-                const cardapioUrl = effectiveCardapioUnitId
-                  ? `${window.location.origin}/?cardapio=1&unidade=${encodeURIComponent(effectiveCardapioUnitId)}`
+                const activeDigitalMenus = digitalMenus
+                  .filter(m => m.ativo)
+                  .sort((a, b) => a.ordem - b.ordem || a.nome.localeCompare(b.nome, 'pt-BR'));
+
+                const isValidUnitTarget =
+                  cardapioTargetKey.startsWith('UNIT::') &&
+                  activeUnits.some(u => u.id === cardapioTargetKey.slice(6));
+                const isValidMenuTarget =
+                  cardapioTargetKey.startsWith('MENU::') &&
+                  activeDigitalMenus.some(m => m.id === cardapioTargetKey.slice(6));
+
+                const fallbackTargetKey = activeUnits[0]
+                  ? `UNIT::${activeUnits[0].id}`
+                  : activeDigitalMenus[0]
+                  ? `MENU::${activeDigitalMenus[0].id}`
+                  : '';
+
+                const effectiveTargetKey =
+                  isValidUnitTarget || isValidMenuTarget ? cardapioTargetKey : fallbackTargetKey;
+
+                const isMenuTarget = effectiveTargetKey.startsWith('MENU::');
+                const selectedUnit = !isMenuTarget
+                  ? activeUnits.find(u => u.id === effectiveTargetKey.slice(6))
+                  : undefined;
+                const selectedMenu = isMenuTarget
+                  ? activeDigitalMenus.find(m => m.id === effectiveTargetKey.slice(6))
+                  : undefined;
+
+                const visibleProductCount = filterProductsForCardapio(products, {
+                  unitId: selectedUnit?.id || null,
+                  menuId: selectedMenu?.id || null,
+                }).length;
+
+                const cardapioUrl = selectedMenu
+                  ? `${window.location.origin}/?cardapio=1&menu=${encodeURIComponent(selectedMenu.slug)}`
+                  : selectedUnit
+                  ? `${window.location.origin}/?cardapio=1&unidade=${encodeURIComponent(selectedUnit.id)}`
                   : `${window.location.origin}/?cardapio=1`;
 
                 return (
                   <div className="p-3.5 space-y-2.5 border-t border-slate-100 text-xs">
                     <div>
                       <label className="block text-[10px] font-semibold text-slate-500 uppercase mb-1">
-                        Unidade que vai vender
+                        Cardápio (Unidade ou Personalizado)
                       </label>
                       <div className="relative flex items-center">
                         <Store className="w-3.5 h-3.5 text-brand-600 absolute left-2.5 pointer-events-none" />
                         <select
-                          value={effectiveCardapioUnitId}
+                          value={effectiveTargetKey}
                           onChange={e => {
-                            setCardapioUnitId(e.target.value);
+                            setCardapioTargetKey(e.target.value);
                             setCardapioLinkCopied(false);
                           }}
                           className="w-full pl-8 pr-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 outline-none focus:border-brand-500 cursor-pointer"
                         >
-                          {activeUnits.map(u => (
-                            <option key={u.id} value={u.id}>
-                              {u.tipo === 'CENTRAL' ? '🏭 ' : '🏪 '}{u.nome}
-                            </option>
-                          ))}
+                          {activeUnits.length > 0 && (
+                            <optgroup label="Cardápios por Unidade">
+                              {activeUnits.map(u => (
+                                <option key={u.id} value={`UNIT::${u.id}`}>
+                                  {u.tipo === 'CENTRAL' ? '🏭 ' : '🏪 '}{u.nome}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {activeDigitalMenus.length > 0 && (
+                            <optgroup label="Cardápios Personalizados">
+                              {activeDigitalMenus.map(m => (
+                                <option key={m.id} value={`MENU::${m.id}`}>
+                                  ✨ {m.nome}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
                         </select>
                       </div>
                     </div>
 
-                    {selectedUnit && (
+                    {(selectedUnit || selectedMenu) && (
                       <div className="px-2.5 py-1.5 rounded-lg bg-emerald-50/70 border border-emerald-200 text-[11px] text-emerald-900 flex items-center justify-between">
-                        <span className="truncate font-medium">{selectedUnit.nome}</span>
+                        <span className="truncate font-medium">
+                          {selectedMenu ? `✨ ${selectedMenu.nome}` : selectedUnit?.nome}
+                        </span>
                         <span className="font-mono font-bold shrink-0 ml-2">
-                          {unitActiveProductCount} produto(s)
+                          {visibleProductCount} produto(s)
                         </span>
                       </div>
                     )}

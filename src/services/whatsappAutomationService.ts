@@ -28,13 +28,13 @@ export const DEFAULT_WHATSAPP_TEMPLATES: Record<OrderStatus, string> = {
   PENDENTE:
     '🍰 *Beju Caramelos*\nOlá, *{cliente}*! Recebemos o seu pedido *{pedido}*.\n\n*Itens:*\n{itens}\n\n*Modalidade:* {modalidade}\n*Data/Horário:* {horario}\n*Total:* R$ {total} ({pagamento})\n{pix}\nEm instantes confirmaremos o seu pedido! ✨',
   CONFIRMADO:
-    '✅ *Pedido Confirmado — Beju Caramelos*\nOlá, *{cliente}*! Seu pedido *{pedido}* foi confirmado com sucesso!\n\n*Itens:*\n{itens}\n\n*Modalidade:* {modalidade}\n*Previsão:* {horario}\n*Total:* R$ {total}\nObrigado pela preferência! 💖',
+    '✅ *Pedido Confirmado — Beju Caramelos*\nOlá, *{cliente}*! Seu pedido *{pedido}* foi confirmado com sucesso!\n\n*Itens:*\n{itens}\n\n*Modalidade:* {modalidade}\n*Previsão:* {horario}\n*Total:* R$ {total} ({pagamento})\n{pix}\nObrigado pela preferência! 💖',
   EM_PRODUCAO:
-    '👩‍🍳 *Em Produção — Beju Caramelos*\nOlá, *{cliente}*! Seu pedido *{pedido}* já está sendo preparado com todo carinho pelo nosso ateliê! 🍰✨\n\n*Previsão de entrega/retirada:* {horario}',
+    '👩‍🍳 *Em Produção — Beju Caramelos*\nOlá, *{cliente}*! Seu pedido *{pedido}* já está sendo preparado com todo carinho pelo nosso ateliê! 🍰✨\n\n*Previsão de entrega/retirada:* {horario}\n*Total:* R$ {total} ({pagamento})\n{pix}',
   PRONTO:
-    '🎁 *Pedido Pronto — Beju Caramelos*\nOlá, *{cliente}*! Seu pedido *{pedido}* já está prontinho!\n\n*Modalidade:* {modalidade}\n*Unidade:* {unidade}\n{endereco}',
+    '🎁 *Pedido Pronto — Beju Caramelos*\nOlá, *{cliente}*! Seu pedido *{pedido}* já está prontinho!\n\n*Modalidade:* {modalidade}\n*Unidade:* {unidade}\n{endereco}\n*Total:* R$ {total} ({pagamento})\n{pix}',
   EM_ROTA:
-    '🛵 *Saiu para Entrega — Beju Caramelos*\nOlá, *{cliente}*! Seu pedido *{pedido}* acabou de sair para entrega a partir da unidade *{unidade}*!\n\n*Endereço de destino:* {endereco}\nPrepare-se para receber suas delícias! 🍰✨',
+    '🛵 *Saiu para Entrega — Beju Caramelos*\nOlá, *{cliente}*! Seu pedido *{pedido}* acabou de sair para entrega a partir da unidade *{unidade}*!\n\n*Endereço de destino:* {endereco}\n*Total:* R$ {total} ({pagamento})\n{pix}\nPrepare-se para receber suas delícias! 🍰✨',
   ENTREGUE:
     '🎉 *Pedido Entregue — Beju Caramelos*\nOlá, *{cliente}*! Consta que o seu pedido *{pedido}* foi entregue.\nEsperamos que você ame cada detalhe! Muito obrigado por escolher a Beju Caramelos! 💕',
   CANCELADO:
@@ -68,6 +68,17 @@ export function getWhatsAppAutomationSettings(): WhatsAppAutomationSettings {
       mergedTemplates[k] = mergedTemplates[k]
         .replace(/JuJu Delivery/gi, 'Beju Caramelos')
         .replace(/JuJu/gi, 'Beju Caramelos');
+    });
+    (['PENDENTE', 'CONFIRMADO'] as const).forEach(st => {
+      if (mergedTemplates[st] && !mergedTemplates[st].includes('{pix}')) {
+        if (mergedTemplates[st].includes('*Total:* R$ {total}')) {
+          mergedTemplates[st] = mergedTemplates[st].includes('({pagamento})')
+            ? mergedTemplates[st].replace('*Total:* R$ {total} ({pagamento})', '*Total:* R$ {total} ({pagamento})\n{pix}')
+            : mergedTemplates[st].replace('*Total:* R$ {total}', '*Total:* R$ {total} ({pagamento})\n{pix}');
+        } else {
+          mergedTemplates[st] = `${mergedTemplates[st]}\n{pix}`;
+        }
+      }
     });
     return {
       ...DEFAULT_AUTOMATION_SETTINGS,
@@ -123,6 +134,38 @@ export function formatUnitAddress(unit?: StoreUnit): string {
   return addr.toLowerCase().includes(city.toLowerCase()) ? addr : `${addr} - ${city}`;
 }
 
+export function isPixPaymentPending(order: Partial<Order>): boolean {
+  const method = (order.formaPagamento || '').trim().toLowerCase();
+  return method === 'pix' && getEffectivePaymentStatus(order) !== 'PAGO';
+}
+
+export function resolveOrderPixKey(order: Partial<Order>, units: StoreUnit[]): string {
+  const originUnit = order.unidadeOrigemId ? units.find(u => u.id === order.unidadeOrigemId) : undefined;
+  const pickupUnit = resolveOrderUnit(order, units) || originUnit;
+  const firstActiveWithPix = units.find(u => u.ativo && (u.chavePix || '').trim());
+  const firstAnyWithPix = units.find(u => (u.chavePix || '').trim());
+
+  return (
+    (originUnit?.chavePix || '').trim() ||
+    (pickupUnit?.chavePix || '').trim() ||
+    (firstActiveWithPix?.chavePix || '').trim() ||
+    (firstAnyWithPix?.chavePix || '').trim() ||
+    'financeiro@bejucaramelos.com.br'
+  );
+}
+
+export function buildOrderPixBlock(order: Partial<Order>, units: StoreUnit[]): string {
+  if (!isPixPaymentPending(order)) return '';
+  const resolvedPixKey = resolveOrderPixKey(order, units);
+  const payStatus = getEffectivePaymentStatus(order);
+  const remainingAmt = getOrderRemainingAmount(order);
+  const remainingNote =
+    payStatus === 'SINAL' && remainingAmt > 0
+      ? ` (Restante: R$ ${formatCurrencyBR(remainingAmt)})`
+      : '';
+  return `*Chave PIX:* ${resolvedPixKey}${remainingNote}\n_Favor enviar o comprovante por aqui para agilizar o preparo!_`;
+}
+
 export function formatStatusNotificationMessage(
   order: Order,
   status: OrderStatus,
@@ -141,12 +184,13 @@ export function formatStatusNotificationMessage(
     .map(i => `• ${i.quantidade}x ${prodMap.get(i.produtoId)?.descricao || 'Produto'} (R$ ${formatCurrencyBR(i.subtotal)})`)
     .join('\n');
 
+  const normalizedMethod = (order.formaPagamento || 'pix').trim().toLowerCase();
   const paymentLabel = {
     pix: 'PIX',
     debito: 'Cartão de Débito',
     credito: 'Cartão de Crédito',
     dinheiro: 'Dinheiro'
-  }[order.formaPagamento] || order.formaPagamento;
+  }[normalizedMethod] || order.formaPagamento;
 
   const payStatus = getEffectivePaymentStatus(order);
   const remainingAmt = getOrderRemainingAmount(order);
@@ -173,9 +217,7 @@ export function formatStatusNotificationMessage(
         }`;
 
   const pixInfo =
-    order.formaPagamento === 'pix' && payStatus !== 'PAGO'
-      ? `*Chave PIX:* ${originUnit?.chavePix || pickupUnit?.chavePix || 'financeiro@bejucaramelos.com.br'}`
-      : '';
+    status === 'CANCELADO' || status === 'ENTREGUE' ? '' : buildOrderPixBlock(order, units);
 
   const horarioText = formatDeliveryTimeRange(order.dataHoraEntrega, order.dataHoraEntregaFim, {
     tipoEntrega: order.tipoEntrega,
@@ -192,7 +234,7 @@ export function formatStatusNotificationMessage(
       ? `*Endereço de Coleta:* ${resolvedAddress}`
       : '';
 
-  return template
+  let message = template
     .replace(/\{cliente\}/g, order.clienteNome || 'Cliente')
     .replace(/\{pedido\}/g, order.numeroPedido || '')
     .replace(/\{itens\}/g, itensText || '—')
@@ -206,6 +248,12 @@ export function formatStatusNotificationMessage(
     .replace(/\{pix\}/g, pixInfo)
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+
+  if (pixInfo && !message.includes('*Chave PIX:*')) {
+    message = `${message}\n${pixInfo}`.replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  return message;
 }
 
 export async function dispatchWhatsAppMessage(

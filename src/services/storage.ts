@@ -1,4 +1,4 @@
-import { StoreUnit, Category, Product, Order, StockItem, StockMovement, ProductionOrder, UserProfile, Customer, FinancialPaymentChannel, OrderFinancialRecord } from '../types';
+import { StoreUnit, Category, Product, Order, StockItem, StockMovement, ProductionOrder, UserProfile, Customer, FinancialPaymentChannel, OrderFinancialRecord, DigitalMenu } from '../types';
 import { DEFAULT_FINANCIAL_PAYMENT_CHANNELS } from '../utils/financialReconciliation';
 
 const INITIAL_UNITS: StoreUnit[] = [
@@ -301,5 +301,13 @@ export class AppStorage {
 
   static saveOrderFinancialRecords(records: OrderFinancialRecord[]): void {
     this.save('financial_records', records);
+  }
+
+  static getDigitalMenus(): DigitalMenu[] {
+    return this.load('digital_menus', []);
+  }
+
+  static saveDigitalMenus(menus: DigitalMenu[]): void {
+    this.save('digital_menus', menus);
   }
 }

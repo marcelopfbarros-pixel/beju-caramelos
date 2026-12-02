@@ -1,10 +1,9 @@
 import React, { useState, useRef, useMemo } from 'react';
-import { Product, Category, ProductUnit } from '../types';
+import { Product, Category, ProductUnit, StoreUnit, DigitalMenu } from '../types';
 import { 
   Plus, 
   Download, 
   Upload, 
-  Search, 
   Tag, 
   Trash2, 
   Check, 
@@ -17,49 +16,66 @@ import {
   Layers,
   Power,
   ChevronDown,
-  ChevronRight
+  ChevronRight,
+  BookOpen,
+  Copy
 } from 'lucide-react';
 import { ExcelService } from '../services/excelService';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
+import { SearchInput } from '../components/SearchInput';
 import { ProdutosReportModal } from '../components/ProdutosReportModal';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
 import { CurrencyInput, formatCurrencyBR } from '../components/CurrencyInput';
 import { canEditProducts, UserRole } from '../utils/permissions';
+import { getProductMenuSummary, slugifyMenuName } from '../utils/cardapioVisibility';
 
 interface ProdutosScreenProps {
   products: Product[];
   categories: Category[];
+  units: StoreUnit[];
+  digitalMenus: DigitalMenu[];
   userRole?: UserRole;
   onSaveProduct: (product: Product) => void;
   onDeleteProduct: (productId: string) => void;
   onSaveCategory: (category: Category) => void;
   onDeleteCategory: (categoryId: string) => void;
+  onSaveDigitalMenu: (menu: DigitalMenu) => void;
+  onDeleteDigitalMenu: (menuId: string) => void;
   onBatchImportProducts: (products: Product[]) => void;
 }
 
 export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
   products,
   categories,
+  units,
+  digitalMenus,
   userRole = 'ADMIN',
   onSaveProduct,
   onDeleteProduct,
   onSaveCategory,
   onDeleteCategory,
+  onSaveDigitalMenu,
+  onDeleteDigitalMenu,
   onBatchImportProducts
 }) => {
   const canEdit = canEditProducts(userRole);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('TODAS');
   const [statusFilter, setStatusFilter] = useState<'TODOS' | 'ATIVOS' | 'INATIVOS'>('TODOS');
+  const [menuFilter, setMenuFilter] = useState<string>('TODOS');
   const [sortBy, setSortBy] = useState<'NOME_ASC' | 'SKU_ASC' | 'PRECO_ASC' | 'PRECO_DESC' | 'TEMPO_ASC'>('NOME_ASC');
   const [viewMode, setViewMode] = useState<'GRID' | 'TABLE'>('GRID');
   const [groupBy, setGroupBy] = useState<'CATEGORIA' | 'STATUS' | 'UNIDADE' | 'NENHUM'>('CATEGORIA');
   const { isGroupExpanded, toggleGroup } = useExpandedGroups(groupBy);
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
+  const [isMenuModalOpen, setIsMenuModalOpen] = useState(false);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
+  const [newMenuName, setNewMenuName] = useState('');
+  const [newMenuDescription, setNewMenuDescription] = useState('');
+  const [copiedMenuId, setCopiedMenuId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const productImageFileRef = useRef<HTMLInputElement>(null);
 
@@ -111,7 +127,9 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
     unidade: 'UN',
     categoriaId: defaultCategoryId,
     tempoProducaoMinutos: 30,
-    ativo: true
+    ativo: true,
+    cardapioUnidades: [],
+    cardapioIds: []
   });
 
   const filteredProducts = products
@@ -123,10 +141,23 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
           : statusFilter === 'ATIVOS'
           ? p.ativo
           : !p.ativo;
+      const menuSummary = getProductMenuSummary(p, units, digitalMenus);
+      const matchesMenu =
+        menuFilter === 'TODOS'
+          ? true
+          : menuFilter === 'VISIVEL_ALGUM'
+          ? menuSummary.totalCount > 0
+          : menuFilter === 'OCULTO'
+          ? menuSummary.totalCount === 0
+          : menuFilter.startsWith('UNIT::')
+          ? Array.isArray(p.cardapioUnidades) && p.cardapioUnidades.includes(menuFilter.slice(6))
+          : menuFilter.startsWith('MENU::')
+          ? Array.isArray(p.cardapioIds) && p.cardapioIds.includes(menuFilter.slice(6))
+          : true;
       const matchesSearch = 
         p.descricao.toLowerCase().includes(searchTerm.toLowerCase()) ||
         p.sku.toLowerCase().includes(searchTerm.toLowerCase());
-      return matchesCategory && matchesStatus && matchesSearch;
+      return matchesCategory && matchesStatus && matchesMenu && matchesSearch;
     })
     .sort((a, b) => {
       if (sortBy === 'SKU_ASC') return a.sku.localeCompare(b.sku, 'pt-BR');
@@ -162,16 +193,18 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
   const hideCategoria = groupBy === 'CATEGORIA';
   const hideStatus = groupBy === 'STATUS';
   const hideUnidade = groupBy === 'UNIDADE';
-  const visibleColumnCount = 7 - (hideCategoria ? 1 : 0) - (hideStatus ? 1 : 0);
+  const visibleColumnCount = 8 - (hideCategoria ? 1 : 0) - (hideStatus ? 1 : 0);
 
   const hasActiveFilters =
     selectedCategory !== 'TODAS' ||
     statusFilter !== 'TODOS' ||
+    menuFilter !== 'TODOS' ||
     searchTerm.trim() !== '';
 
   const handleResetFilters = () => {
     setSelectedCategory('TODAS');
     setStatusFilter('TODOS');
+    setMenuFilter('TODOS');
     setSearchTerm('');
   };
 
@@ -218,7 +251,9 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
       unidade: (editingProduct.unidade as ProductUnit) || 'UN',
       categoriaId: validSelectedCategory,
       tempoProducaoMinutos: Number(editingProduct.tempoProducaoMinutos || 30),
-      ativo: editingProduct.ativo !== undefined ? editingProduct.ativo : true
+      ativo: editingProduct.ativo !== undefined ? editingProduct.ativo : true,
+      cardapioUnidades: Array.isArray(editingProduct.cardapioUnidades) ? editingProduct.cardapioUnidades : [],
+      cardapioIds: Array.isArray(editingProduct.cardapioIds) ? editingProduct.cardapioIds : []
     };
 
     onSaveProduct(fullProduct);
@@ -237,6 +272,30 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
     setNewCategoryName('');
   };
 
+  const handleAddDigitalMenu = () => {
+    const cleanName = newMenuName.trim();
+    if (!cleanName) return;
+    const baseSlug = slugifyMenuName(cleanName);
+    const existingSlugs = new Set(digitalMenus.map(m => m.slug.toLowerCase()));
+    let slug = baseSlug;
+    let suffix = 2;
+    while (existingSlugs.has(slug.toLowerCase())) {
+      slug = `${baseSlug}-${suffix}`;
+      suffix += 1;
+    }
+    const newMenu: DigitalMenu = {
+      id: `menu-${Date.now()}`,
+      slug,
+      nome: cleanName,
+      descricao: newMenuDescription.trim() || undefined,
+      ativo: true,
+      ordem: digitalMenus.length + 1,
+    };
+    onSaveDigitalMenu(newMenu);
+    setNewMenuName('');
+    setNewMenuDescription('');
+  };
+
   return (
     <div className="flex-1 min-w-0 flex flex-col h-full bg-[#f8f9ff] overflow-hidden">
       {/* Top Action Bar */}
@@ -252,6 +311,15 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
               const parts = [catLabel];
               if (statusFilter !== 'TODOS') {
                 parts.push(statusFilter === 'ATIVOS' ? 'Ativos' : 'Inativos');
+              }
+              if (menuFilter !== 'TODOS') {
+                if (menuFilter === 'VISIVEL_ALGUM') parts.push('Com Cardápio');
+                else if (menuFilter === 'OCULTO') parts.push('Ocultos');
+                else if (menuFilter.startsWith('UNIT::')) {
+                  parts.push(units.find(u => u.id === menuFilter.slice(6))?.nome || 'Unidade');
+                } else if (menuFilter.startsWith('MENU::')) {
+                  parts.push(digitalMenus.find(m => m.id === menuFilter.slice(6))?.nome || 'Cardápio');
+                }
               }
               if (searchTerm.trim()) {
                 parts.push(`Busca: "${searchTerm.trim()}"`);
@@ -330,10 +398,20 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
                 onClick={() => setIsCategoryModalOpen(true)}
                 title="Categorias"
                 aria-label="Categorias"
-                className="flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3 text-xs font-semibold text-purple-700 bg-purple-50 border border-purple-200 rounded-lg hover:bg-purple-100 transition-colors"
+                className="flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3 text-xs font-semibold text-purple-700 bg-purple-50 border border-purple-200 rounded-lg hover:bg-purple-100 transition-colors cursor-pointer"
               >
                 <FolderPlus className="w-3.5 h-3.5" />
                 <span className="hidden md:inline">Categorias</span>
+              </button>
+
+              <button
+                onClick={() => setIsMenuModalOpen(true)}
+                title="Gerenciar Cardápios"
+                aria-label="Gerenciar Cardápios"
+                className="flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Cardápios</span>
               </button>
 
               <button
@@ -346,7 +424,9 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
                     unidade: 'UN',
                     categoriaId: defaultCategoryId,
                     tempoProducaoMinutos: 30,
-                    ativo: true
+                    ativo: true,
+                    cardapioUnidades: [],
+                    cardapioIds: []
                   });
                   setIsProductModalOpen(true);
                 }}
@@ -392,6 +472,23 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
               { value: 'ATIVOS', label: 'Ativos' },
               { value: 'INATIVOS', label: 'Inativos' }
             ]}
+            thirdFilterLabel="Cardápio:"
+            thirdFilterValue={menuFilter}
+            onThirdFilterChange={setMenuFilter}
+            thirdFilterActive={menuFilter !== 'TODOS'}
+            thirdFilterOptions={[
+              { value: 'TODOS', label: 'Todos Cardápios' },
+              { value: 'VISIVEL_ALGUM', label: 'Visível em Algum' },
+              { value: 'OCULTO', label: 'Oculto em Todos' },
+              ...units.filter(u => u.ativo).map(u => ({
+                value: `UNIT::${u.id}`,
+                label: `Unidade: ${u.nome}`
+              })),
+              ...digitalMenus.filter(m => m.ativo).map(m => ({
+                value: `MENU::${m.id}`,
+                label: `Cardápio: ${m.nome}`
+              }))
+            ]}
             sortValue={sortBy}
             onSortChange={(v) => setSortBy(v as 'NOME_ASC' | 'SKU_ASC' | 'PRECO_ASC' | 'PRECO_DESC' | 'TEMPO_ASC')}
             sortOptions={[
@@ -415,16 +512,11 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
         </div>
 
         <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 w-full md:flex-1 md:min-w-[140px] md:max-w-xs">
-          <div className="relative w-full">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Buscar produto por nome ou SKU..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full h-9 pl-9 pr-3 py-0 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-500 shadow-2xs"
-            />
-          </div>
+          <SearchInput
+            value={searchTerm}
+            onChange={setSearchTerm}
+            placeholder="Buscar produto por nome ou SKU..."
+          />
         </div>
       </div>
 
@@ -463,6 +555,7 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
                   <th className="py-3 px-4 font-semibold">SKU</th>
                   <th className="py-3 px-4 font-semibold">Produto</th>
                   {!hideCategoria && <th className="py-3 px-4 font-semibold">Categoria</th>}
+                  <th className="py-3 px-4 font-semibold">Cardápios</th>
                   <th className="py-3 px-4 font-semibold text-right">Preço Unitário</th>
                   <th className="py-3 px-4 font-semibold text-center">Tempo Prep.</th>
                   {!hideStatus && <th className="py-3 px-4 font-semibold text-center">Status</th>}
@@ -530,6 +623,49 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
                               </span>
                             </td>
                             )}
+                            <td className="py-3 px-4">
+                              {(() => {
+                                const summary = getProductMenuSummary(prod, units, digitalMenus);
+                                const allBadges = [
+                                  ...summary.unitLabels.map(name => ({ kind: 'unit' as const, name })),
+                                  ...summary.menuLabels.map(name => ({ kind: 'menu' as const, name })),
+                                ];
+                                if (allBadges.length === 0) {
+                                  return (
+                                    <span className="text-[10px] font-medium text-slate-400 italic">
+                                      Oculto
+                                    </span>
+                                  );
+                                }
+                                const visibleBadges = allBadges.slice(0, 2);
+                                const extraCount = allBadges.length - visibleBadges.length;
+                                return (
+                                  <div className="flex flex-wrap items-center gap-1 max-w-[200px]">
+                                    {visibleBadges.map((badge, idx) => (
+                                      <span
+                                        key={`${badge.kind}-${idx}-${badge.name}`}
+                                        className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full border truncate max-w-[110px] ${
+                                          badge.kind === 'unit'
+                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                            : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                        }`}
+                                        title={badge.name}
+                                      >
+                                        {badge.name}
+                                      </span>
+                                    ))}
+                                    {extraCount > 0 && (
+                                      <span
+                                        className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200"
+                                        title={allBadges.map(b => b.name).join(', ')}
+                                      >
+                                        +{extraCount}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
+                            </td>
                             <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
                               R$ {formatCurrencyBR(prod.precoUnitario)}
                               {!hideUnidade && <span className="text-[10px] font-normal text-slate-500 ml-1">/{prod.unidade}</span>}
@@ -692,6 +828,47 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
                           <h3 className="text-[11px] font-bold text-slate-900 line-clamp-2 leading-tight">
                             {prod.descricao}
                           </h3>
+                          {(() => {
+                            const summary = getProductMenuSummary(prod, units, digitalMenus);
+                            const allBadges = [
+                              ...summary.unitLabels.map(name => ({ kind: 'unit' as const, name })),
+                              ...summary.menuLabels.map(name => ({ kind: 'menu' as const, name })),
+                            ];
+                            if (allBadges.length === 0) {
+                              return (
+                                <p className="mt-1.5 text-[10px] text-slate-400 italic truncate">
+                                  Oculto nos cardápios
+                                </p>
+                              );
+                            }
+                            const visibleBadges = allBadges.slice(0, 2);
+                            const extraCount = allBadges.length - visibleBadges.length;
+                            return (
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1 min-w-0">
+                                {visibleBadges.map((badge, idx) => (
+                                  <span
+                                    key={`${badge.kind}-${idx}-${badge.name}`}
+                                    className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full border truncate max-w-[96px] ${
+                                      badge.kind === 'unit'
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                    }`}
+                                    title={badge.name}
+                                  >
+                                    {badge.name}
+                                  </span>
+                                ))}
+                                {extraCount > 0 && (
+                                  <span
+                                    className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200"
+                                    title={allBadges.map(b => b.name).join(', ')}
+                                  >
+                                    +{extraCount}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
 
@@ -879,6 +1056,177 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
                   Produto Ativo no Cardápio para Venda
                 </label>
               </div>
+
+              {/* Exibição nos Cardápios Digitais (Opt-in por Unidade e Cardápio Personalizado) */}
+              {(() => {
+                const selectedUnitIds = Array.isArray(editingProduct.cardapioUnidades)
+                  ? editingProduct.cardapioUnidades
+                  : [];
+                const selectedMenuIds = Array.isArray(editingProduct.cardapioIds)
+                  ? editingProduct.cardapioIds
+                  : [];
+
+                const selectableUnits = units.filter(
+                  u => u.ativo || selectedUnitIds.includes(u.id)
+                );
+                const selectableMenus = digitalMenus.filter(
+                  m => m.ativo || selectedMenuIds.includes(m.id)
+                );
+
+                const toggleUnitVisibility = (unitId: string) => {
+                  const next = selectedUnitIds.includes(unitId)
+                    ? selectedUnitIds.filter(id => id !== unitId)
+                    : [...selectedUnitIds, unitId];
+                  setEditingProduct(prev => ({ ...prev, cardapioUnidades: next }));
+                };
+
+                const toggleMenuVisibility = (menuId: string) => {
+                  const next = selectedMenuIds.includes(menuId)
+                    ? selectedMenuIds.filter(id => id !== menuId)
+                    : [...selectedMenuIds, menuId];
+                  setEditingProduct(prev => ({ ...prev, cardapioIds: next }));
+                };
+
+                return (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 sm:p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+                          <BookOpen className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span>Exibição nos Cardápios Digitais</span>
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Oculto nos cardápios digitais até ser marcado abaixo.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingProduct(prev => ({
+                              ...prev,
+                              cardapioUnidades: units.filter(u => u.ativo).map(u => u.id),
+                              cardapioIds: digitalMenus.filter(m => m.ativo).map(m => m.id),
+                            }))
+                          }
+                          className="px-2 py-1 text-[10px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md cursor-pointer transition-colors"
+                        >
+                          Marcar todos
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingProduct(prev => ({
+                              ...prev,
+                              cardapioUnidades: [],
+                              cardapioIds: [],
+                            }))
+                          }
+                          className="px-2 py-1 text-[10px] font-semibold text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 rounded-md cursor-pointer transition-colors"
+                        >
+                          Limpar
+                        </button>
+                      </div>
+                    </div>
+
+                    {editingProduct.ativo === false && (
+                      <div className="px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800 font-medium">
+                        Produto inativo: mesmo marcado nos cardápios, só aparecerá quando estiver ativo.
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        Cardápios por Unidade / Loja
+                      </span>
+                      {selectableUnits.length === 0 ? (
+                        <p className="text-[11px] text-slate-400 italic">Nenhuma unidade ativa cadastrada.</p>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {selectableUnits.map(unit => {
+                            const checked = selectedUnitIds.includes(unit.id);
+                            return (
+                              <label
+                                key={unit.id}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors select-none ${
+                                  checked
+                                    ? 'bg-emerald-50 border-emerald-400 text-emerald-900 shadow-2xs'
+                                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100/70'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleUnitVisibility(unit.id)}
+                                  className="rounded text-emerald-600 focus:ring-emerald-500"
+                                />
+                                <span>{unit.tipo === 'CENTRAL' ? '🏭' : '🏪'} {unit.nome}</span>
+                                {!unit.ativo && (
+                                  <span className="text-[9px] text-slate-400">(Inativa)</span>
+                                )}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5 pt-1 border-t border-slate-200/70">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                          Cardápios Personalizados / Temáticos
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setIsMenuModalOpen(true)}
+                          className="text-[10px] font-bold text-indigo-700 hover:text-indigo-900 underline cursor-pointer"
+                        >
+                          Gerenciar cardápios
+                        </button>
+                      </div>
+                      {selectableMenus.length === 0 ? (
+                        <p className="text-[11px] text-slate-500">
+                          Nenhum cardápio personalizado criado.{' '}
+                          <button
+                            type="button"
+                            onClick={() => setIsMenuModalOpen(true)}
+                            className="font-bold text-indigo-700 hover:underline cursor-pointer"
+                          >
+                            Criar primeiro cardápio
+                          </button>
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {selectableMenus.map(menu => {
+                            const checked = selectedMenuIds.includes(menu.id);
+                            return (
+                              <label
+                                key={menu.id}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors select-none ${
+                                  checked
+                                    ? 'bg-indigo-50 border-indigo-400 text-indigo-900 shadow-2xs'
+                                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100/70'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleMenuVisibility(menu.id)}
+                                  className="rounded text-indigo-600 focus:ring-indigo-500"
+                                />
+                                <span>{menu.nome}</span>
+                                {!menu.ativo && (
+                                  <span className="text-[9px] text-slate-400">(Inativo)</span>
+                                )}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="px-3.5 py-2.5 sm:px-6 sm:py-3 bg-[#f8f9ff] border-t border-slate-200 flex justify-end gap-2 shrink-0">
@@ -994,6 +1342,172 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
             <div className="px-3.5 py-2.5 sm:px-6 sm:py-3 bg-[#f8f9ff] border-t border-slate-200 flex justify-end shrink-0">
               <button
                 onClick={() => setIsCategoryModalOpen(false)}
+                className="px-4 py-1.5 sm:py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CUSTOM DIGITAL MENUS MANAGEMENT MODAL */}
+      {isMenuModalOpen && (
+        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center z-[70] p-2 sm:p-4">
+          <div className="bg-white rounded-xl sm:rounded-2xl shadow-xl w-full max-w-lg max-h-[94dvh] sm:max-h-[92dvh] flex flex-col overflow-hidden border border-slate-200">
+            <div className="px-3.5 py-2.5 sm:px-6 sm:py-4 bg-[#f8f9ff] border-b border-slate-200 flex items-center justify-between shrink-0">
+              <h2 className="text-sm font-bold text-slate-900 font-sans flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-emerald-600" />
+                <span>Gerenciar Cardápios Personalizados</span>
+              </h2>
+              <button
+                onClick={() => setIsMenuModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3 sm:p-5 space-y-3 text-xs overflow-y-auto">
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 sm:p-3 space-y-2">
+                <div className="flex flex-col sm:flex-row gap-1.5 sm:gap-2">
+                  <input
+                    type="text"
+                    placeholder="Nome do Cardápio (ex: Páscoa, Natal, Corporativo)"
+                    value={newMenuName}
+                    onChange={(e) => setNewMenuName(e.target.value)}
+                    className="flex-1 min-w-0 bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddDigitalMenu}
+                    disabled={!newMenuName.trim()}
+                    className="px-3 py-1.5 sm:py-2 bg-emerald-600 text-white rounded-lg font-bold hover:bg-emerald-700 disabled:opacity-50 shrink-0 cursor-pointer"
+                  >
+                    Criar Cardápio
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  placeholder="Descrição opcional exibida no topo do cardápio (ex: Seleção especial de ovos e caramelos)"
+                  value={newMenuDescription}
+                  onChange={(e) => setNewMenuDescription(e.target.value)}
+                  className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 text-[11px]"
+                />
+                {newMenuName.trim() && (
+                  <p className="text-[10px] font-mono text-slate-500 truncate">
+                    Link gerado: {window.location.origin}/?cardapio=1&amp;menu={slugifyMenuName(newMenuName)}
+                  </p>
+                )}
+              </div>
+
+              <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                {digitalMenus.length === 0 ? (
+                  <div className="p-5 text-center text-slate-400">
+                    Nenhum cardápio personalizado cadastrado ainda.
+                  </div>
+                ) : (
+                  digitalMenus.map(menu => {
+                    const assignedCount = products.filter(
+                      p => Array.isArray(p.cardapioIds) && p.cardapioIds.includes(menu.id)
+                    ).length;
+                    const menuUrl = `${window.location.origin}/?cardapio=1&menu=${encodeURIComponent(menu.slug)}`;
+                    return (
+                      <div
+                        key={menu.id}
+                        className={`p-2.5 sm:p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50 ${
+                          !menu.ativo ? 'bg-slate-50/70 opacity-75' : ''
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center flex-wrap gap-1.5">
+                            <span
+                              className={`font-bold truncate ${
+                                menu.ativo ? 'text-slate-900' : 'text-slate-400 line-through'
+                              }`}
+                            >
+                              {menu.nome}
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                                menu.ativo
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : 'bg-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {menu.ativo ? 'Ativo' : 'Inativo'}
+                            </span>
+                            <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
+                              {assignedCount} {assignedCount === 1 ? 'produto' : 'produtos'}
+                            </span>
+                          </div>
+                          {menu.descricao && (
+                            <p className="text-[11px] text-slate-500 truncate">{menu.descricao}</p>
+                          )}
+                          <p className="text-[10px] font-mono text-slate-400 truncate">
+                            ?cardapio=1&amp;menu={menu.slug}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText(menuUrl);
+                              setCopiedMenuId(menu.id);
+                              setTimeout(() => setCopiedMenuId(null), 2000);
+                            }}
+                            title="Copiar link deste cardápio"
+                            className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 cursor-pointer"
+                          >
+                            {copiedMenuId === menu.id ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-600" />
+                                <span>Copiado</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Link</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onSaveDigitalMenu({ ...menu, ativo: !menu.ativo })}
+                            title={menu.ativo ? 'Inativar cardápio' : 'Ativar cardápio'}
+                            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                              menu.ativo
+                                ? 'text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200'
+                                : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200'
+                            }`}
+                          >
+                            <Power className="w-3 h-3" />
+                            <span>{menu.ativo ? 'Inativar' : 'Ativar'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (confirm(`Excluir o cardápio "${menu.nome}"?`)) {
+                                onDeleteDigitalMenu(menu.id);
+                              }
+                            }}
+                            title="Excluir cardápio"
+                            className="text-rose-500 hover:text-rose-700 p-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            <div className="px-3.5 py-2.5 sm:px-6 sm:py-3 bg-[#f8f9ff] border-t border-slate-200 flex justify-end shrink-0">
+              <button
+                onClick={() => setIsMenuModalOpen(false)}
                 className="px-4 py-1.5 sm:py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
               >
                 Fechar

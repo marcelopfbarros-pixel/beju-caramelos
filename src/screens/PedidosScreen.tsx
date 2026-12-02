@@ -40,7 +40,6 @@ import {
   Plus, 
   FileSpreadsheet, 
   Download, 
-  Search, 
   Phone, 
   Truck, 
   Store, 
@@ -59,13 +58,25 @@ import {
   LayoutGrid,
   Table as TableIcon,
   MessageSquare,
-  MapPin
+  MapPin,
+  Loader2
 } from 'lucide-react';
 import { PedidosReportModal } from '../components/PedidosReportModal';
 import { WhatsAppImportModal } from '../components/WhatsAppImportModal';
+import { CancelOrderReasonModal } from '../components/CancelOrderReasonModal';
 import { ParsedWhatsAppOrder } from '../services/whatsappParserService';
 import { PrintReportHeader } from '../components/PrintReportHeader';
+import { SearchInput } from '../components/SearchInput';
+import { formatPhoneBR } from '../utils/phoneFormat';
+import { evaluateRetroactiveOrderDates } from '../utils/retroactiveDate';
 import {
+  AddressSuggestion,
+  isGooglePlacesConfigured,
+  resolveAddressSuggestionDetails,
+  searchAddressSuggestions
+} from '../services/addressAutocompleteService';
+import {
+  buildOrderPixBlock,
   formatStatusNotificationMessage,
   dispatchWhatsAppMessage,
   getWhatsAppAutomationSettings,
@@ -93,7 +104,7 @@ interface PedidosScreenProps {
   } | null;
   onConsumeStatusFilterRequest?: () => void;
   onSaveOrder: (order: Order, options?: SaveOrderOptions) => void;
-  onDeleteOrder?: (orderId: string) => void;
+  onDeleteOrder?: (orderId: string, forceCancelFirst?: boolean) => void;
   selectedOrderId?: string;
   onSelectOrder: (order: Order) => void;
   onSaveCustomer: (customer: Customer) => void;
@@ -192,6 +203,12 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     nextStatus: OrderStatus;
   } | null>(null);
   const [pendingModalStatusConfirm, setPendingModalStatusConfirm] = useState<OrderStatus | null>(null);
+  const [pendingCancelTarget, setPendingCancelTarget] = useState<
+    | { mode: 'quick'; order: Order }
+    | { mode: 'modal' }
+    | { mode: 'modal_save' }
+    | null
+  >(null);
   const [orderToDelete, setOrderToDelete] = useState<Order | null>(null);
   const [statusAuthPin, setStatusAuthPin] = useState('');
   const [statusAuthError, setStatusAuthError] = useState('');
@@ -221,6 +238,13 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   };
   const [saveCustomerToBase, setSaveCustomerToBase] = useState<boolean>(true);
   const [showCustomerSuggestions, setShowCustomerSuggestions] = useState<boolean>(false);
+  const [addressSuggestions, setAddressSuggestions] = useState<AddressSuggestion[]>([]);
+  const [showAddressSuggestions, setShowAddressSuggestions] = useState<boolean>(false);
+  const [loadingAddressSuggestions, setLoadingAddressSuggestions] = useState<boolean>(false);
+  const [activeAddressIdx, setActiveAddressIdx] = useState<number>(-1);
+  const addressAbortRef = useRef<AbortController | null>(null);
+  const addressDebounceRef = useRef<number | null>(null);
+  const suppressAddressSearchRef = useRef<boolean>(false);
   const [skipStockMovement, setSkipStockMovement] = useState<boolean>(false);
   const [skipWhatsAppNotification, setSkipWhatsAppNotification] = useState<boolean>(false);
   const retroactiveOptionsTouchedRef = useRef<{ stock: boolean; whatsapp: boolean }>({
@@ -283,12 +307,39 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   const editingDeliveryDateKey = editingOrder.dataHoraEntrega
     ? toLocalDateTimeInput(editingOrder.dataHoraEntrega).slice(0, 10)
     : todayDateKey;
-  const isEditingOrderDatePast = Boolean(editingOrderDateKey && editingOrderDateKey < todayDateKey);
-  const isEditingDeliveryDatePast = Boolean(editingDeliveryDateKey && editingDeliveryDateKey < todayDateKey);
-  const hasEditingRetroactiveDate = isEditingOrderDatePast || isEditingDeliveryDatePast;
+  const isNewOrderModal = !editingOrder.id;
+  const savedEditingOrder = editingOrder.id
+    ? orders.find(o => o.id === editingOrder.id)
+    : undefined;
+  const savedEditingOrderDateKey = savedEditingOrder?.dataPedido
+    ? toLocalDateTimeInput(savedEditingOrder.dataPedido).slice(0, 10)
+    : null;
+  const savedEditingDeliveryDateKey = savedEditingOrder?.dataHoraEntrega
+    ? toLocalDateTimeInput(savedEditingOrder.dataHoraEntrega).slice(0, 10)
+    : null;
+  const {
+    isOrderDateRetroactive,
+    isDeliveryDateRetroactive,
+    hasRetroactiveDate: hasEditingRetroactiveDate,
+  } = evaluateRetroactiveOrderDates({
+    isNewOrder: isNewOrderModal,
+    todayDateKey,
+    orderDateKey: editingOrderDateKey,
+    deliveryDateKey: editingDeliveryDateKey,
+    savedOrderDateKey: savedEditingOrderDateKey,
+    savedDeliveryDateKey: savedEditingDeliveryDateKey,
+  });
   const isEditingOrderAfterDelivery = Boolean(
     editingOrderDateKey && editingDeliveryDateKey && editingOrderDateKey > editingDeliveryDateKey
   );
+  const isCanceledOrderModal = editingOrder.status === 'CANCELADO';
+
+  useEffect(() => {
+    if (!isCanceledOrderModal) return;
+    setShowCustomerSuggestions(false);
+    setShowAddressSuggestions(false);
+    setShowProductSuggestions(false);
+  }, [isCanceledOrderModal]);
 
   useEffect(() => {
     if (!hasEditingRetroactiveDate) {
@@ -298,12 +349,12 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
       return;
     }
     if (!retroactiveOptionsTouchedRef.current.stock) {
-      setSkipStockMovement(isEditingDeliveryDatePast);
+      setSkipStockMovement(isDeliveryDateRetroactive);
     }
     if (!retroactiveOptionsTouchedRef.current.whatsapp) {
       setSkipWhatsAppNotification(true);
     }
-  }, [hasEditingRetroactiveDate, isEditingDeliveryDatePast]);
+  }, [hasEditingRetroactiveDate, isDeliveryDateRetroactive]);
 
   const modalReservedMap = useMemo(
     () => computeReservedStockMap(orders, editingOrder.id),
@@ -397,10 +448,13 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
           ? Boolean(deliveryKey) && deliveryKey >= todayKey && deliveryKey <= next7EndKey
           : deliveryKey.startsWith(currentMonthPrefix);
 
-      const matchesSearch = 
+      const searchDigits = searchTerm.replace(/\D/g, '');
+      const matchesSearch =
         o.numeroPedido.toLowerCase().includes(searchTerm.toLowerCase()) ||
         o.clienteNome.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        o.clienteTelefone.includes(searchTerm);
+        o.clienteTelefone.includes(searchTerm) ||
+        (searchDigits.length >= 3 &&
+          o.clienteTelefone.replace(/\D/g, '').includes(searchDigits));
       return matchesUnit && matchesStatus && matchesOrderDate && matchesDeliveryDate && matchesSearch;
     })
     .sort((a, b) => {
@@ -548,7 +602,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     setImportBanner(null);
   };
 
-  const handleSave = () => {
+  const handleSave = (overrideCancelReason?: string) => {
     if (!editingOrder.dataHoraEntrega) {
       alert('O campo "Data/Hora Combinada" é obrigatório.');
       return;
@@ -559,6 +613,19 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     }
     if (!editingOrder.itens || editingOrder.itens.length === 0) {
       alert('Adicione ao menos um produto ao pedido.');
+      return;
+    }
+
+    const effectiveCancelReason =
+      editingOrder.status === 'CANCELADO'
+        ? (typeof overrideCancelReason === 'string'
+            ? overrideCancelReason
+            : editingOrder.motivoCancelamento || ''
+          ).trim() || undefined
+        : undefined;
+
+    if (editingOrder.status === 'CANCELADO' && !effectiveCancelReason) {
+      setPendingCancelTarget({ mode: 'modal_save' });
       return;
     }
 
@@ -590,7 +657,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
           ? editingOrder.unidadeRetiradaId || editingOrder.unidadeOrigemId
           : undefined,
       clienteNome: editingOrder.clienteNome || '',
-      clienteTelefone: editingOrder.clienteTelefone || '',
+      clienteTelefone: formatPhoneBR(editingOrder.clienteTelefone || '') || editingOrder.clienteTelefone || '',
       clienteEndereco: editingOrder.clienteEndereco,
       enderecoEntrega: editingOrder.tipoEntrega === 'DELIVERY' ? editingOrder.enderecoEntrega : undefined,
       valorSubtotal: subtotal,
@@ -609,38 +676,23 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
       instrucoesPagamento: editingOrder.instrucoesPagamento,
       observacoes: editingOrder.observacoes,
       detalheEntrega: editingOrder.detalheEntrega,
+      motivoCancelamento: effectiveCancelReason,
       itens: editingOrder.itens
     };
 
-    const savedOrder = editingOrder.id ? orders.find(o => o.id === editingOrder.id) : undefined;
-    const savedOrderDateKey = savedOrder?.dataPedido
-      ? toLocalDateTimeInput(savedOrder.dataPedido).slice(0, 10)
-      : null;
-    const savedDeliveryDateKey = savedOrder?.dataHoraEntrega
-      ? toLocalDateTimeInput(savedOrder.dataHoraEntrega).slice(0, 10)
-      : null;
-    const isNewOrder = !editingOrder.id;
-    const orderDateNeedsConfirm =
-      isEditingOrderDatePast && (isNewOrder || editingOrderDateKey !== savedOrderDateKey);
-    const deliveryDateNeedsConfirm =
-      isEditingDeliveryDatePast && (isNewOrder || editingDeliveryDateKey !== savedDeliveryDateKey);
-
-    if (orderDateNeedsConfirm || deliveryDateNeedsConfirm) {
+    if (hasEditingRetroactiveDate) {
       setPendingRetroactiveSave({
         order: fullOrder,
         orderDateKey: editingOrderDateKey,
         deliveryDateKey: editingDeliveryDateKey,
-        isOrderDatePast: isEditingOrderDatePast,
-        isDeliveryDatePast: isEditingDeliveryDatePast,
+        isOrderDatePast: isOrderDateRetroactive,
+        isDeliveryDatePast: isDeliveryDateRetroactive,
         isOrderAfterDelivery: isEditingOrderAfterDelivery,
       });
       return;
     }
 
-    commitOrderSave(
-      fullOrder,
-      hasEditingRetroactiveDate ? { skipStockMovement, skipWhatsAppNotification } : undefined
-    );
+    commitOrderSave(fullOrder, undefined);
   };
 
   const [routeCalcBadge, setRouteCalcBadge] = useState<string | null>(null);
@@ -650,11 +702,15 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     resetRetroactiveOptions();
     setImportBanner(null);
     setRouteCalcBadge(null);
+    setAddressSuggestions([]);
+    setShowAddressSuggestions(false);
+    setLoadingAddressSuggestions(false);
     updateDiscountConfig('R$', order.desconto || 0);
     setSelectedProdToAdd(products.find(p => p.ativo)?.id || '');
     setSelectedQtyToAdd(1);
     setEditingOrder({
       ...order,
+      clienteTelefone: formatPhoneBR(order.clienteTelefone || '') || order.clienteTelefone || '',
       dataPedido: order.dataPedido || new Date().toISOString(),
       dataHoraEntrega: toLocalDateTimeInput(order.dataHoraEntrega),
       dataHoraEntregaFim: order.dataHoraEntregaFim
@@ -757,23 +813,26 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
         : 0.0;
     const desconto = Number((parsed.desconto || 0).toFixed(2));
     const { subtotal, total } = calculateTotals(parsed.itens, taxa, desconto);
-    setRouteCalcBadge(null);
-    updateDiscountConfig('R$', desconto);
+      setRouteCalcBadge(null);
+      setAddressSuggestions([]);
+      setShowAddressSuggestions(false);
+      setLoadingAddressSuggestions(false);
+      updateDiscountConfig('R$', desconto);
 
-    setEditingOrder({
-      numeroPedido: `#PED-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
-      status: 'CONFIRMADO',
-      dataPedido: new Date().toISOString(),
-      dataHoraEntrega: parsed.dataHoraEntrega,
-      dataHoraEntregaFim: parsed.dataHoraEntregaFim || addHoursToDateTime(parsed.dataHoraEntrega, 1),
-      turnoEntrega: parsed.turnoEntrega,
-      tipoEntrega: parsed.tipoEntrega,
-      unidadeOrigemId: parsed.unidadeSugeridaId || (activeUnitId !== 'all' ? activeUnitId : units[0]?.id || 'u-central'),
-      unidadeRetiradaId: parsed.tipoEntrega === 'RETIRADA'
-        ? (parsed.unidadeSugeridaId || (activeUnitId !== 'all' ? activeUnitId : units[0]?.id))
-        : undefined,
-      clienteNome: parsed.clienteNome,
-      clienteTelefone: parsed.clienteTelefone,
+      setEditingOrder({
+        numeroPedido: `#PED-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
+        status: 'CONFIRMADO',
+        dataPedido: new Date().toISOString(),
+        dataHoraEntrega: parsed.dataHoraEntrega,
+        dataHoraEntregaFim: parsed.dataHoraEntregaFim || addHoursToDateTime(parsed.dataHoraEntrega, 1),
+        turnoEntrega: parsed.turnoEntrega,
+        tipoEntrega: parsed.tipoEntrega,
+        unidadeOrigemId: parsed.unidadeSugeridaId || (activeUnitId !== 'all' ? activeUnitId : units[0]?.id || 'u-central'),
+        unidadeRetiradaId: parsed.tipoEntrega === 'RETIRADA'
+          ? (parsed.unidadeSugeridaId || (activeUnitId !== 'all' ? activeUnitId : units[0]?.id))
+          : undefined,
+        clienteNome: parsed.clienteNome,
+        clienteTelefone: formatPhoneBR(parsed.clienteTelefone || '') || parsed.clienteTelefone || '',
       clienteEndereco: parsed.enderecoEntrega || '',
       enderecoEntrega: parsed.enderecoEntrega || '',
       taxaEntrega: taxa,
@@ -852,6 +911,11 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
         ? `*Modalidade:* Entrega (${order.enderecoEntrega || 'Endereço informado'}${order.detalheEntrega ? ` • ${order.detalheEntrega}` : ''})`
         : `*Modalidade:* Retirada no Balcão (${pickupUnit?.nome || 'Loja'})${pickupAddress ? `\n*Endereço de Coleta:* ${pickupAddress}` : ''}`;
 
+    const pixBlock = buildOrderPixBlock(
+      { ...normalizedOrder, formaPagamento: order.formaPagamento || 'pix' },
+      units
+    );
+
     const summary = `🍰 *Beju Caramelos*
 Olá, *${order.clienteNome || 'Cliente'}*! Segue o resumo do seu pedido:
 
@@ -866,7 +930,7 @@ ${itensText}
 ${order.tipoEntrega === 'DELIVERY' || effectiveTaxa > 0 ? `*Taxa de Entrega:* R$ ${formatCurrencyBR(effectiveTaxa)}\n` : ''}${effectiveDesconto > 0 ? `*Desconto:* -R$ ${formatCurrencyBR(effectiveDesconto)}\n` : ''}*TOTAL:* R$ ${formatCurrencyBR(effectiveTotal)}
 
 *Pagamento:* ${paymentLabel}${paymentStatusNote}${order.trocoPara ? ` (Troco para R$ ${formatCurrencyBR(order.trocoPara)})` : ''}
-${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${originUnit?.chavePix || pickupUnit?.chavePix || 'financeiro@bejucaramelos.com.br'}\n_Envie o comprovante por aqui para confirmação!_` : ''}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
+${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
       .replace(/\n{3,}/g, '\n\n')
       .trim();
 
@@ -877,6 +941,8 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
 
   const ORDER_STATUS_FLOW: OrderStatus[] = ['PENDENTE', 'CONFIRMADO', 'EM_PRODUCAO', 'PRONTO', 'EM_ROTA', 'ENTREGUE'];
   const ALL_ORDER_STATUSES: OrderStatus[] = [...ORDER_STATUS_FLOW, 'CANCELADO'];
+  const isDeletableOrderStatus = (status?: OrderStatus) =>
+    status === 'PENDENTE' || status === 'CANCELADO';
   const STATUS_BADGES: Record<OrderStatus, string> = {
     PENDENTE: 'bg-amber-100 text-amber-800 border-amber-300',
     CONFIRMADO: 'bg-emerald-100 text-emerald-800 border-emerald-300',
@@ -893,6 +959,10 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
       setPendingQuickPinChange({ order, nextStatus });
       setStatusAuthPin('');
       setStatusAuthError('');
+      return;
+    }
+    if (nextStatus === 'CANCELADO') {
+      setPendingCancelTarget({ mode: 'quick', order });
       return;
     }
     setPendingQuickStatusConfirm({ order, nextStatus });
@@ -1041,6 +1111,12 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
             <strong className="font-bold">R$ {formatCurrencyBR(totalPedido)}</strong>
           </span>
         </div>
+        {order.status === 'CANCELADO' && order.motivoCancelamento && (
+          <div className="px-3 py-2 bg-red-50 border-t border-red-200 text-[11px] text-red-900">
+            <strong className="font-semibold">Justificativa do cancelamento:</strong>{' '}
+            <span>{order.motivoCancelamento}</span>
+          </div>
+        )}
       </div>
     );
   };
@@ -1101,6 +1177,89 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
         : a.label.localeCompare(b.label, 'pt-BR')
     );
   }, [filteredOrders, groupBy, units]);
+
+  const filteredOrdersTotalValue = useMemo(
+    () => filteredOrders.reduce((sum, o) => sum + (Number(o.valorTotal) || 0), 0),
+    [filteredOrders]
+  );
+
+  useEffect(() => {
+    if (addressDebounceRef.current) {
+      window.clearTimeout(addressDebounceRef.current);
+      addressDebounceRef.current = null;
+    }
+    if (addressAbortRef.current) {
+      addressAbortRef.current.abort();
+      addressAbortRef.current = null;
+    }
+
+    if (!isModalOpen || editingOrder.tipoEntrega !== 'DELIVERY' || !showAddressSuggestions) {
+      setLoadingAddressSuggestions(false);
+      return;
+    }
+
+    if (suppressAddressSearchRef.current) {
+      suppressAddressSearchRef.current = false;
+      setLoadingAddressSuggestions(false);
+      return;
+    }
+
+    const query = (editingOrder.enderecoEntrega || '').trim();
+    if (query.length < 3) {
+      setAddressSuggestions([]);
+      setLoadingAddressSuggestions(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    addressAbortRef.current = controller;
+    setLoadingAddressSuggestions(true);
+
+    addressDebounceRef.current = window.setTimeout(async () => {
+      try {
+        const hits = await searchAddressSuggestions(query, controller.signal);
+        if (!controller.signal.aborted) {
+          setAddressSuggestions(hits);
+          setActiveAddressIdx(-1);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoadingAddressSuggestions(false);
+        }
+      }
+    }, 300);
+
+    return () => {
+      if (addressDebounceRef.current) {
+        window.clearTimeout(addressDebounceRef.current);
+        addressDebounceRef.current = null;
+      }
+      controller.abort();
+    };
+  }, [editingOrder.enderecoEntrega, isModalOpen, editingOrder.tipoEntrega, showAddressSuggestions]);
+
+  const handleSelectAddressSuggestion = async (suggestion: AddressSuggestion) => {
+    suppressAddressSearchRef.current = true;
+    setShowAddressSuggestions(false);
+    setAddressSuggestions([]);
+    setActiveAddressIdx(-1);
+    setEditingOrder(prev => ({
+      ...prev,
+      enderecoEntrega: suggestion.formattedAddress
+    }));
+
+    const details = await resolveAddressSuggestionDetails(suggestion);
+    const resolvedAddr = details.formattedAddress || suggestion.formattedAddress;
+    const resolvedCep = details.cep || suggestion.cep;
+    if (resolvedAddr !== suggestion.formattedAddress) {
+      suppressAddressSearchRef.current = true;
+      setEditingOrder(prev => ({
+        ...prev,
+        enderecoEntrega: resolvedAddr
+      }));
+    }
+    recalculateNearestStoreAndFee(resolvedAddr, resolvedCep);
+  };
 
   const hasActiveFilters =
     statusFilter !== 'SEM_ENTREGUES' ||
@@ -1232,6 +1391,9 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
               resetRetroactiveOptions();
               setImportBanner(null);
               setRouteCalcBadge(null);
+              setAddressSuggestions([]);
+              setShowAddressSuggestions(false);
+              setLoadingAddressSuggestions(false);
               updateDiscountConfig('R$', 0);
               setSelectedProdToAdd(products.find(p => p.ativo)?.id || '');
               setSelectedQtyToAdd(1);
@@ -1350,16 +1512,11 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
 
         {/* Search */}
         <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 w-full md:flex-1 md:min-w-[140px] md:max-w-xs">
-          <div className="relative w-full">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Buscar por Nº, cliente ou WhatsApp..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full h-9 pl-9 pr-3 py-0 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-500 shadow-2xs"
-            />
-          </div>
+          <SearchInput
+            value={searchTerm}
+            onChange={setSearchTerm}
+            placeholder="Buscar por Nº, cliente ou WhatsApp..."
+          />
         </div>
       </div>
 
@@ -1675,12 +1832,12 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                           >
                             <Copy className="w-4 h-4" />
                           </button>
-                          {order.status === 'PENDENTE' && onDeleteOrder && (
+                          {isDeletableOrderStatus(order.status) && onDeleteOrder && (
                             <button
                               type="button"
                               onClick={() => setOrderToDelete(order)}
-                              title="Excluir Pedido Pendente"
-                              aria-label="Excluir Pedido Pendente"
+                              title={order.status === 'CANCELADO' ? 'Excluir Pedido Cancelado' : 'Excluir Pedido Pendente'}
+                              aria-label={order.status === 'CANCELADO' ? 'Excluir Pedido Cancelado' : 'Excluir Pedido Pendente'}
                               className="p-1 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -1710,6 +1867,27 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                   })
               )}
             </tbody>
+            {filteredOrders.length > 0 && (
+              <tfoot className="sticky bottom-0 z-10 print:static">
+                <tr className="bg-indigo-100/95 border-t-2 border-indigo-300 text-slate-900 font-bold">
+                  <td colSpan={visibleColumnCount} className="py-2.5 px-3 text-xs font-bold text-slate-900">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 uppercase tracking-wide">
+                        <span>Total Geral</span>
+                        {groupBy !== 'NENHUM' && (
+                          <span className="text-[11px] font-mono font-semibold text-indigo-800 normal-case">
+                            ({groupedOrders.length} {groupedOrders.length === 1 ? 'grupo' : 'grupos'})
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono text-xs font-extrabold text-slate-950 whitespace-nowrap">
+                        {filteredOrders.length} pedido(s) • Total: R$ {formatCurrencyBR(filteredOrdersTotalValue)}
+                      </span>
+                    </div>
+                  </td>
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
 
@@ -1883,13 +2061,13 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                                 >
                                   <Copy className="w-3.5 h-3.5" />
                                 </button>
-                                {order.status === 'PENDENTE' && onDeleteOrder && (
+                                {isDeletableOrderStatus(order.status) && onDeleteOrder && (
                                   <button
                                     type="button"
                                     onClick={() => setOrderToDelete(order)}
                                     className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer"
-                                    title="Excluir Pedido Pendente"
-                                    aria-label="Excluir Pedido Pendente"
+                                    title={order.status === 'CANCELADO' ? 'Excluir Pedido Cancelado' : 'Excluir Pedido Pendente'}
+                                    aria-label={order.status === 'CANCELADO' ? 'Excluir Pedido Cancelado' : 'Excluir Pedido Pendente'}
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -1984,22 +2162,31 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                           setStatusAuthError('');
                           return;
                         }
+                        if (nextStatus === 'CANCELADO') {
+                          setPendingCancelTarget({ mode: 'modal' });
+                          return;
+                        }
                         setPendingModalStatusConfirm(nextStatus);
                       }}
-                      className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 font-medium"
+                      className={`w-full border rounded-lg p-1.5 sm:p-2 transition-colors ${
+                        isCanceledOrderModal
+                          ? 'bg-red-100 border-red-400 text-red-800 font-bold focus:outline-none focus:ring-2 focus:ring-red-300'
+                          : 'bg-white border-slate-300 font-medium'
+                      }`}
                     >
-                      <option value="PENDENTE">Pendente</option>
-                      <option value="CONFIRMADO">Confirmado</option>
-                      <option value="EM_PRODUCAO">Em Produção</option>
-                      <option value="PRONTO">Pronto</option>
-                      <option value="EM_ROTA">Em Rota</option>
-                      <option value="ENTREGUE">Entregue</option>
-                      <option value="CANCELADO">Cancelado</option>
+                      <option value="PENDENTE" className="bg-white text-slate-900 font-medium">Pendente</option>
+                      <option value="CONFIRMADO" className="bg-white text-slate-900 font-medium">Confirmado</option>
+                      <option value="EM_PRODUCAO" className="bg-white text-slate-900 font-medium">Em Produção</option>
+                      <option value="PRONTO" className="bg-white text-slate-900 font-medium">Pronto</option>
+                      <option value="EM_ROTA" className="bg-white text-slate-900 font-medium">Em Rota</option>
+                      <option value="ENTREGUE" className="bg-white text-slate-900 font-medium">Entregue</option>
+                      <option value="CANCELADO" className="bg-red-50 text-red-800 font-bold">Cancelado</option>
                     </select>
                   </div>
                   <div>
                     <label className="font-semibold text-slate-700 block mb-0.5 sm:mb-1">Loja de Origem</label>
                     <select
+                      disabled={isCanceledOrderModal}
                       value={editingOrder.unidadeOrigemId}
                       onChange={(e) => {
                         const newUnitId = e.target.value;
@@ -2014,7 +2201,7 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                               ...editingOrder,
                               unidadeOrigemId: newUnitId,
                               clienteNome: `Reposição — ${targetUnit.nome}`,
-                              clienteTelefone: targetUnit.telefone || editingOrder.clienteTelefone,
+                              clienteTelefone: formatPhoneBR(targetUnit.telefone || editingOrder.clienteTelefone || '') || targetUnit.telefone || editingOrder.clienteTelefone,
                               clienteEndereco: targetUnit.endereco,
                               enderecoEntrega: `${targetUnit.endereco}, ${targetUnit.cidade}`
                             });
@@ -2023,7 +2210,7 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                         }
                         setEditingOrder({ ...editingOrder, unidadeOrigemId: newUnitId });
                       }}
-                      className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 font-medium"
+                      className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 font-medium disabled:bg-slate-100 disabled:text-slate-500 disabled:opacity-65 disabled:cursor-not-allowed"
                     >
                       {units.map(u => (
                         <option key={u.id} value={u.id}>
@@ -2041,6 +2228,7 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                         type="date"
                         aria-label="Data do pedido"
                         max={todayDateKey}
+                        disabled={isCanceledOrderModal}
                         value={editingOrderDateKey}
                         onChange={(e) => {
                           const newDate = e.target.value;
@@ -2050,18 +2238,35 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                             dataPedido: combineOrderDateWithLocalTime(newDate, editingOrder.dataPedido),
                           });
                         }}
-                        className={`flex-1 min-w-[138px] border rounded-lg p-1.5 sm:p-2 font-mono text-xs ${
-                          isEditingOrderDatePast
+                        className={`flex-1 min-w-[138px] border rounded-lg p-1.5 sm:p-2 font-mono text-xs disabled:bg-slate-100 disabled:text-slate-500 disabled:opacity-65 disabled:cursor-not-allowed ${
+                          isOrderDateRetroactive
                             ? 'border-red-400 bg-red-50/40 text-red-900'
                             : 'bg-white border-slate-300'
                         }`}
                       />
-                      {isEditingOrderDatePast && renderRetroactiveDateBadge()}
+                      {isOrderDateRetroactive && renderRetroactiveDateBadge()}
                     </div>
                   </div>
                 </div>
+                {isCanceledOrderModal && editingOrder.motivoCancelamento && (
+                  <div className="mt-2.5 p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <span className="font-bold block text-red-950">Justificativa do Cancelamento</span>
+                      <p className="text-[11px] text-red-800 break-words">{editingOrder.motivoCancelamento}</p>
+                    </div>
+                  </div>
+                )}
               </div>
 
+              <fieldset
+                disabled={isCanceledOrderModal}
+                className={`space-y-2 sm:space-y-4 min-w-0 border-0 p-0 m-0 ${
+                  isCanceledOrderModal
+                    ? 'opacity-65 [&_button]:cursor-not-allowed [&_input]:cursor-not-allowed [&_select]:cursor-not-allowed [&_textarea]:cursor-not-allowed [&_label]:cursor-not-allowed'
+                    : ''
+                }`}
+              >
               {/* PASSO 2: DADOS DO CLIENTE */}
               <div className="bg-slate-50/70 border border-slate-200 rounded-xl p-2.5 sm:p-3.5 space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -2073,22 +2278,24 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2 sm:gap-3 text-xs">
                   <div className="relative">
                     <label className="font-semibold text-slate-700 block mb-0.5 sm:mb-1">Nome Completo *</label>
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="text"
-                        placeholder="Digite o nome ou pesquise por nome/tel..."
-                        value={editingOrder.clienteNome || ''}
-                        onFocus={() => setShowCustomerSuggestions(true)}
-                        onBlur={() => setTimeout(() => setShowCustomerSuggestions(false), 180)}
-                        onChange={(e) => {
-                          setEditingOrder({ ...editingOrder, clienteNome: e.target.value });
-                          setShowCustomerSuggestions(true);
-                        }}
-                        className="w-full bg-white border border-slate-300 rounded-lg pl-8 pr-3 py-1.5 sm:py-2 focus:outline-none focus:border-brand-500"
-                      />
-                    </div>
-                    {showCustomerSuggestions && (() => {
+                    <SearchInput
+                      value={editingOrder.clienteNome || ''}
+                      placeholder="Digite o nome ou pesquise por nome/tel..."
+                      disabled={isCanceledOrderModal}
+                      onFocus={() => setShowCustomerSuggestions(true)}
+                      onBlur={() => setTimeout(() => setShowCustomerSuggestions(false), 180)}
+                      onChange={(val) => {
+                        setEditingOrder({ ...editingOrder, clienteNome: val });
+                        setShowCustomerSuggestions(true);
+                      }}
+                      onClear={() => {
+                        setEditingOrder({ ...editingOrder, clienteNome: '' });
+                        setShowCustomerSuggestions(true);
+                      }}
+                      iconClassName="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      inputClassName="w-full bg-white border border-slate-300 rounded-lg pl-8 pr-8 py-1.5 sm:py-2 focus:outline-none focus:border-brand-500"
+                    />
+                    {!isCanceledOrderModal && showCustomerSuggestions && (() => {
                       const query = (editingOrder.clienteNome || '').trim().toLowerCase();
                       const rawQuery = (editingOrder.clienteNome || '').trim();
                       const matched = customers.filter(c =>
@@ -2108,7 +2315,7 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                                 setEditingOrder(prev => ({
                                   ...prev,
                                   clienteNome: c.nome,
-                                  clienteTelefone: c.telefone,
+                                  clienteTelefone: formatPhoneBR(c.telefone) || c.telefone,
                                   clienteEndereco: c.endereco,
                                   enderecoEntrega: c.endereco,
                                   detalheEntrega: c.detalheEntrega || ''
@@ -2131,10 +2338,12 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                   <div>
                     <label className="font-semibold text-slate-700 block mb-0.5 sm:mb-1">Telefone WhatsApp *</label>
                     <input
-                      type="text"
-                      placeholder="Ex: +55 (11) 98765-4321"
+                      type="tel"
+                      inputMode="tel"
+                      maxLength={15}
+                      placeholder="(71) 99999-9999"
                       value={editingOrder.clienteTelefone || ''}
-                      onChange={(e) => setEditingOrder({ ...editingOrder, clienteTelefone: e.target.value })}
+                      onChange={(e) => setEditingOrder({ ...editingOrder, clienteTelefone: formatPhoneBR(e.target.value) })}
                       className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 font-mono"
                     />
                   </div>
@@ -2217,7 +2426,7 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                   {editingOrder.tipoEntrega === 'DELIVERY' ? (
                     <div className="space-y-2">
                       <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-end gap-2 sm:gap-3">
-                        <div className={`${isEditingDeliveryDatePast ? 'col-span-2 sm:col-span-1 ' : ''}min-w-0 sm:w-auto sm:shrink-0`}>
+                        <div className={`${isDeliveryDateRetroactive ? 'col-span-2 sm:col-span-1 ' : ''}min-w-0 sm:w-auto sm:shrink-0`}>
                           <label className="font-semibold text-slate-700 block mb-0.5 sm:mb-1">Data da Entrega *</label>
                           <div className="flex flex-wrap items-center gap-1.5">
                             <input
@@ -2240,12 +2449,12 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                                 });
                               }}
                               className={`w-full sm:w-[150px] border rounded-lg p-1.5 sm:p-2 font-mono text-xs ${
-                                isEditingDeliveryDatePast
+                                isDeliveryDateRetroactive
                                   ? 'border-red-400 bg-red-50/40 text-red-900'
                                   : 'bg-white border-slate-300'
                               }`}
                             />
-                            {isEditingDeliveryDatePast && renderRetroactiveDateBadge()}
+                            {isDeliveryDateRetroactive && renderRetroactiveDateBadge()}
                           </div>
                         </div>
                         <div className="min-w-0 sm:w-[130px] sm:shrink-0">
@@ -2324,13 +2533,92 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                             <span>Calcular Loja Mais Próxima & Taxa</span>
                           </button>
                         </div>
-                        <input
-                          type="text"
-                          placeholder="Rua, Número, Bairro, Complemento, CEP..."
-                          value={editingOrder.enderecoEntrega || ''}
-                          onChange={(e) => setEditingOrder({ ...editingOrder, enderecoEntrega: e.target.value })}
-                          className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2"
-                        />
+                        <div className="relative">
+                          <div className="relative">
+                            <input
+                              type="text"
+                              autoComplete="off"
+                              role="combobox"
+                              aria-autocomplete="list"
+                              aria-expanded={showAddressSuggestions && addressSuggestions.length > 0}
+                              placeholder="Rua, Número, Bairro, Complemento, CEP..."
+                              value={editingOrder.enderecoEntrega || ''}
+                              onFocus={() => {
+                                if ((editingOrder.enderecoEntrega || '').trim().length >= 3) {
+                                  setShowAddressSuggestions(true);
+                                }
+                              }}
+                              onBlur={() => setTimeout(() => setShowAddressSuggestions(false), 180)}
+                              onChange={(e) => {
+                                suppressAddressSearchRef.current = false;
+                                setEditingOrder({ ...editingOrder, enderecoEntrega: e.target.value });
+                                setShowAddressSuggestions(true);
+                              }}
+                              onKeyDown={(e) => {
+                                if (!showAddressSuggestions || addressSuggestions.length === 0) return;
+                                if (e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  setActiveAddressIdx(prev => (prev + 1) % addressSuggestions.length);
+                                } else if (e.key === 'ArrowUp') {
+                                  e.preventDefault();
+                                  setActiveAddressIdx(prev => (prev <= 0 ? addressSuggestions.length - 1 : prev - 1));
+                                } else if (e.key === 'Enter' && activeAddressIdx >= 0) {
+                                  e.preventDefault();
+                                  const picked = addressSuggestions[activeAddressIdx];
+                                  if (picked) void handleSelectAddressSuggestion(picked);
+                                } else if (e.key === 'Escape') {
+                                  setShowAddressSuggestions(false);
+                                }
+                              }}
+                              className="w-full bg-white border border-slate-300 rounded-lg pl-2.5 pr-8 py-1.5 sm:py-2 focus:outline-none focus:border-brand-500"
+                            />
+                            {loadingAddressSuggestions && (
+                              <Loader2
+                                className="w-3.5 h-3.5 text-brand-600 animate-spin absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </div>
+                          {!isCanceledOrderModal && showAddressSuggestions && addressSuggestions.length > 0 && (
+                            <div
+                              role="listbox"
+                              aria-label="Sugestões de endereço"
+                              className="absolute right-0 left-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-56 overflow-y-auto z-30 divide-y divide-slate-100"
+                            >
+                              {addressSuggestions.map((sug, idx) => (
+                                <button
+                                  key={sug.id}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={idx === activeAddressIdx}
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    void handleSelectAddressSuggestion(sug);
+                                  }}
+                                  className={`w-full text-left px-3 py-2 flex items-start gap-2 text-xs cursor-pointer transition-colors ${
+                                    idx === activeAddressIdx ? 'bg-brand-50' : 'hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <MapPin className="w-3.5 h-3.5 text-brand-600 shrink-0 mt-0.5" />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="font-semibold text-slate-900 truncate">{sug.primaryText}</div>
+                                    {sug.secondaryText && (
+                                      <div className="text-[10px] text-slate-500 truncate">{sug.secondaryText}</div>
+                                    )}
+                                  </div>
+                                </button>
+                              ))}
+                              <div className="px-3 py-1 bg-slate-50 text-[10px] text-slate-400 font-mono flex items-center justify-between">
+                                <span>
+                                  {isGooglePlacesConfigured()
+                                    ? 'Sugestões de endereço • Google Maps'
+                                    : 'Sugestões de endereço • Mapa / CEP'}
+                                </span>
+                                <span>↑↓ Enter para selecionar</span>
+                              </div>
+                            </div>
+                          )}
+                        </div>
                         {routeCalcBadge && (
                           <p className="text-[11px] font-mono font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1 mt-1.5">
                             {routeCalcBadge}
@@ -2364,12 +2652,12 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                                 });
                               }}
                               className={`w-full sm:w-[150px] border rounded-lg p-1.5 sm:p-2 font-mono text-xs ${
-                                isEditingDeliveryDatePast
+                                isDeliveryDateRetroactive
                                   ? 'border-red-400 bg-red-50/40 text-red-900'
                                   : 'bg-white border-slate-300'
                               }`}
                             />
-                            {isEditingDeliveryDatePast && renderRetroactiveDateBadge()}
+                            {isDeliveryDateRetroactive && renderRetroactiveDateBadge()}
                           </div>
                         </div>
                         <div className="min-w-0">
@@ -2377,6 +2665,7 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                           <TimeSelect15
                             ariaLabel="Hora inicial da retirada"
                             className="w-full py-1.5 sm:w-auto sm:py-2"
+                            disabled={isCanceledOrderModal}
                             value={extractTimeHHmm(editingOrder.dataHoraEntrega || getCurrentLocalDateTime())}
                             onChange={(hhmm) => {
                               const newStart = combineDateWithTime(
@@ -2398,6 +2687,7 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                           <TimeSelect15
                             ariaLabel="Hora final da retirada"
                             className="w-full py-1.5 sm:w-auto sm:py-2"
+                            disabled={isCanceledOrderModal}
                             value={extractTimeHHmm(
                               editingOrder.dataHoraEntregaFim ||
                                 addHoursToDateTime(editingOrder.dataHoraEntrega || getCurrentLocalDateTime(), 1)
@@ -2445,13 +2735,13 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                       </p>
                       {hasEditingRetroactiveDate && (
                         <p className="text-[11px] text-amber-800">
-                          {isEditingOrderDatePast && (
+                          {isOrderDateRetroactive && (
                             <span>
                               Data do Pedido: <strong className="font-mono">{formatDateKeyBR(editingOrderDateKey)}</strong>
-                              {isEditingDeliveryDatePast ? ' • ' : ''}
+                              {isDeliveryDateRetroactive ? ' • ' : ''}
                             </span>
                           )}
-                          {isEditingDeliveryDatePast && (
+                          {isDeliveryDateRetroactive && (
                             <span>
                               Data da {editingOrder.tipoEntrega === 'RETIRADA' ? 'Retirada' : 'Entrega'}:{' '}
                               <strong className="font-mono">{formatDateKeyBR(editingDeliveryDateKey)}</strong>
@@ -2528,14 +2818,19 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                 {/* Searchable Product Selection Combobox */}
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 sm:gap-2 mb-2 sm:mb-3">
                   <div className="relative flex-1 min-w-0">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
+                    <SearchInput
                       value={productSearch}
+                      placeholder="Digite o nome ou SKU do produto..."
+                      disabled={isCanceledOrderModal}
                       onFocus={() => setShowProductSuggestions(true)}
                       onBlur={() => setTimeout(() => setShowProductSuggestions(false), 160)}
-                      onChange={(e) => {
-                        setProductSearch(e.target.value);
+                      onChange={(val) => {
+                        setProductSearch(val);
+                        setSelectedProdToAdd('');
+                        setShowProductSuggestions(true);
+                      }}
+                      onClear={() => {
+                        setProductSearch('');
                         setSelectedProdToAdd('');
                         setShowProductSuggestions(true);
                       }}
@@ -2556,26 +2851,11 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                           }
                         }
                       }}
-                      placeholder="Digite o nome ou SKU do produto..."
-                      className="w-full bg-white border border-slate-300 rounded-lg pl-8 pr-8 py-1.5 sm:py-2 text-xs font-medium text-slate-800 focus:outline-none focus:border-brand-500"
+                      inputClassName="w-full bg-white border border-slate-300 rounded-lg pl-8 pr-8 py-1.5 sm:py-2 text-xs font-medium text-slate-800 focus:outline-none focus:border-brand-500"
+                      clearButtonClassName="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
                     />
-                    {productSearch && (
-                      <button
-                        type="button"
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          setProductSearch('');
-                          setSelectedProdToAdd('');
-                          setShowProductSuggestions(true);
-                        }}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                        title="Limpar busca"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
 
-                    {showProductSuggestions && (
+                    {!isCanceledOrderModal && showProductSuggestions && (
                       <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-lg shadow-lg max-h-56 overflow-y-auto z-30 divide-y divide-slate-100">
                         {(() => {
                           const q = productSearch.trim().toLowerCase();
@@ -2768,6 +3048,7 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                   <div className="min-w-0">
                     <label className="font-semibold text-slate-700 block mb-0.5 sm:mb-1 truncate">Taxa de Entrega (R$)</label>
                     <CurrencyInput
+                      disabled={isCanceledOrderModal}
                       value={editingOrder.taxaEntrega || 0}
                       onChangeValue={(taxa) => {
                         const items = editingOrder.itens || [];
@@ -2800,6 +3081,7 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                       </select>
                       {discountType === 'R$' ? (
                         <CurrencyInput
+                          disabled={isCanceledOrderModal}
                           value={discountValue}
                           onChangeValue={(val) => {
                             updateDiscountConfig(discountType, val);
@@ -2890,6 +3172,7 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                       </label>
                       <CurrencyInput
                         allowEmpty
+                        disabled={isCanceledOrderModal}
                         placeholder="Ex: 100,00"
                         value={editingOrder.trocoPara}
                         onChangeValue={(val) => setEditingOrder({ ...editingOrder, trocoPara: val > 0 ? val : undefined })}
@@ -2947,6 +3230,7 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                           </label>
                           <CurrencyInput
                             allowEmpty
+                            disabled={isCanceledOrderModal}
                             value={getOrderPaidAmount(editingOrder)}
                             onChangeValue={(val) => {
                               const total = editingOrder.valorTotal || 0;
@@ -2997,14 +3281,16 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                   className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 text-xs"
                 />
               </div>
+              </fieldset>
             </div>
 
             {/* Modal Footer Actions */}
             <div className="px-3 sm:px-6 py-2 sm:py-3.5 bg-[#f8f9ff] border-t border-slate-200 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
               <button
                 type="button"
+                disabled={isCanceledOrderModal}
                 onClick={() => handleCopySummary(editingOrder)}
-                className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2.5 text-xs font-bold text-emerald-800 bg-emerald-100 hover:bg-emerald-200 rounded-xl transition-colors border border-emerald-300 whitespace-nowrap w-full sm:w-auto"
+                className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2.5 text-xs font-bold text-emerald-800 bg-emerald-100 hover:bg-emerald-200 rounded-xl transition-colors border border-emerald-300 whitespace-nowrap w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-emerald-100"
               >
                 {copyFeedback ? <Check className="w-4 h-4 text-emerald-700 shrink-0" /> : <Copy className="w-4 h-4 text-emerald-700 shrink-0" />}
                 <span>{copyFeedback ? 'Resumo Copiado!' : 'Copiar Resumo WhatsApp'}</span>
@@ -3013,13 +3299,17 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
               <div className="flex items-center justify-end gap-1.5 sm:gap-2 w-full sm:w-auto">
                 {editingOrder.id &&
                   onDeleteOrder &&
-                  orders.find(o => o.id === editingOrder.id)?.status === 'PENDENTE' && (
+                  (isDeletableOrderStatus(orders.find(o => o.id === editingOrder.id)?.status) ||
+                    editingOrder.status === 'CANCELADO') && (
                     <button
                       type="button"
                       onClick={() => {
                         const target = orders.find(o => o.id === editingOrder.id);
-                        if (target && target.status === 'PENDENTE') {
-                          setOrderToDelete(target);
+                        if (target && (isDeletableOrderStatus(target.status) || editingOrder.status === 'CANCELADO')) {
+                          setOrderToDelete({
+                            ...target,
+                            status: editingOrder.status === 'CANCELADO' ? 'CANCELADO' : target.status
+                          });
                         }
                       }}
                       className="flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 sm:py-2 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
@@ -3037,7 +3327,7 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                 </button>
                 <button
                   type="button"
-                  onClick={handleSave}
+                  onClick={() => handleSave()}
                   className="px-4 sm:px-6 py-1.5 sm:py-2.5 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-xl transition-all shadow-sm whitespace-nowrap"
                 >
                   Salvar Pedido
@@ -3072,13 +3362,26 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                   return;
                 }
                 if (pendingQuickPinChange) {
-                  onSaveOrder({
-                    ...pendingQuickPinChange.order,
-                    status: pendingQuickPinChange.nextStatus
-                  });
+                  if (pendingQuickPinChange.nextStatus === 'CANCELADO') {
+                    setPendingCancelTarget({ mode: 'quick', order: pendingQuickPinChange.order });
+                  } else {
+                    onSaveOrder({
+                      ...pendingQuickPinChange.order,
+                      status: pendingQuickPinChange.nextStatus,
+                      motivoCancelamento: undefined
+                    });
+                  }
                   setPendingQuickPinChange(null);
                 } else if (pendingStatusChange) {
-                  setEditingOrder({ ...editingOrder, status: pendingStatusChange });
+                  if (pendingStatusChange === 'CANCELADO') {
+                    setPendingCancelTarget({ mode: 'modal' });
+                  } else {
+                    setEditingOrder({
+                      ...editingOrder,
+                      status: pendingStatusChange,
+                      motivoCancelamento: undefined
+                    });
+                  }
                   setPendingStatusChange(null);
                 }
                 setStatusAuthPin('');
@@ -3189,11 +3492,16 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
                   if (pendingQuickStatusConfirm) {
                     onSaveOrder({
                       ...pendingQuickStatusConfirm.order,
-                      status: pendingQuickStatusConfirm.nextStatus
+                      status: pendingQuickStatusConfirm.nextStatus,
+                      motivoCancelamento: undefined
                     });
                     setPendingQuickStatusConfirm(null);
                   } else if (pendingModalStatusConfirm) {
-                    setEditingOrder({ ...editingOrder, status: pendingModalStatusConfirm });
+                    setEditingOrder({
+                      ...editingOrder,
+                      status: pendingModalStatusConfirm,
+                      motivoCancelamento: undefined
+                    });
                     setPendingModalStatusConfirm(null);
                   }
                 }}
@@ -3205,6 +3513,52 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
           </div>
         </div>
       )}
+
+      {/* CANCEL ORDER JUSTIFICATION MODAL */}
+      <CancelOrderReasonModal
+        isOpen={Boolean(pendingCancelTarget)}
+        orderNumber={
+          pendingCancelTarget?.mode === 'quick'
+            ? pendingCancelTarget.order.numeroPedido
+            : editingOrder.numeroPedido
+        }
+        customerName={
+          pendingCancelTarget?.mode === 'quick'
+            ? pendingCancelTarget.order.clienteNome
+            : editingOrder.clienteNome
+        }
+        initialReason={
+          pendingCancelTarget?.mode === 'quick'
+            ? pendingCancelTarget.order.motivoCancelamento
+            : editingOrder.motivoCancelamento
+        }
+        onCancel={() => setPendingCancelTarget(null)}
+        onConfirm={(reason) => {
+          const target = pendingCancelTarget;
+          setPendingCancelTarget(null);
+          if (!target) return;
+          if (target.mode === 'quick') {
+            onSaveOrder({
+              ...target.order,
+              status: 'CANCELADO',
+              motivoCancelamento: reason
+            });
+          } else if (target.mode === 'modal') {
+            setEditingOrder(prev => ({
+              ...prev,
+              status: 'CANCELADO',
+              motivoCancelamento: reason
+            }));
+          } else if (target.mode === 'modal_save') {
+            setEditingOrder(prev => ({
+              ...prev,
+              status: 'CANCELADO',
+              motivoCancelamento: reason
+            }));
+            handleSave(reason);
+          }
+        }}
+      />
 
       {/* Retroactive Order/Delivery Date Confirmation Modal */}
       {pendingRetroactiveSave && (
@@ -3361,10 +3715,10 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
               </div>
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
-                  Excluir Pedido Pendente {orderToDelete.numeroPedido}?
+                  Excluir Pedido {orderToDelete.status === 'CANCELADO' ? 'Cancelado' : 'Pendente'} {orderToDelete.numeroPedido}?
                 </h3>
                 <p className="text-xs text-slate-600 mt-1">
-                  Apenas pedidos com status <strong>PENDENTE</strong> podem ser excluídos. Essa ação removerá permanentemente o pedido de{' '}
+                  Apenas pedidos com status <strong>PENDENTE</strong> ou <strong>CANCELADO</strong> podem ser excluídos. Essa ação removerá permanentemente o pedido de{' '}
                   <strong>{orderToDelete.clienteNome}</strong>.
                 </p>
               </div>
@@ -3380,8 +3734,14 @@ ${order.formaPagamento === 'pix' && payStatus !== 'PAGO' ? `*Chave PIX:* ${origi
               <button
                 type="button"
                 onClick={() => {
-                  if (orderToDelete.status === 'PENDENTE') {
-                    onDeleteOrder?.(orderToDelete.id);
+                  if (isDeletableOrderStatus(orderToDelete.status)) {
+                    const savedOrder = orders.find(o => o.id === orderToDelete.id);
+                    const needsCancelFirst = Boolean(
+                      savedOrder &&
+                        !isDeletableOrderStatus(savedOrder.status) &&
+                        orderToDelete.status === 'CANCELADO'
+                    );
+                    onDeleteOrder?.(orderToDelete.id, needsCancelFirst);
                     if (editingOrder.id === orderToDelete.id) {
                       setIsModalOpen(false);
                     }
