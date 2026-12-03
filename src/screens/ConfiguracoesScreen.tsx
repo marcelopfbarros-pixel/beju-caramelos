@@ -1,6 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { UserProfile, StoreUnit, Category, DigitalMenu, Product, Order, StockItem, StockMovement, Customer, ProductionOrder, MonthlyRevenueGoals, CardapioIntroConfig, CardapioThankYouConfig, OrderFinancialRecord, FinancialPaymentChannel } from '../types';
+import { UserProfile, StoreUnit, Category, DigitalMenu, DeliveryFeeZone, Product, Order, StockItem, StockMovement, Customer, ProductionOrder, MonthlyRevenueGoals, CardapioIntroConfig, CardapioThankYouConfig, OrderFinancialRecord, FinancialPaymentChannel, DatabaseEnvironment } from '../types';
 import { filterProductsForCardapio } from '../utils/cardapioVisibility';
+import {
+  DATABASE_ENV_CONFIG_KEY,
+  isProductionDatabase,
+  isProtectedDataCardEnabled,
+} from '../utils/databaseEnvironment';
 import { getMonthGoalForUnit, getMonthYearKey, getUnitMonthGoalKey, getYearGoalForUnit } from '../utils/revenueGoals';
 import { 
   User, 
@@ -29,15 +34,21 @@ import {
   Trash2,
   LayoutGrid,
   List,
-  AlertTriangle
+  AlertTriangle,
+  Lock,
+  Unlock,
+  MapPin
 } from 'lucide-react';
 import { ExcelService, FullBackupPayload, LastBackupMeta } from '../services/excelService';
 import { CurrencyInput, formatCurrencyBR } from '../components/CurrencyInput';
+import { getOrderRevenueContribution } from '../utils/bonificacao';
 import { SupabaseService } from '../services/supabaseService';
 import {
   WhatsAppAutomationSettings,
   getWhatsAppAutomationSettings,
   saveWhatsAppAutomationSettings,
+  extractPublicCheckoutOptions,
+  PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY,
   DEFAULT_WHATSAPP_TEMPLATES
 } from '../services/whatsappAutomationService';
 
@@ -71,6 +82,12 @@ interface ConfiguracoesScreenProps {
   digitalMenus?: DigitalMenu[];
   onSaveDigitalMenu?: (menu: DigitalMenu) => void;
   onDeleteDigitalMenu?: (menuId: string) => void;
+  databaseEnvironment?: DatabaseEnvironment;
+  onSaveDatabaseEnvironment?: (env: DatabaseEnvironment) => void;
+  onVerifyPin?: (pin: string) => Promise<boolean> | boolean;
+  deliveryFeeZones?: DeliveryFeeZone[];
+  onSaveDeliveryFeeZone?: (zone: DeliveryFeeZone) => Promise<void> | void;
+  onDeleteDeliveryFeeZone?: (zoneId: string) => Promise<void> | void;
 }
 
 export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
@@ -100,7 +117,13 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
   onSaveCardapioThankYouConfig,
   onOpenCardapioDigital,
   activeUnitId,
-  digitalMenus = []
+  digitalMenus = [],
+  databaseEnvironment = 'PRODUCAO',
+  onSaveDatabaseEnvironment,
+  onVerifyPin,
+  deliveryFeeZones = [],
+  onSaveDeliveryFeeZone,
+  onDeleteDeliveryFeeZone
 }) => {
   const [activeTab, setActiveTab] = useState<'perfil' | 'usuarios' | 'empresas' | 'metas' | 'whatsapp' | 'cardapio' | 'banco'>('perfil');
   const [usersViewMode, setUsersViewMode] = useState<'CARDS' | 'TABLE'>(() =>
@@ -185,8 +208,112 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
   const [mockLoading, setMockLoading] = useState<'populate' | 'clean' | null>(null);
   const [mockMessage, setMockMessage] = useState<string | null>(null);
   const [confirmCleanMock, setConfirmCleanMock] = useState(false);
+  const [mockCardUnlocked, setMockCardUnlocked] = useState(false);
+  const [restoreCardUnlocked, setRestoreCardUnlocked] = useState(false);
+  const [unlockModalAction, setUnlockModalAction] = useState<
+    | { type: 'unlock_card'; card: 'mock' | 'restore' }
+    | { type: 'change_env'; nextEnv: DatabaseEnvironment }
+    | null
+  >(null);
+  const [unlockPin, setUnlockPin] = useState('');
+  const [unlockError, setUnlockError] = useState('');
+  const [verifyingUnlockPin, setVerifyingUnlockPin] = useState(false);
+  const [showZoneModal, setShowZoneModal] = useState(false);
+  const [savingZone, setSavingZone] = useState(false);
+  const [distanceSavedSuccess, setDistanceSavedSuccess] = useState(false);
+  const [editingZone, setEditingZone] = useState<Partial<DeliveryFeeZone>>({
+    bairro: '',
+    cepPrefixo: '',
+    unidadeAtendimentoId: '',
+    taxaEntrega: 15,
+    tempoEstimadoMinutos: 45,
+    ativo: true,
+  });
   const backupFileRef = useRef<HTMLInputElement>(null);
   const avatarFileRef = useRef<HTMLInputElement>(null);
+
+  const isAdmin = userProfile.role === 'ADMIN';
+  const isProdDb = isProductionDatabase(databaseEnvironment);
+  const isMockCardLocked = !isProtectedDataCardEnabled(databaseEnvironment, mockCardUnlocked);
+  const isRestoreCardLocked = !isProtectedDataCardEnabled(databaseEnvironment, restoreCardUnlocked);
+
+  useEffect(() => {
+    setMockCardUnlocked(false);
+    setRestoreCardUnlocked(false);
+    setConfirmCleanMock(false);
+    setUnlockModalAction(null);
+    setUnlockPin('');
+    setUnlockError('');
+  }, [activeTab, databaseEnvironment]);
+
+  const openNewZoneModal = () => {
+    const defaultUnit = units.find(u => u.ativo && u.tipo === 'LOJA') || units.find(u => u.ativo) || units[0];
+    setEditingZone({
+      id: `zone-${Date.now()}`,
+      bairro: '',
+      cepPrefixo: '',
+      unidadeAtendimentoId: defaultUnit?.id || '',
+      taxaEntrega: 15,
+      tempoEstimadoMinutos: 45,
+      ativo: true,
+    });
+    setShowZoneModal(true);
+  };
+
+  const openEditZoneModal = (zone: DeliveryFeeZone) => {
+    setEditingZone({ ...zone });
+    setShowZoneModal(true);
+  };
+
+  const handleSaveZoneModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || savingZone) return;
+    const bairro = (editingZone.bairro || '').trim();
+    if (!bairro) {
+      alert('Informe o nome do bairro.');
+      return;
+    }
+    const unitId = editingZone.unidadeAtendimentoId || units[0]?.id || '';
+    if (!unitId) {
+      alert('Selecione a unidade de atendimento.');
+      return;
+    }
+    const normalized = bairro
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+    setSavingZone(true);
+    try {
+      await onSaveDeliveryFeeZone?.({
+        id: editingZone.id || `zone-${Date.now()}`,
+        bairro,
+        bairroNormalizado: normalized,
+        cepPrefixo: (editingZone.cepPrefixo || '').replace(/\D/g, '') || undefined,
+        unidadeAtendimentoId: unitId,
+        taxaEntrega: Math.max(0, Number(editingZone.taxaEntrega) || 0),
+        tempoEstimadoMinutos: Math.max(1, Math.round(Number(editingZone.tempoEstimadoMinutos) || 45)),
+        ativo: editingZone.ativo !== false,
+      });
+      setShowZoneModal(false);
+    } catch (err: any) {
+      alert(err?.message || 'Não foi possível salvar a zona de entrega.');
+    } finally {
+      setSavingZone(false);
+    }
+  };
+
+  const persistWaSettings = (next: WhatsAppAutomationSettings) => {
+    setWaSettings(next);
+    saveWhatsAppAutomationSettings(next);
+    if (isSupabaseOnline && isAdmin) {
+      void SupabaseService.saveAppConfig(
+        PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY,
+        extractPublicCheckoutOptions(next)
+      ).catch(err => console.warn('Falha ao salvar opções públicas de checkout:', err));
+    }
+  };
 
   const handleAvatarFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -323,7 +450,9 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
     const localAppConfigs: Record<string, unknown> = {
       revenue_goals: revenueGoals,
       cardapio_intro_config: cardapioIntroConfig,
-      cardapio_thankyou_config: cardapioThankYouConfig
+      cardapio_thankyou_config: cardapioThankYouConfig,
+      [PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY]: extractPublicCheckoutOptions(waSettings),
+      [DATABASE_ENV_CONFIG_KEY]: databaseEnvironment
     };
 
     if (!isSupabaseOnline) {
@@ -341,7 +470,16 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
         financialRecords,
         financialChannels,
         appConfigs: localAppConfigs,
-        deliveryFeeZones: []
+        deliveryFeeZones: deliveryFeeZones.map(z => ({
+          id: z.id,
+          unidade_atendimento_id: z.unidadeAtendimentoId,
+          bairro: z.bairro,
+          bairro_normalizado: z.bairroNormalizado,
+          cep_prefixo: z.cepPrefixo ?? null,
+          taxa_entrega: z.taxaEntrega,
+          tempo_estimado_minutos: z.tempoEstimadoMinutos ?? null,
+          ativo: z.ativo,
+        }))
       };
     }
 
@@ -469,6 +607,10 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
   };
 
   const handleBackupUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isRestoreCardLocked) {
+      if (backupFileRef.current) backupFileRef.current.value = '';
+      return;
+    }
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -502,6 +644,7 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
   };
 
   const handlePopulateMockData = async () => {
+    if (isMockCardLocked) return;
     setConfirmCleanMock(false);
     setMockLoading('populate');
     setMockMessage(null);
@@ -520,6 +663,7 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
   };
 
   const handleCleanMockData = async () => {
+    if (isMockCardLocked) return;
     if (!confirmCleanMock) {
       setConfirmCleanMock(true);
       return;
@@ -537,6 +681,107 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
     } finally {
       setMockLoading(null);
     }
+  };
+
+  const handleChangeDatabaseEnvironment = (nextEnv: DatabaseEnvironment) => {
+    if (!isAdmin || nextEnv === databaseEnvironment) return;
+    setUnlockModalAction({ type: 'change_env', nextEnv });
+    setUnlockPin('');
+    setUnlockError('');
+  };
+
+  const openUnlockModal = (card: 'mock' | 'restore') => {
+    setUnlockModalAction({ type: 'unlock_card', card });
+    setUnlockPin('');
+    setUnlockError('');
+  };
+
+  const handleConfirmUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!unlockModalAction || verifyingUnlockPin) return;
+    const trimmedPin = unlockPin.trim();
+    if (!trimmedPin) {
+      setUnlockError('Informe sua senha de operador.');
+      return;
+    }
+    setVerifyingUnlockPin(true);
+    setUnlockError('');
+    try {
+      const isValid = onVerifyPin ? await onVerifyPin(trimmedPin) : false;
+      if (!isValid) {
+        setUnlockError('Senha incorreta. Informe sua senha de operador para confirmar esta alteração.');
+        return;
+      }
+      if (unlockModalAction.type === 'change_env') {
+        if (isAdmin) {
+          onSaveDatabaseEnvironment?.(unlockModalAction.nextEnv);
+        }
+      } else if (unlockModalAction.card === 'mock') {
+        setMockCardUnlocked(true);
+      } else {
+        setRestoreCardUnlocked(true);
+      }
+      setUnlockModalAction(null);
+      setUnlockPin('');
+      setUnlockError('');
+    } catch {
+      setUnlockError('Não foi possível validar a senha agora. Tente novamente.');
+    } finally {
+      setVerifyingUnlockPin(false);
+    }
+  };
+
+  const renderProductionLockControl = (target: 'mock' | 'restore', isLocked: boolean) => {
+    if (!isAdmin) {
+      return (
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 shrink-0">
+          <Lock className="w-3.5 h-3.5 text-slate-400" />
+          <span>Somente ADMIN</span>
+        </span>
+      );
+    }
+    if (!isProdDb) return null;
+    if (isLocked) {
+      return (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200">
+            <Lock className="w-3 h-3" />
+            <span>Bloqueado</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => openUnlockModal(target)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg shadow-2xs transition-colors cursor-pointer"
+          >
+            <Unlock className="w-3 h-3 text-amber-600" />
+            <span>Desbloquear com senha</span>
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+          <Unlock className="w-3 h-3" />
+          <span>Desbloqueado</span>
+        </span>
+        <button
+          type="button"
+          onClick={() => {
+            if (target === 'mock') {
+              setMockCardUnlocked(false);
+              setConfirmCleanMock(false);
+            } else {
+              setRestoreCardUnlocked(false);
+            }
+          }}
+          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors cursor-pointer"
+        >
+          <Lock className="w-3 h-3 text-slate-500" />
+          <span>Bloquear</span>
+        </button>
+      </div>
+    );
   };
 
   type ConfigTabId = 'perfil' | 'usuarios' | 'empresas' | 'metas' | 'whatsapp' | 'cardapio' | 'banco';
@@ -1073,6 +1318,329 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                   );
                 })}
             </div>
+
+            {/* Taxa de Entrega (Por Distância vs. Por Bairro) */}
+            <div className="pt-4 border-t border-slate-200 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  {waSettings.deliveryFeeMode === 'BAIRRO' ? (
+                    <MapPin className="w-5 h-5 text-brand-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <Truck className="w-5 h-5 text-brand-600 shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-xs font-bold text-slate-900">
+                        Taxa de Entrega ({waSettings.deliveryFeeMode === 'BAIRRO' ? 'Por Bairro' : 'Por Distância'})
+                      </h3>
+                      <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800">
+                        {waSettings.deliveryFeeMode === 'BAIRRO'
+                          ? `${deliveryFeeZones.filter(z => z.ativo).length} zona(s) ativa(s)`
+                          : `Base R$ ${formatCurrencyBR(waSettings.baseFeeAmount)} até ${waSettings.baseFeeMaxKm} km`}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {waSettings.deliveryFeeMode === 'BAIRRO'
+                        ? 'Zonas cadastradas por bairro/CEP definem a taxa fixa e a unidade; endereços fora das zonas usam o cálculo por distância.'
+                        : 'Modo padrão: seleciona automaticamente a loja ativa mais próxima pelo CEP/endereço e calcula a taxa pela distância estimada.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div
+                    role="group"
+                    aria-label="Modo de cálculo da taxa de entrega"
+                    className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1 shadow-2xs"
+                  >
+                    <button
+                      type="button"
+                      disabled={!isAdmin}
+                      aria-pressed={waSettings.deliveryFeeMode === 'DISTANCIA'}
+                      onClick={() => persistWaSettings({ ...waSettings, deliveryFeeMode: 'DISTANCIA' })}
+                      className={`px-3 py-1.5 text-xs font-bold rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                        waSettings.deliveryFeeMode === 'DISTANCIA'
+                          ? 'bg-slate-900 text-white shadow-2xs'
+                          : 'text-slate-600 hover:bg-white'
+                      }`}
+                    >
+                      Por Distância
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!isAdmin}
+                      aria-pressed={waSettings.deliveryFeeMode === 'BAIRRO'}
+                      onClick={() => persistWaSettings({ ...waSettings, deliveryFeeMode: 'BAIRRO' })}
+                      className={`px-3 py-1.5 text-xs font-bold rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                        waSettings.deliveryFeeMode === 'BAIRRO'
+                          ? 'bg-brand-600 text-white shadow-2xs'
+                          : 'text-slate-600 hover:bg-white'
+                      }`}
+                    >
+                      Por Bairro
+                    </button>
+                  </div>
+
+                  {waSettings.deliveryFeeMode === 'BAIRRO' && isAdmin && (
+                    <button
+                      type="button"
+                      onClick={openNewZoneModal}
+                      title="Nova Zona"
+                      aria-label="Nova Zona"
+                      className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-2 bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold rounded-lg shadow-2xs shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span className="hidden md:inline">Nova Zona</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {waSettings.deliveryFeeMode === 'DISTANCIA' ? (
+                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">
+                        Limite da Taxa Base (km)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="0"
+                        disabled={!isAdmin}
+                        value={waSettings.baseFeeMaxKm}
+                        onChange={e =>
+                          setWaSettings({ ...waSettings, baseFeeMaxKm: Number(e.target.value) || 0 })
+                        }
+                        className="w-full bg-white border border-slate-300 rounded-lg p-2.5 font-mono disabled:bg-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">
+                        Taxa Base até {waSettings.baseFeeMaxKm} km (R$)
+                      </label>
+                      <CurrencyInput
+                        disabled={!isAdmin}
+                        value={waSettings.baseFeeAmount}
+                        onChangeValue={val =>
+                          setWaSettings({ ...waSettings, baseFeeAmount: val })
+                        }
+                        className="w-full bg-white border border-slate-300 rounded-lg p-2.5 font-mono disabled:bg-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">
+                        Adicional por km (&gt; {waSettings.baseFeeMaxKm} km)
+                      </label>
+                      <CurrencyInput
+                        disabled={!isAdmin}
+                        value={waSettings.extraFeePerKm}
+                        onChangeValue={val =>
+                          setWaSettings({ ...waSettings, extraFeePerKm: val })
+                        }
+                        className="w-full bg-white border border-slate-300 rounded-lg p-2.5 font-mono disabled:bg-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">
+                        Taxa Padrão sem CEP (R$)
+                      </label>
+                      <CurrencyInput
+                        disabled={!isAdmin}
+                        value={waSettings.defaultDeliveryFee}
+                        onChangeValue={val =>
+                          setWaSettings({ ...waSettings, defaultDeliveryFee: val })
+                        }
+                        className="w-full bg-white border border-slate-300 rounded-lg p-2.5 font-mono disabled:bg-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">
+                        Raio Máximo (km)
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="1"
+                        disabled={!isAdmin}
+                        value={waSettings.maxDeliveryRadiusKm}
+                        onChange={e =>
+                          setWaSettings({ ...waSettings, maxDeliveryRadiusKm: Number(e.target.value) || 25 })
+                        }
+                        className="w-full bg-white border border-slate-300 rounded-lg p-2.5 font-mono disabled:bg-slate-100"
+                      />
+                    </div>
+                  </div>
+                  {isAdmin && (
+                    <div className="flex items-center justify-end gap-3">
+                      {distanceSavedSuccess && (
+                        <span className="text-xs font-semibold text-emerald-600 flex items-center gap-1">
+                          <CheckCircle className="w-4 h-4" />
+                          <span>Regras de distância salvas!</span>
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          persistWaSettings(waSettings);
+                          setDistanceSavedSuccess(true);
+                          setTimeout(() => setDistanceSavedSuccess(false), 3000);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold rounded-lg shadow-2xs cursor-pointer"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>Salvar Taxas por Distância</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : deliveryFeeZones.length === 0 ? (
+                <div className="p-6 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 text-center text-xs text-slate-500">
+                  Nenhuma zona de entrega cadastrada ainda. Sem zonas cadastradas, o sistema continua usando o cálculo automático por distância/CEP.
+                </div>
+              ) : (
+                <>
+                  {/* Mobile Cards */}
+                  <div className="grid grid-cols-1 gap-2.5 md:hidden">
+                    {deliveryFeeZones.map(zone => {
+                      const unitName = units.find(u => u.id === zone.unidadeAtendimentoId)?.nome || 'Unidade';
+                      const isEditingCard = showZoneModal && editingZone.id === zone.id;
+                      return (
+                        <div
+                          key={zone.id}
+                          onClick={() => isAdmin && openEditZoneModal(zone)}
+                          className={`p-3.5 rounded-xl border transition-colors ${
+                            isAdmin ? 'cursor-pointer ' : ''
+                          }${
+                            isEditingCard
+                              ? 'bg-brand-50/70 border-brand-400 ring-1 ring-brand-400'
+                              : zone.ativo
+                              ? 'bg-white border-slate-200 hover:bg-slate-50/70'
+                              : 'bg-slate-50 border-slate-200 opacity-65'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="text-xs font-bold text-slate-900 truncate">{zone.bairro}</p>
+                                {!zone.ativo && (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-700 shrink-0">
+                                    Inativa
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-500 mt-0.5">
+                                {unitName} • ~{zone.tempoEstimadoMinutos} min
+                              </p>
+                              {zone.cepPrefixo && (
+                                <p className="text-[10px] font-mono text-slate-500 mt-0.5">
+                                  CEP prefixo: {zone.cepPrefixo}
+                                </p>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="text-xs font-mono font-bold text-emerald-700">
+                                R$ {formatCurrencyBR(zone.taxaEntrega)}
+                              </span>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (confirm(`Deseja excluir a zona "${zone.bairro}"?`)) {
+                                      void onDeleteDeliveryFeeZone?.(zone.id);
+                                    }
+                                  }}
+                                  title="Excluir Zona"
+                                  aria-label="Excluir Zona"
+                                  className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Desktop Table */}
+                  <div className="hidden md:block overflow-x-auto max-w-full border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                          <th className="py-2.5 px-3">Bairro</th>
+                          <th className="py-2.5 px-3">Prefixo CEP</th>
+                          <th className="py-2.5 px-3">Unidade</th>
+                          <th className="py-2.5 px-3 text-right">Taxa Entrega</th>
+                          <th className="py-2.5 px-3 text-center">Tempo Est.</th>
+                          <th className="py-2.5 px-3 text-center">Status</th>
+                          {isAdmin && <th className="py-2.5 px-3 text-right">Ações</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {deliveryFeeZones.map(zone => {
+                          const unitName = units.find(u => u.id === zone.unidadeAtendimentoId)?.nome || 'Unidade';
+                          const isEditingRow = showZoneModal && editingZone.id === zone.id;
+                          return (
+                            <tr
+                              key={zone.id}
+                              onClick={() => isAdmin && openEditZoneModal(zone)}
+                              className={`transition-colors ${
+                                isAdmin ? 'cursor-pointer ' : ''
+                              }${
+                                isEditingRow
+                                  ? 'bg-brand-50/70 ring-1 ring-inset ring-brand-400 border-l-4 border-l-brand-600'
+                                  : 'hover:bg-slate-50/70'
+                              } ${!zone.ativo ? 'opacity-65' : ''}`}
+                            >
+                              <td className="py-2.5 px-3 font-semibold text-slate-900">{zone.bairro}</td>
+                              <td className="py-2.5 px-3 font-mono text-slate-600">{zone.cepPrefixo || '—'}</td>
+                              <td className="py-2.5 px-3 text-slate-700">{unitName}</td>
+                              <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-700">
+                                R$ {formatCurrencyBR(zone.taxaEntrega)}
+                              </td>
+                              <td className="py-2.5 px-3 text-center font-mono text-slate-600">
+                                {zone.tempoEstimadoMinutos} min
+                              </td>
+                              <td className="py-2.5 px-3 text-center">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                    zone.ativo
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                                  }`}
+                                >
+                                  {zone.ativo ? 'Ativa' : 'Inativa'}
+                                </span>
+                              </td>
+                              {isAdmin && (
+                                <td className="py-2.5 px-3 text-right" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (confirm(`Deseja excluir a zona "${zone.bairro}"?`)) {
+                                        void onDeleteDeliveryFeeZone?.(zone.id);
+                                      }
+                                    }}
+                                    title="Excluir Zona"
+                                    aria-label="Excluir Zona"
+                                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         )}
 
@@ -1093,13 +1661,22 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
               ? getMonthYearKey(selectedGoalYear, monthIndex)
               : getUnitMonthGoalKey(selectedGoalUnitId, selectedGoalYear, monthIndex);
 
+          const financialRecordByOrderId = new Map(
+            financialRecords.map(r => [r.pedidoId, r])
+          );
           const realizedByMonth = new Array<number>(12).fill(0);
           orders.forEach(o => {
             if (o.status === 'CANCELADO') return;
             if (!isConsolidated && o.unidadeOrigemId !== selectedGoalUnitId) return;
+            const rev = getOrderRevenueContribution(
+              o,
+              financialRecordByOrderId.get(o.id),
+              financialChannels
+            );
+            if (rev <= 0) return;
             const d = new Date(o.dataHoraEntrega || o.dataPedido);
             if (d.getFullYear() === selectedGoalYear) {
-              realizedByMonth[d.getMonth()] += o.valorTotal;
+              realizedByMonth[d.getMonth()] += rev;
             }
           });
 
@@ -1253,7 +1830,16 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                     const uGoal = getYearGoalForUnit(draftGoals, u.id, selectedGoalYear, activeUnits);
                     const uRealized = orders
                       .filter(o => o.status !== 'CANCELADO' && o.unidadeOrigemId === u.id && new Date(o.dataHoraEntrega || o.dataPedido).getFullYear() === selectedGoalYear)
-                      .reduce((sum, o) => sum + o.valorTotal, 0);
+                      .reduce(
+                        (sum, o) =>
+                          sum +
+                          getOrderRevenueContribution(
+                            o,
+                            financialRecordByOrderId.get(o.id),
+                            financialChannels
+                          ),
+                        0
+                      );
                     const uPct = uGoal > 0 ? Math.min(100, (uRealized / uGoal) * 100) : 0;
                     const isSelected = selectedGoalUnitId === u.id;
                     return (
@@ -1381,19 +1967,19 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
 
         {/* SEÇÃO 4: BANCO DE DADOS BD & EXCEL */}
         {activeTab === 'banco' && (
-          <div className="bg-white border border-[#e2e8f0] rounded-xl p-6 shadow-xs space-y-6">
+          <div className="bg-white border border-[#e2e8f0] rounded-xl p-3.5 sm:p-6 shadow-xs space-y-6 w-full max-w-full min-w-0 overflow-hidden">
             <div className="border-b border-slate-100 pb-4">
               <h2 className="text-sm font-bold text-slate-900">Dados</h2>
             </div>
 
             {/* Connection Status Card */}
-            <div className={`p-5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+            <div className={`w-full max-w-full min-w-0 overflow-hidden p-3.5 sm:p-5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
               isSupabaseOnline ? 'border-emerald-200 bg-emerald-50/50' : 'border-amber-200 bg-amber-50/50'
             }`}>
-              <div className="flex items-center gap-3">
-                <Database className={`w-7 h-7 ${isSupabaseOnline ? 'text-emerald-600' : 'text-amber-600'}`} />
-                <div>
-                  <div className="flex items-center gap-2">
+              <div className="flex items-center gap-3 min-w-0">
+                <Database className={`w-7 h-7 shrink-0 ${isSupabaseOnline ? 'text-emerald-600' : 'text-amber-600'}`} />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h4 className="text-xs font-bold text-slate-900">BD Cloud PostgreSQL</h4>
                     <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                       isSupabaseOnline ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
@@ -1401,13 +1987,13 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                       {isSupabaseOnline ? '● Online & Conectado' : '● Modo Offline (LocalStorage)'}
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-600 font-mono mt-0.5">
+                  <p className="text-[11px] text-slate-600 font-mono mt-0.5 min-w-0 break-all">
                     {supabaseUrl || 'Conectado ao BD'}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 <a
                   href="https://supabase.com/dashboard/project/zfqpqhutklhvwoulflwc"
                   target="_blank"
@@ -1420,37 +2006,114 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
               </div>
             </div>
 
+            {/* Database Environment Mode Selector */}
+            <div className={`w-full max-w-full min-w-0 overflow-hidden p-3.5 sm:p-5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+              isProdDb ? 'border-rose-200 bg-rose-50/40' : 'border-amber-200 bg-amber-50/50'
+            }`}>
+              <div className="flex items-start gap-3 min-w-0">
+                <ShieldCheck className={`w-6 h-6 shrink-0 mt-0.5 ${isProdDb ? 'text-rose-600' : 'text-amber-600'}`} />
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="text-xs font-bold text-slate-900">Ambiente da Base de Dados</h4>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                      isProdDb
+                        ? 'bg-rose-100 text-rose-800 border-rose-200'
+                        : 'bg-amber-100 text-amber-800 border-amber-200'
+                    }`}>
+                      {isProdDb ? 'Base de Produção' : 'Base de Testes'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    {isProdDb
+                      ? 'Modo protegido ativo: os cards "Dados Mock para Testes" e "Restaurar / Carga em Lote" iniciam desabilitados por padrão e exigem senha para desbloqueio. A troca de ambiente também exige senha.'
+                      : 'Modo de testes ativo: os cards "Dados Mock para Testes" e "Restaurar / Carga em Lote" ficam liberados diretamente nesta base. A troca de ambiente exige senha.'}
+                  </p>
+                </div>
+              </div>
+
+              {isAdmin ? (
+                <div
+                  role="group"
+                  aria-label="Ambiente da Base de Dados"
+                  className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto shrink-0 rounded-lg border border-slate-200 bg-white p-1 shadow-2xs"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={isProdDb}
+                    title={isProdDb ? 'Ambiente atual: Base de Produção' : 'Alterar para Base de Produção (requer senha de operador)'}
+                    onClick={() => handleChangeDatabaseEnvironment('PRODUCAO')}
+                    className={`px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-bold leading-tight text-center rounded-md transition-colors cursor-pointer ${
+                      isProdDb
+                        ? 'bg-rose-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    Base de Produção
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={!isProdDb}
+                    title={!isProdDb ? 'Ambiente atual: Base de Testes' : 'Alterar para Base de Testes (requer senha de operador)'}
+                    onClick={() => handleChangeDatabaseEnvironment('TESTES')}
+                    className={`px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-bold leading-tight text-center rounded-md transition-colors cursor-pointer ${
+                      !isProdDb
+                        ? 'bg-amber-500 text-white shadow-2xs'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    Base de Testes
+                  </button>
+                </div>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 shrink-0 self-start sm:self-center">
+                  <Lock className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Somente ADMIN pode alterar</span>
+                </span>
+              )}
+            </div>
+
             {/* Mock Data Populate & Clean Card */}
-            <div className="p-5 rounded-xl border border-indigo-200 bg-indigo-50/40 space-y-3">
+            <div className={`w-full max-w-full min-w-0 p-5 rounded-xl border space-y-3 transition-colors ${
+              isMockCardLocked ? 'border-slate-200 bg-slate-100/70' : 'border-indigo-200 bg-indigo-50/40'
+            }`}>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Database className="w-5 h-5 text-indigo-600" />
+                  <Database className={`w-5 h-5 ${isMockCardLocked ? 'text-slate-400' : 'text-indigo-600'}`} />
                   <h4 className="text-xs font-bold text-slate-900">Dados Mock para Testes (BD Cloud)</h4>
                 </div>
-                {mockMessage && (
-                  <span className="text-xs text-indigo-900 font-semibold">{mockMessage}</span>
-                )}
+                {renderProductionLockControl('mock', isMockCardLocked)}
               </div>
+              {mockMessage && (
+                <div className="text-xs text-indigo-900 font-semibold">{mockMessage}</div>
+              )}
+              {isMockCardLocked && (
+                <div className="px-3 py-2 rounded-lg bg-amber-50/90 border border-amber-200 text-[11px] text-amber-900 font-medium flex items-center gap-2">
+                  <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span>Card protegido por estar em Base de Produção. Desbloqueie com sua senha para popular ou limpar dados de teste.</span>
+                </div>
+              )}
               <p className="text-[11px] text-slate-600 leading-relaxed">
                 Popule o banco de dados com registros fictícios identificados com <strong>MOCK</strong> (até 50 registros por tabela) para testes ou remova apenas os registros marcados com <strong>MOCK</strong>. As tabelas de <strong>Unidades</strong>, <strong>Produtos</strong>, <strong>Usuários</strong> e registros reais nunca são alterados ou removidos.
               </p>
               <div className="flex flex-wrap items-center gap-3">
                 <button
+                  type="button"
                   onClick={handlePopulateMockData}
-                  disabled={mockLoading !== null || !isSupabaseOnline}
-                  className="flex items-center justify-center gap-2 py-2 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white text-xs font-bold rounded-lg shadow-2xs transition-colors"
+                  disabled={!isAdmin || isMockCardLocked || mockLoading !== null || !isSupabaseOnline}
+                  className="flex items-center justify-center gap-2 py-2 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs font-bold rounded-lg shadow-2xs transition-colors cursor-pointer"
                 >
                   <Sparkles className={`w-3.5 h-3.5 ${mockLoading === 'populate' ? 'animate-spin' : ''}`} />
                   <span>{mockLoading === 'populate' ? 'Populando BD...' : 'Popular Mock Data (até 50/tabela)'}</span>
                 </button>
                 <button
+                  type="button"
                   onClick={handleCleanMockData}
-                  disabled={mockLoading !== null || !isSupabaseOnline}
-                  className={`flex items-center justify-center gap-2 py-2 px-4 text-white text-xs font-bold rounded-lg shadow-2xs transition-colors ${
+                  disabled={!isAdmin || isMockCardLocked || mockLoading !== null || !isSupabaseOnline}
+                  className={`flex items-center justify-center gap-2 py-2 px-4 text-white text-xs font-bold rounded-lg shadow-2xs transition-colors cursor-pointer ${
                     confirmCleanMock
                       ? 'bg-rose-700 hover:bg-rose-800 ring-2 ring-rose-300'
                       : 'bg-rose-600 hover:bg-rose-700'
-                  } disabled:bg-slate-300`}
+                  } disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed`}
                 >
                   <Trash2 className={`w-3.5 h-3.5 ${mockLoading === 'clean' ? 'animate-pulse' : ''}`} />
                   <span>
@@ -1461,11 +2124,11 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                       : 'Limpar Dados Mock'}
                   </span>
                 </button>
-                {confirmCleanMock && mockLoading === null && (
+                {confirmCleanMock && mockLoading === null && !isMockCardLocked && (
                   <button
                     type="button"
                     onClick={() => setConfirmCleanMock(false)}
-                    className="py-2 px-3 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold rounded-lg transition-colors"
+                    className="py-2 px-3 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
                   >
                     Cancelar
                   </button>
@@ -1545,25 +2208,40 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
               </div>
 
               {/* Card Upload */}
-              <div className="p-5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
-                <div className="flex items-center gap-2">
-                  <Upload className="w-5 h-5 text-purple-600" />
-                  <h4 className="text-xs font-bold text-slate-900">Restaurar / Carga em Lote (.json / .xlsx)</h4>
+              <div className={`w-full max-w-full min-w-0 p-5 rounded-xl border space-y-3 transition-colors ${
+                isRestoreCardLocked ? 'border-slate-200 bg-slate-100/70' : 'border-slate-200 bg-slate-50/70'
+              }`}>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Upload className={`w-5 h-5 ${isRestoreCardLocked ? 'text-slate-400' : 'text-purple-600'}`} />
+                    <h4 className="text-xs font-bold text-slate-900">Restaurar / Carga em Lote (.json / .xlsx)</h4>
+                  </div>
+                  {renderProductionLockControl('restore', isRestoreCardLocked)}
                 </div>
+                {isRestoreCardLocked && (
+                  <div className="px-3 py-2 rounded-lg bg-amber-50/90 border border-amber-200 text-[11px] text-amber-900 font-medium flex items-center gap-2">
+                    <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>Card protegido por estar em Base de Produção. Desbloqueie com sua senha para restaurar backups.</span>
+                  </div>
+                )}
                 <p className="text-[11px] text-slate-600 leading-relaxed">
                   Envie um arquivo de backup (.json sem perdas ou planilha .xlsx) para restaurar os dados e configurações de todas as unidades.
                 </p>
                 <input
                   type="file"
                   ref={backupFileRef}
+                  disabled={!isAdmin || isRestoreCardLocked}
                   onChange={handleBackupUpload}
                   accept=".json,.xlsx"
                   className="hidden"
                 />
                 <button
                   type="button"
-                  onClick={() => backupFileRef.current?.click()}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-lg transition-colors shadow-2xs cursor-pointer"
+                  disabled={!isAdmin || isRestoreCardLocked}
+                  onClick={() => {
+                    if (isAdmin && !isRestoreCardLocked) backupFileRef.current?.click();
+                  }}
+                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-purple-600 hover:bg-purple-700 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs font-bold rounded-lg transition-colors shadow-2xs cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span>Selecionar Arquivo (.json ou .xlsx)</span>
@@ -2094,91 +2772,106 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
 
         {/* SEÇÃO WHATSAPP */}
         {activeTab === 'whatsapp' && (
-          <div className="space-y-6">
-            {/* Card 2: Cálculo de Taxa de Entrega por Distância e Loja Mais Próxima */}
-            <div className="bg-white border border-[#e2e8f0] rounded-xl p-6 shadow-xs space-y-4">
+          <div className="space-y-6 w-full max-w-full min-w-0">
+            {/* Card 1: Opções de Link de Rastreio & QR Code Dinâmico PIX */}
+            <div className="bg-white border border-[#e2e8f0] rounded-xl p-4 sm:p-6 shadow-xs space-y-4 w-full max-w-full min-w-0 overflow-hidden">
               <div className="border-b border-slate-100 pb-3">
                 <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <Truck className="w-4 h-4 text-brand-600" />
-                  <span>Regra de Taxa de Entrega por CEP & Loja Mais Próxima</span>
+                  <Sparkles className="w-4 h-4 text-brand-600 shrink-0" />
+                  <span>Opções das Mensagens &amp; Resumo do Pedido (PIX e Rastreio)</span>
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Ao informar o CEP, o sistema seleciona automaticamente a loja ativa mais próxima (Horto ou Paralela) e calcula a taxa pela distância estimada.
+                  As opções abaixo controlam o comportamento da ferramenta <strong>Resumo do Pedido</strong>, das notificações via WhatsApp e da tela de confirmação do Cardápio Digital.
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-4 text-xs">
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">
-                    Limite da Taxa Base (km)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    value={waSettings.baseFeeMaxKm}
-                    onChange={e =>
-                      setWaSettings({ ...waSettings, baseFeeMaxKm: Number(e.target.value) || 0 })
-                    }
-                    className="w-full bg-white border border-slate-300 rounded-lg p-2.5 font-mono"
-                  />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
+                <div className="p-3.5 sm:p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5 min-w-0 overflow-hidden">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900">Link de Rastreio do Pedido</h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Define se o link público <code className="bg-white px-1 rounded border border-slate-200">/?pedido=...</code> aparece no Resumo do Pedido e nas mensagens de WhatsApp.
+                    </p>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Link de Rastreio do Pedido"
+                    className="grid grid-cols-2 w-full rounded-lg border border-slate-200 bg-white p-1 shadow-2xs"
+                  >
+                    <button
+                      type="button"
+                      disabled={!isAdmin}
+                      aria-pressed={!waSettings.includeTrackingLink}
+                      onClick={() => persistWaSettings({ ...waSettings, includeTrackingLink: false })}
+                      className={`px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-bold leading-tight text-center rounded-md transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                        !waSettings.includeTrackingLink
+                          ? 'bg-slate-900 text-white shadow-2xs'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      Sem Link de rastreio
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!isAdmin}
+                      aria-pressed={waSettings.includeTrackingLink}
+                      onClick={() => persistWaSettings({ ...waSettings, includeTrackingLink: true })}
+                      className={`px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-bold leading-tight text-center rounded-md transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                        waSettings.includeTrackingLink
+                          ? 'bg-emerald-600 text-white shadow-2xs'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      Com Link de rastreio
+                    </button>
+                  </div>
                 </div>
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">
-                    Taxa Base até {waSettings.baseFeeMaxKm} km (R$)
-                  </label>
-                  <CurrencyInput
-                    value={waSettings.baseFeeAmount}
-                    onChangeValue={val =>
-                      setWaSettings({ ...waSettings, baseFeeAmount: val })
-                    }
-                    className="w-full bg-white border border-slate-300 rounded-lg p-2.5 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">
-                    Adicional por km (&gt; {waSettings.baseFeeMaxKm} km)
-                  </label>
-                  <CurrencyInput
-                    value={waSettings.extraFeePerKm}
-                    onChangeValue={val =>
-                      setWaSettings({ ...waSettings, extraFeePerKm: val })
-                    }
-                    className="w-full bg-white border border-slate-300 rounded-lg p-2.5 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">
-                    Taxa Padrão sem CEP (R$)
-                  </label>
-                  <CurrencyInput
-                    value={waSettings.defaultDeliveryFee}
-                    onChangeValue={val =>
-                      setWaSettings({ ...waSettings, defaultDeliveryFee: val })
-                    }
-                    className="w-full bg-white border border-slate-300 rounded-lg p-2.5 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">
-                    Raio Máximo (km)
-                  </label>
-                  <input
-                    type="number"
-                    step="1"
-                    min="1"
-                    value={waSettings.maxDeliveryRadiusKm}
-                    onChange={e =>
-                      setWaSettings({ ...waSettings, maxDeliveryRadiusKm: Number(e.target.value) || 25 })
-                    }
-                    className="w-full bg-white border border-slate-300 rounded-lg p-2.5 font-mono"
-                  />
+
+                <div className="p-3.5 sm:p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5 min-w-0 overflow-hidden">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900">QR Code Dinâmico PIX (Copia e Cola)</h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Quando desativado (padrão), exibe apenas a <strong>Chave PIX</strong> da unidade no Resumo do Pedido, mensagens e confirmação.
+                    </p>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="QR Code Dinâmico PIX"
+                    className="grid grid-cols-2 w-full rounded-lg border border-slate-200 bg-white p-1 shadow-2xs"
+                  >
+                    <button
+                      type="button"
+                      disabled={!isAdmin}
+                      aria-pressed={!waSettings.enableDynamicPixQrCode}
+                      onClick={() => persistWaSettings({ ...waSettings, enableDynamicPixQrCode: false })}
+                      className={`px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-bold leading-tight text-center rounded-md transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                        !waSettings.enableDynamicPixQrCode
+                          ? 'bg-slate-900 text-white shadow-2xs'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      Sem QR code dinâmico
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!isAdmin}
+                      aria-pressed={waSettings.enableDynamicPixQrCode}
+                      onClick={() => persistWaSettings({ ...waSettings, enableDynamicPixQrCode: true })}
+                      className={`px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-bold leading-tight text-center rounded-md transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                        waSettings.enableDynamicPixQrCode
+                          ? 'bg-brand-600 text-white shadow-2xs'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      Com QR code dinâmico
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* Card 3: Notificações de Mudança de Status & Templates */}
-            <div className="bg-white border border-[#e2e8f0] rounded-xl p-6 shadow-xs space-y-4">
+            {/* Card 2: Notificações de Mudança de Status & Templates */}
+            <div className="bg-white border border-[#e2e8f0] rounded-xl p-4 sm:p-6 shadow-xs space-y-4 w-full max-w-full min-w-0 overflow-hidden">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <div>
                   <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -2195,7 +2888,8 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                     <code className="bg-slate-100 px-1 rounded">{'{unidade}'}</code>,{' '}
                     <code className="bg-slate-100 px-1 rounded">{'{horario}'}</code>,{' '}
                     <code className="bg-slate-100 px-1 rounded">{'{pagamento}'}</code>,{' '}
-                    <code className="bg-slate-100 px-1 rounded">{'{pix}'}</code>
+                    <code className="bg-slate-100 px-1 rounded">{'{pix}'}</code>,{' '}
+                    <code className="bg-slate-100 px-1 rounded">{'{rastreio}'}</code>
                   </p>
                 </div>
                 <button
@@ -2252,8 +2946,8 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
             </div>
 
             {/* Card 4: Integração Opcional via API / Webhook */}
-            <div className="bg-white border border-[#e2e8f0] rounded-xl p-6 shadow-xs space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="bg-white border border-[#e2e8f0] rounded-xl p-4 sm:p-6 shadow-xs space-y-4 w-full max-w-full min-w-0 overflow-hidden">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <div>
                   <h2 className="text-sm font-bold text-slate-900">
                     Integração Opcional com API de WhatsApp (Evolution API / Z-API / Webhook)
@@ -2325,14 +3019,14 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    saveWhatsAppAutomationSettings(waSettings);
+                    persistWaSettings(waSettings);
                     setWaSavedSuccess(true);
                     setTimeout(() => setWaSavedSuccess(false), 3000);
                   }}
                   className="flex items-center gap-2 px-5 py-2.5 bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold rounded-lg shadow-sm cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
-                  <span>Salvar Configurações de WhatsApp & Taxas</span>
+                  <span>Salvar Configurações de WhatsApp</span>
                 </button>
               </div>
             </div>
@@ -2451,6 +3145,204 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                   className="px-3.5 sm:px-4 py-1.5 sm:py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg font-bold"
                 >
                   Salvar Usuário
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* PASSWORD UNLOCK MODAL FOR PROTECTED DATA ACTIONS */}
+      {unlockModalAction !== null && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-[70] p-3 sm:p-4">
+          <form
+            onSubmit={handleConfirmUnlock}
+            className="bg-white rounded-2xl shadow-2xl w-full max-w-sm max-h-[92dvh] overflow-y-auto p-4 sm:p-6 border border-slate-200 space-y-4"
+          >
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Lock className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Confirmação de Senha Necessária</span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-1">
+                {unlockModalAction.type === 'change_env' ? (
+                  unlockModalAction.nextEnv === 'TESTES' ? (
+                    <>
+                      Esta ação alterará o ambiente para <strong>Base de Testes</strong>, liberando automaticamente os cards <strong>Dados Mock para Testes</strong> e <strong>Restaurar / Carga em Lote</strong> sem exigir senha. Digite sua senha de operador (8 dígitos) para confirmar.
+                    </>
+                  ) : (
+                    <>
+                      Esta ação alterará o ambiente para <strong>Base de Produção</strong>, bloqueando por padrão os cards <strong>Dados Mock para Testes</strong> e <strong>Restaurar / Carga em Lote</strong>. Digite sua senha de operador (8 dígitos) para confirmar.
+                    </>
+                  )
+                ) : (
+                  <>
+                    Esta base está marcada como <strong>Base de Produção</strong>. Digite sua senha de operador (8 dígitos) para habilitar temporariamente o card{' '}
+                    <strong>
+                      {unlockModalAction.card === 'mock'
+                        ? 'Dados Mock para Testes (BD Cloud)'
+                        : 'Restaurar / Carga em Lote (.json / .xlsx)'}
+                    </strong>
+                    .
+                  </>
+                )}
+              </p>
+            </div>
+            <div>
+              <label htmlFor="unlock-data-card-pin" className="block text-xs font-semibold text-slate-700 mb-1">
+                Senha do Usuário
+              </label>
+              <input
+                id="unlock-data-card-pin"
+                type="password"
+                inputMode="numeric"
+                maxLength={8}
+                autoFocus
+                value={unlockPin}
+                onChange={(e) => {
+                  setUnlockPin(e.target.value);
+                  setUnlockError('');
+                }}
+                placeholder="Digite sua senha de 8 dígitos..."
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-500"
+              />
+              {unlockError && (
+                <p className="text-xs text-rose-600 font-semibold mt-1">{unlockError}</p>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={verifyingUnlockPin}
+                onClick={() => {
+                  setUnlockModalAction(null);
+                  setUnlockPin('');
+                  setUnlockError('');
+                }}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={verifyingUnlockPin}
+                className="px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg shadow-xs cursor-pointer"
+              >
+                {verifyingUnlockPin
+                  ? 'Validando...'
+                  : unlockModalAction.type === 'change_env'
+                  ? 'Confirmar Alteração'
+                  : 'Desbloquear'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL CADASTRO / EDIÇÃO DE ZONA DE TAXA DE ENTREGA */}
+      {showZoneModal && (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-[70] p-3 sm:p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[92dvh] flex flex-col border border-slate-200 overflow-hidden">
+            <div className="px-4 py-3 bg-[#f8f9ff] border-b border-slate-200 flex items-center justify-between shrink-0">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-brand-600" />
+                <span>{editingZone.id && deliveryFeeZones.some(z => z.id === editingZone.id) ? 'Editar Zona de Entrega' : 'Nova Zona de Entrega'}</span>
+              </h3>
+              <button
+                type="button"
+                aria-label="Fechar modal"
+                onClick={() => setShowZoneModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveZoneModal} className="p-4 space-y-3 text-xs overflow-y-auto">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Nome do Bairro *</label>
+                <input
+                  type="text"
+                  required
+                  value={editingZone.bairro || ''}
+                  onChange={e => setEditingZone({ ...editingZone, bairro: e.target.value })}
+                  placeholder="Ex: Pituba, Horto Florestal, Itaigara..."
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-brand-500"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Prefixo CEP (opcional)</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={8}
+                    value={editingZone.cepPrefixo || ''}
+                    onChange={e => setEditingZone({ ...editingZone, cepPrefixo: e.target.value.replace(/\D/g, '') })}
+                    placeholder="Ex: 41830"
+                    className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 font-mono text-xs focus:outline-none focus:border-brand-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Tempo Estimado (min)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={300}
+                    value={editingZone.tempoEstimadoMinutos ?? 45}
+                    onChange={e => setEditingZone({ ...editingZone, tempoEstimadoMinutos: Number(e.target.value || 45) })}
+                    className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 font-mono text-xs focus:outline-none focus:border-brand-500"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Unidade Atendimento *</label>
+                  <div className="relative flex items-center">
+                    <select
+                      value={editingZone.unidadeAtendimentoId || ''}
+                      onChange={e => setEditingZone({ ...editingZone, unidadeAtendimentoId: e.target.value })}
+                      className="w-full h-9 appearance-none bg-white border border-slate-300 rounded-lg pl-3 pr-8 py-1 text-xs cursor-pointer"
+                    >
+                      {units.filter(u => u.ativo || u.id === editingZone.unidadeAtendimentoId).map(u => (
+                        <option key={u.id} value={u.id}>{u.nome}{!u.ativo ? ' (Inativa)' : ''}</option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Taxa de Entrega (R$) *</label>
+                  <CurrencyInput
+                    value={Number(editingZone.taxaEntrega || 0)}
+                    onChangeValue={(val) => setEditingZone({ ...editingZone, taxaEntrega: val })}
+                    className="w-full h-9 bg-white border border-slate-300 rounded-lg px-3 py-1.5 font-mono text-xs focus:outline-none focus:border-brand-500"
+                  />
+                </div>
+              </div>
+              <label className="flex items-center gap-2 pt-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editingZone.ativo !== false}
+                  onChange={e => setEditingZone({ ...editingZone, ativo: e.target.checked })}
+                  className="w-4 h-4 rounded border-slate-300 text-brand-600"
+                />
+                <span className="font-semibold text-slate-700">Zona Ativa para Cálculo Automático</span>
+              </label>
+              <div className="pt-2 border-t border-slate-100 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={savingZone}
+                  onClick={() => setShowZoneModal(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingZone}
+                  className="px-4 py-2 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  {savingZone ? 'Salvando...' : 'Salvar Zona'}
                 </button>
               </div>
             </form>

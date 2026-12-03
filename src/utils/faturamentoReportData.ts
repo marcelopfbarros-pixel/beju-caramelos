@@ -39,6 +39,19 @@ export interface FaturamentoUnitGroup {
   totalSaldo: number;
 }
 
+export interface FaturamentoBonificadoRow {
+  unidadeId: string;
+  unidadeNome: string;
+  dataPedidoIso: string;
+  dataPedidoLabel: string;
+  numeroPedido: string;
+  clienteNome: string;
+  motivoLabel: string;
+  valorComercial: number;
+  nfStatus: InvoiceStatus;
+  nfStatusLabel: string;
+}
+
 export interface FaturamentoReportData {
   unitLabel: string;
   filterLabel: string;
@@ -50,6 +63,9 @@ export interface FaturamentoReportData {
   grandTotalValor: number;
   grandTotalRecebido: number;
   grandTotalSaldo: number;
+  bonificadoRows: FaturamentoBonificadoRow[];
+  totalBonificados: number;
+  grandTotalBonificadoComercial: number;
 }
 
 export interface FaturamentoGroupedSummary {

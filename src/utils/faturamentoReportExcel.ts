@@ -45,6 +45,10 @@ const COLORS = {
   amber100: 'FEF3C7',
   amber200: 'FDE68A',
   amber800: '92400E',
+  purple50: 'FAF5FF',
+  purple100: 'F3E8FF',
+  purple200: 'E9D5FF',
+  purple800: '6B21A8',
 } as const;
 
 const THIN_SLATE_BORDER = {
@@ -699,9 +703,173 @@ export function buildFaturamentoWorkbook(
   setCell(ws1, grandTotalRow, 7, { t: 's', v: '', s: grandTotalEmptyStyle });
   rowHeights1.push({ hpt: 28 });
 
+  let lastSheet1Row = grandTotalRow;
+
+  if (data.bonificadoRows && data.bonificadoRows.length > 0) {
+    const bonifBorder = {
+      top: { style: 'thin' as const, color: { rgb: COLORS.purple200 } },
+      bottom: { style: 'thin' as const, color: { rgb: COLORS.purple200 } },
+      left: { style: 'thin' as const, color: { rgb: COLORS.purple200 } },
+      right: { style: 'thin' as const, color: { rgb: COLORS.purple200 } },
+    };
+    const bonifTotalBorder = {
+      top: { style: 'medium' as const, color: { rgb: COLORS.purple800 } },
+      bottom: { style: 'medium' as const, color: { rgb: COLORS.purple800 } },
+      left: { style: 'thin' as const, color: { rgb: COLORS.purple200 } },
+      right: { style: 'thin' as const, color: { rgb: COLORS.purple200 } },
+    };
+
+    // Blank spacer row
+    lastSheet1Row += 1;
+    rowHeights1.push({ hpt: 14 });
+    lastSheet1Row += 1;
+
+    applyMergedRange(
+      ws1,
+      merges1,
+      lastSheet1Row,
+      0,
+      lastSheet1Row,
+      maxColIdx,
+      'PEDIDOS BONIFICADOS (CORTESIAS — FORA DO FATURAMENTO)',
+      {
+        font: { name: 'Calibri', sz: 11, bold: true, color: { rgb: COLORS.white } },
+        fill: { patternType: 'solid', fgColor: { rgb: COLORS.purple800 } },
+        alignment: { horizontal: 'left', vertical: 'center' },
+        border: bonifTotalBorder,
+      }
+    );
+    rowHeights1.push({ hpt: 24 });
+
+    lastSheet1Row += 1;
+    const bonifHeaders = [
+      'Data Pedido',
+      'Unidade',
+      'Pedido',
+      'Cliente',
+      'Motivo',
+      'Valor Comercial',
+      'Situação',
+      'Nota Fiscal',
+    ];
+    const bonifAligns: Array<'left' | 'center' | 'right'> = [
+      'center',
+      'left',
+      'center',
+      'left',
+      'left',
+      'right',
+      'center',
+      'center',
+    ];
+    bonifHeaders.forEach((h, cIdx) => {
+      setCell(ws1, lastSheet1Row, cIdx, {
+        t: 's',
+        v: h,
+        s: {
+          font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: COLORS.purple800 } },
+          fill: { patternType: 'solid', fgColor: { rgb: COLORS.purple100 } },
+          alignment: { horizontal: bonifAligns[cIdx], vertical: 'center' },
+          border: bonifBorder,
+        },
+      });
+    });
+    rowHeights1.push({ hpt: 22 });
+
+    const bonifStartExcelRow = lastSheet1Row + 2;
+    data.bonificadoRows.forEach((bRow, idx) => {
+      lastSheet1Row += 1;
+      const bg = idx % 2 === 0 ? COLORS.white : COLORS.purple50;
+      const cellBase = (align: 'left' | 'center' | 'right', bold = false): CellStyle => ({
+        font: { name: 'Calibri', sz: 10, bold, color: { rgb: COLORS.slate900 } },
+        fill: { patternType: 'solid', fgColor: { rgb: bg } },
+        alignment: { horizontal: align, vertical: 'center', wrapText: true },
+        border: bonifBorder,
+      });
+
+      setCell(ws1, lastSheet1Row, 0, { t: 's', v: bRow.dataPedidoLabel || '—', s: cellBase('center') });
+      setCell(ws1, lastSheet1Row, 1, { t: 's', v: bRow.unidadeNome, s: cellBase('left', true) });
+      setCell(ws1, lastSheet1Row, 2, { t: 's', v: bRow.numeroPedido, s: cellBase('center', true) });
+      setCell(ws1, lastSheet1Row, 3, { t: 's', v: bRow.clienteNome, s: cellBase('left') });
+      setCell(ws1, lastSheet1Row, 4, {
+        t: 's',
+        v: bRow.motivoLabel,
+        s: {
+          font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: COLORS.purple800 } },
+          fill: { patternType: 'solid', fgColor: { rgb: bg } },
+          alignment: { horizontal: 'left', vertical: 'center', wrapText: true },
+          border: bonifBorder,
+        },
+      });
+      setCell(ws1, lastSheet1Row, 5, {
+        t: 'n',
+        v: Number(bRow.valorComercial || 0),
+        z: 'R$ #,##0.00',
+        s: {
+          font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: COLORS.purple800 } },
+          fill: { patternType: 'solid', fgColor: { rgb: bg } },
+          alignment: { horizontal: 'right', vertical: 'center' },
+          border: bonifBorder,
+          numFmt: 'R$ #,##0.00',
+        },
+      });
+      setCell(ws1, lastSheet1Row, 6, {
+        t: 's',
+        v: 'Cortesia (R$ 0,00)',
+        s: {
+          font: { name: 'Calibri', sz: 9.5, bold: true, color: { rgb: COLORS.purple800 } },
+          fill: { patternType: 'solid', fgColor: { rgb: COLORS.purple50 } },
+          alignment: { horizontal: 'center', vertical: 'center' },
+          border: bonifBorder,
+        },
+      });
+      setCell(ws1, lastSheet1Row, 7, {
+        t: 's',
+        v: bRow.nfStatusLabel,
+        s: getInvoiceStatusCellStyle(bRow.nfStatus, bg),
+      });
+      rowHeights1.push({ hpt: 21 });
+    });
+    const bonifEndExcelRow = lastSheet1Row + 1;
+
+    lastSheet1Row += 1;
+    const bonifTotalLabelStyle: CellStyle = {
+      font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: COLORS.purple800 } },
+      fill: { patternType: 'solid', fgColor: { rgb: COLORS.purple100 } },
+      alignment: { horizontal: 'left', vertical: 'center' },
+      border: bonifTotalBorder,
+    };
+    applyMergedRange(
+      ws1,
+      merges1,
+      lastSheet1Row,
+      0,
+      lastSheet1Row,
+      4,
+      `TOTAL DE BONIFICAÇÕES (${data.totalBonificados} pedido(s) — fora do faturamento)`,
+      bonifTotalLabelStyle
+    );
+    setCell(ws1, lastSheet1Row, 5, {
+      t: 'n',
+      f: `SUM(F${bonifStartExcelRow}:F${bonifEndExcelRow})`,
+      v: data.grandTotalBonificadoComercial,
+      z: 'R$ #,##0.00',
+      s: {
+        font: { name: 'Calibri', sz: 10.5, bold: true, color: { rgb: COLORS.purple800 } },
+        fill: { patternType: 'solid', fgColor: { rgb: COLORS.purple100 } },
+        alignment: { horizontal: 'right', vertical: 'center' },
+        border: bonifTotalBorder,
+        numFmt: 'R$ #,##0.00',
+      },
+    });
+    setCell(ws1, lastSheet1Row, 6, { t: 's', v: 'R$ 0,00 faturado', s: bonifTotalLabelStyle });
+    setCell(ws1, lastSheet1Row, 7, { t: 's', v: '', s: bonifTotalLabelStyle });
+    rowHeights1.push({ hpt: 25 });
+  }
+
   ws1['!ref'] = XLSX.utils.encode_range({
     s: { r: 0, c: 0 },
-    e: { r: grandTotalRow, c: maxColIdx },
+    e: { r: lastSheet1Row, c: maxColIdx },
   });
   ws1['!merges'] = merges1;
   ws1['!cols'] = [

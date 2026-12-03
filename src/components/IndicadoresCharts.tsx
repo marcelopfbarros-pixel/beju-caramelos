@@ -1,15 +1,18 @@
 import React, { useMemo, useState, useEffect } from 'react';
-import { Customer, Order, Product, StoreUnit } from '../types';
+import { Customer, FinancialPaymentChannel, Order, OrderFinancialRecord, Product, StoreUnit } from '../types';
 import { formatCurrencyBR } from './CurrencyInput';
 import { resolveOrderRegion } from '../utils/orderRegion';
 import { BarChart3, ChevronDown, ChevronUp, MapPin, Store } from 'lucide-react';
 import { resolveOrderBillingUnitId } from '../utils/faturamentoReportData';
+import { getOrderRevenueContribution, isOrderPureBonified } from '../utils/bonificacao';
 
 interface IndicadoresChartsProps {
   orders: Order[];
   products: Product[];
   customers: Customer[];
   units: StoreUnit[];
+  financialRecords?: OrderFinancialRecord[];
+  financialChannels?: FinancialPaymentChannel[];
   canViewFinancials: boolean;
   isRegionExpanded: boolean;
   onToggleRegion: () => void;
@@ -63,6 +66,8 @@ export const IndicadoresCharts: React.FC<IndicadoresChartsProps> = ({
   products,
   customers,
   units,
+  financialRecords = [],
+  financialChannels = [],
   canViewFinancials,
   isRegionExpanded,
   onToggleRegion,
@@ -113,6 +118,11 @@ export const IndicadoresCharts: React.FC<IndicadoresChartsProps> = ({
     });
   }, [orders, periodFilter]);
 
+  const recordsByOrderId = useMemo(
+    () => new Map(financialRecords.map(r => [r.pedidoId, r])),
+    [financialRecords]
+  );
+
   // 1. Pedidos por Região da Cidade
   const regionStats = useMemo(() => {
     const scoped =
@@ -127,16 +137,17 @@ export const IndicadoresCharts: React.FC<IndicadoresChartsProps> = ({
 
     for (const order of scoped) {
       const region = resolveOrderRegion(order, customers, units);
+      const rev = getOrderRevenueContribution(order, recordsByOrderId.get(order.id), financialChannels);
       const existing = map.get(region.key);
       if (existing) {
         existing.count += 1;
-        existing.revenue += order.valorTotal || 0;
+        existing.revenue += rev;
       } else {
         map.set(region.key, {
           key: region.key,
           label: region.label,
           count: 1,
-          revenue: order.valorTotal || 0,
+          revenue: rev,
           isPickup: region.isPickup,
         });
       }
@@ -148,7 +159,7 @@ export const IndicadoresCharts: React.FC<IndicadoresChartsProps> = ({
         b.revenue - a.revenue ||
         a.label.localeCompare(b.label, 'pt-BR')
     );
-  }, [filteredOrders, regionScope, customers, units]);
+  }, [filteredOrders, regionScope, customers, units, recordsByOrderId, financialChannels]);
 
   const totalRegionOrders = useMemo(
     () => regionStats.reduce((sum, r) => sum + r.count, 0),
@@ -270,11 +281,19 @@ export const IndicadoresCharts: React.FC<IndicadoresChartsProps> = ({
     >();
 
     for (const order of filteredOrders) {
+      const isPureBonif = isOrderPureBonified(
+        order,
+        recordsByOrderId.get(order.id),
+        financialChannels
+      );
+      const isItemBonif = Boolean(order.bonificado) || isPureBonif;
       for (const item of order.itens || []) {
         const prod = prodMap.get(item.produtoId);
         const existing = aggMap.get(item.produtoId);
         const qty = Number(item.quantidade) || 0;
-        const rev = Number(item.subtotal ?? qty * (Number(item.precoUnitario) || 0)) || 0;
+        const rev = isItemBonif
+          ? 0
+          : Number(item.subtotal ?? qty * (Number(item.precoUnitario) || 0)) || 0;
         if (existing) {
           existing.orderIds.add(order.id);
           existing.totalQty += qty;
@@ -324,7 +343,7 @@ export const IndicadoresCharts: React.FC<IndicadoresChartsProps> = ({
         a.descricao.localeCompare(b.descricao, 'pt-BR')
       );
     });
-  }, [filteredOrders, products, productMetric]);
+  }, [filteredOrders, products, productMetric, recordsByOrderId, financialChannels]);
 
   const getProductMetricValue = (item: (typeof productStats)[number]): number => {
     if (productMetric === 'QUANTIDADE') return item.totalQty;
@@ -361,7 +380,7 @@ export const IndicadoresCharts: React.FC<IndicadoresChartsProps> = ({
       const unidadeId = resolvedUnit?.id || preferredId || 'sem-unidade';
       const nome = resolvedUnit?.nome || 'Unidade Não Identificada';
       const existing = aggMap.get(unidadeId);
-      const rev = Number(order.valorTotal) || 0;
+      const rev = getOrderRevenueContribution(order, recordsByOrderId.get(order.id), financialChannels);
       const isPickup = order.tipoEntrega === 'RETIRADA';
 
       if (existing) {
@@ -399,7 +418,7 @@ export const IndicadoresCharts: React.FC<IndicadoresChartsProps> = ({
         a.nome.localeCompare(b.nome, 'pt-BR')
       );
     });
-  }, [filteredOrders, units, unitMetric]);
+  }, [filteredOrders, units, unitMetric, recordsByOrderId, financialChannels]);
 
   const getUnitMetricValue = (item: (typeof unitStats)[number]): number =>
     unitMetric === 'VALOR' ? item.totalRevenue : item.ordersCount;

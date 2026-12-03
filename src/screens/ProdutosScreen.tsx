@@ -28,7 +28,13 @@ import { ProdutosReportModal } from '../components/ProdutosReportModal';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
 import { CurrencyInput, formatCurrencyBR } from '../components/CurrencyInput';
 import { canEditProducts, UserRole } from '../utils/permissions';
-import { getProductMenuSummary, slugifyMenuName } from '../utils/cardapioVisibility';
+import {
+  getProductMenuSummary,
+  setProductAllAvailableMenus,
+  slugifyMenuName,
+  toggleProductCustomMenu,
+  toggleProductUnitMenu,
+} from '../utils/cardapioVisibility';
 
 interface ProdutosScreenProps {
   products: Product[];
@@ -116,6 +122,9 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
     () => categories.filter(c => c.ativo),
     [categories]
   );
+
+  const activeUnits = useMemo(() => units.filter(u => u.ativo), [units]);
+  const activeDigitalMenus = useMemo(() => digitalMenus.filter(m => m.ativo), [digitalMenus]);
 
   const defaultCategoryId = activeCategories[0]?.id || categories[0]?.id || '';
 
@@ -623,46 +632,164 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
                               </span>
                             </td>
                             )}
-                            <td className="py-3 px-4">
+                            <td className="py-2.5 px-4" onClick={(e) => e.stopPropagation()}>
                               {(() => {
                                 const summary = getProductMenuSummary(prod, units, digitalMenus);
-                                const allBadges = [
-                                  ...summary.unitLabels.map(name => ({ kind: 'unit' as const, name })),
-                                  ...summary.menuLabels.map(name => ({ kind: 'menu' as const, name })),
-                                ];
-                                if (allBadges.length === 0) {
+                                const printLabels = [...summary.unitLabels, ...summary.menuLabels];
+                                const printNode = (
+                                  <span className="hidden print:inline text-[11px] text-slate-700">
+                                    {printLabels.length > 0 ? printLabels.join(', ') : 'Oculto'}
+                                  </span>
+                                );
+
+                                if (!canEdit) {
+                                  const allBadges = [
+                                    ...summary.unitLabels.map(name => ({ kind: 'unit' as const, name })),
+                                    ...summary.menuLabels.map(name => ({ kind: 'menu' as const, name })),
+                                  ];
                                   return (
-                                    <span className="text-[10px] font-medium text-slate-400 italic">
-                                      Oculto
-                                    </span>
+                                    <>
+                                      {printNode}
+                                      {allBadges.length === 0 ? (
+                                        <span className="text-[10px] font-medium text-slate-400 italic print:hidden">
+                                          Oculto
+                                        </span>
+                                      ) : (
+                                        <div className="flex flex-wrap items-center gap-1 max-w-[260px] print:hidden">
+                                          {allBadges.map((badge, idx) => (
+                                            <span
+                                              key={`${badge.kind}-${idx}-${badge.name}`}
+                                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full border truncate max-w-[120px] ${
+                                                badge.kind === 'unit'
+                                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                  : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                              }`}
+                                              title={badge.name}
+                                            >
+                                              {badge.name}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </>
                                   );
                                 }
-                                const visibleBadges = allBadges.slice(0, 2);
-                                const extraCount = allBadges.length - visibleBadges.length;
+
+                                const selectedUnitIds = Array.isArray(prod.cardapioUnidades)
+                                  ? prod.cardapioUnidades
+                                  : [];
+                                const selectedMenuIds = Array.isArray(prod.cardapioIds)
+                                  ? prod.cardapioIds
+                                  : [];
+                                const rowUnits = units.filter(
+                                  u => u.ativo || selectedUnitIds.includes(u.id)
+                                );
+                                const rowMenus = digitalMenus.filter(
+                                  m => m.ativo || selectedMenuIds.includes(m.id)
+                                );
+                                const toggleItems = [
+                                  ...rowUnits.map(unit => ({
+                                    key: `unit-${unit.id}`,
+                                    label: `${unit.nome}${!unit.ativo ? ' (Inativa)' : ''}`,
+                                    rawName: unit.nome,
+                                    checked: selectedUnitIds.includes(unit.id),
+                                    activeTone:
+                                      'bg-emerald-100 text-emerald-800 border-emerald-300 hover:bg-emerald-200/80',
+                                    inactiveTone:
+                                      'hover:border-emerald-300 hover:text-emerald-700 hover:bg-emerald-50/60',
+                                    onToggle: () => onSaveProduct(toggleProductUnitMenu(prod, unit.id)),
+                                  })),
+                                  ...rowMenus.map(menu => ({
+                                    key: `menu-${menu.id}`,
+                                    label: `${menu.nome}${!menu.ativo ? ' (Inativo)' : ''}`,
+                                    rawName: menu.nome,
+                                    checked: selectedMenuIds.includes(menu.id),
+                                    activeTone:
+                                      'bg-indigo-100 text-indigo-800 border-indigo-300 hover:bg-indigo-200/80',
+                                    inactiveTone:
+                                      'hover:border-indigo-300 hover:text-indigo-700 hover:bg-indigo-50/60',
+                                    onToggle: () => onSaveProduct(toggleProductCustomMenu(prod, menu.id)),
+                                  })),
+                                ];
+
+                                const totalAvailableActive =
+                                  activeUnits.length + activeDigitalMenus.length;
+                                const allActiveSelected =
+                                  totalAvailableActive > 0 &&
+                                  activeUnits.every(u => selectedUnitIds.includes(u.id)) &&
+                                  activeDigitalMenus.every(m => selectedMenuIds.includes(m.id));
+                                const inactiveProductSuffix = !prod.ativo
+                                  ? ' (produto inativo: só aparecerá quando ativo)'
+                                  : '';
+
                                 return (
-                                  <div className="flex flex-wrap items-center gap-1 max-w-[200px]">
-                                    {visibleBadges.map((badge, idx) => (
-                                      <span
-                                        key={`${badge.kind}-${idx}-${badge.name}`}
-                                        className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full border truncate max-w-[110px] ${
-                                          badge.kind === 'unit'
-                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                            : 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                        }`}
-                                        title={badge.name}
-                                      >
-                                        {badge.name}
-                                      </span>
-                                    ))}
-                                    {extraCount > 0 && (
-                                      <span
-                                        className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200"
-                                        title={allBadges.map(b => b.name).join(', ')}
-                                      >
-                                        +{extraCount}
-                                      </span>
-                                    )}
-                                  </div>
+                                  <>
+                                    {printNode}
+                                    <div className="flex flex-wrap items-center gap-1 min-w-[180px] max-w-[320px] print:hidden">
+                                      {toggleItems.length === 0 ? (
+                                        <span className="text-[10px] font-medium text-slate-400 italic">
+                                          Nenhum cardápio ativo
+                                        </span>
+                                      ) : (
+                                        <>
+                                          {toggleItems.map(item => {
+                                            const actionTitle = item.checked
+                                              ? `Remover de "${item.rawName}"${inactiveProductSuffix}`
+                                              : `Associar a "${item.rawName}"${inactiveProductSuffix}`;
+                                            return (
+                                              <button
+                                                key={item.key}
+                                                type="button"
+                                                aria-pressed={item.checked}
+                                                aria-label={actionTitle}
+                                                title={actionTitle}
+                                                onClick={item.onToggle}
+                                                className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border transition-colors cursor-pointer max-w-[140px] ${
+                                                  item.checked
+                                                    ? `${item.activeTone}${!prod.ativo ? ' opacity-70' : ''}`
+                                                    : `bg-white text-slate-400 border-slate-200 border-dashed ${item.inactiveTone}`
+                                                }`}
+                                              >
+                                                {item.checked ? (
+                                                  <Check className="w-2.5 h-2.5 shrink-0" />
+                                                ) : (
+                                                  <Plus className="w-2.5 h-2.5 shrink-0 opacity-75" />
+                                                )}
+                                                <span className="truncate">{item.label}</span>
+                                              </button>
+                                            );
+                                          })}
+                                          {totalAvailableActive > 1 && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onSaveProduct(
+                                                  setProductAllAvailableMenus(
+                                                    prod,
+                                                    activeUnits.map(u => u.id),
+                                                    activeDigitalMenus.map(m => m.id),
+                                                    !allActiveSelected
+                                                  )
+                                                )
+                                              }
+                                              title={
+                                                allActiveSelected
+                                                  ? 'Remover produto de todos os cardápios'
+                                                  : 'Associar produto a todos os cardápios disponíveis'
+                                              }
+                                              className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-slate-500 cursor-pointer transition-colors ${
+                                                allActiveSelected
+                                                  ? 'hover:text-rose-700 hover:bg-rose-50 hover:border-rose-200'
+                                                  : 'hover:text-emerald-700 hover:bg-emerald-50 hover:border-emerald-200'
+                                              }`}
+                                            >
+                                              {allActiveSelected ? 'Limpar' : 'Todos'}
+                                            </button>
+                                          )}
+                                        </>
+                                      )}
+                                    </div>
+                                  </>
                                 );
                               })()}
                             </td>
@@ -829,42 +956,161 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
                             {prod.descricao}
                           </h3>
                           {(() => {
-                            const summary = getProductMenuSummary(prod, units, digitalMenus);
-                            const allBadges = [
-                              ...summary.unitLabels.map(name => ({ kind: 'unit' as const, name })),
-                              ...summary.menuLabels.map(name => ({ kind: 'menu' as const, name })),
-                            ];
-                            if (allBadges.length === 0) {
+                            if (!canEdit) {
+                              const summary = getProductMenuSummary(prod, units, digitalMenus);
+                              const allBadges = [
+                                ...summary.unitLabels.map(name => ({ kind: 'unit' as const, name })),
+                                ...summary.menuLabels.map(name => ({ kind: 'menu' as const, name })),
+                              ];
+                              if (allBadges.length === 0) {
+                                return (
+                                  <p className="mt-1.5 text-[10px] text-slate-400 italic truncate">
+                                    Oculto nos cardápios
+                                  </p>
+                                );
+                              }
+                              const visibleBadges = allBadges.slice(0, 2);
+                              const extraCount = allBadges.length - visibleBadges.length;
                               return (
-                                <p className="mt-1.5 text-[10px] text-slate-400 italic truncate">
-                                  Oculto nos cardápios
-                                </p>
+                                <div className="mt-1.5 flex flex-wrap items-center gap-1 min-w-0">
+                                  {visibleBadges.map((badge, idx) => (
+                                    <span
+                                      key={`${badge.kind}-${idx}-${badge.name}`}
+                                      className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full border truncate max-w-[96px] ${
+                                        badge.kind === 'unit'
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                      }`}
+                                      title={badge.name}
+                                    >
+                                      {badge.name}
+                                    </span>
+                                  ))}
+                                  {extraCount > 0 && (
+                                    <span
+                                      className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200"
+                                      title={allBadges.map(b => b.name).join(', ')}
+                                    >
+                                      +{extraCount}
+                                    </span>
+                                  )}
+                                </div>
                               );
                             }
-                            const visibleBadges = allBadges.slice(0, 2);
-                            const extraCount = allBadges.length - visibleBadges.length;
+
+                            const selectedUnitIds = Array.isArray(prod.cardapioUnidades)
+                              ? prod.cardapioUnidades
+                              : [];
+                            const selectedMenuIds = Array.isArray(prod.cardapioIds)
+                              ? prod.cardapioIds
+                              : [];
+                            const rowUnits = units.filter(
+                              u => u.ativo || selectedUnitIds.includes(u.id)
+                            );
+                            const rowMenus = digitalMenus.filter(
+                              m => m.ativo || selectedMenuIds.includes(m.id)
+                            );
+                            const toggleItems = [
+                              ...rowUnits.map(unit => ({
+                                key: `unit-${unit.id}`,
+                                label: `${unit.nome}${!unit.ativo ? ' (Inativa)' : ''}`,
+                                rawName: unit.nome,
+                                checked: selectedUnitIds.includes(unit.id),
+                                activeTone:
+                                  'bg-emerald-100 text-emerald-800 border-emerald-300 hover:bg-emerald-200/80',
+                                inactiveTone:
+                                  'hover:border-emerald-300 hover:text-emerald-700 hover:bg-emerald-50/60',
+                                onToggle: () => onSaveProduct(toggleProductUnitMenu(prod, unit.id)),
+                              })),
+                              ...rowMenus.map(menu => ({
+                                key: `menu-${menu.id}`,
+                                label: `${menu.nome}${!menu.ativo ? ' (Inativo)' : ''}`,
+                                rawName: menu.nome,
+                                checked: selectedMenuIds.includes(menu.id),
+                                activeTone:
+                                  'bg-indigo-100 text-indigo-800 border-indigo-300 hover:bg-indigo-200/80',
+                                inactiveTone:
+                                  'hover:border-indigo-300 hover:text-indigo-700 hover:bg-indigo-50/60',
+                                onToggle: () => onSaveProduct(toggleProductCustomMenu(prod, menu.id)),
+                              })),
+                            ];
+
+                            const totalAvailableActive =
+                              activeUnits.length + activeDigitalMenus.length;
+                            const allActiveSelected =
+                              totalAvailableActive > 0 &&
+                              activeUnits.every(u => selectedUnitIds.includes(u.id)) &&
+                              activeDigitalMenus.every(m => selectedMenuIds.includes(m.id));
+                            const inactiveProductSuffix = !prod.ativo
+                              ? ' (produto inativo: só aparecerá quando ativo)'
+                              : '';
+
                             return (
-                              <div className="mt-1.5 flex flex-wrap items-center gap-1 min-w-0">
-                                {visibleBadges.map((badge, idx) => (
-                                  <span
-                                    key={`${badge.kind}-${idx}-${badge.name}`}
-                                    className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full border truncate max-w-[96px] ${
-                                      badge.kind === 'unit'
-                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                        : 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                    }`}
-                                    title={badge.name}
-                                  >
-                                    {badge.name}
+                              <div
+                                className="mt-2 pt-1.5 border-t border-slate-100 flex flex-wrap items-center gap-1 min-w-0 max-w-full"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {toggleItems.length === 0 ? (
+                                  <span className="text-[10px] font-medium text-slate-400 italic">
+                                    Nenhum cardápio ativo
                                   </span>
-                                ))}
-                                {extraCount > 0 && (
-                                  <span
-                                    className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200"
-                                    title={allBadges.map(b => b.name).join(', ')}
-                                  >
-                                    +{extraCount}
-                                  </span>
+                                ) : (
+                                  <>
+                                    {toggleItems.map(item => {
+                                      const actionTitle = item.checked
+                                        ? `Remover de "${item.rawName}"${inactiveProductSuffix}`
+                                        : `Associar a "${item.rawName}"${inactiveProductSuffix}`;
+                                      return (
+                                        <button
+                                          key={item.key}
+                                          type="button"
+                                          aria-pressed={item.checked}
+                                          aria-label={actionTitle}
+                                          title={actionTitle}
+                                          onClick={item.onToggle}
+                                          className={`inline-flex items-center gap-1 text-[9px] font-semibold px-1.5 py-0.5 rounded-full border transition-colors cursor-pointer max-w-[110px] ${
+                                            item.checked
+                                              ? `${item.activeTone}${!prod.ativo ? ' opacity-70' : ''}`
+                                              : `bg-white text-slate-400 border-slate-200 border-dashed ${item.inactiveTone}`
+                                          }`}
+                                        >
+                                          {item.checked ? (
+                                            <Check className="w-2.5 h-2.5 shrink-0" />
+                                          ) : (
+                                            <Plus className="w-2.5 h-2.5 shrink-0 opacity-75" />
+                                          )}
+                                          <span className="truncate">{item.label}</span>
+                                        </button>
+                                      );
+                                    })}
+                                    {totalAvailableActive > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onSaveProduct(
+                                            setProductAllAvailableMenus(
+                                              prod,
+                                              activeUnits.map(u => u.id),
+                                              activeDigitalMenus.map(m => m.id),
+                                              !allActiveSelected
+                                            )
+                                          )
+                                        }
+                                        title={
+                                          allActiveSelected
+                                            ? 'Remover produto de todos os cardápios'
+                                            : 'Associar produto a todos os cardápios disponíveis'
+                                        }
+                                        className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-slate-500 cursor-pointer transition-colors ${
+                                          allActiveSelected
+                                            ? 'hover:text-rose-700 hover:bg-rose-50 hover:border-rose-200'
+                                            : 'hover:text-emerald-700 hover:bg-emerald-50 hover:border-emerald-200'
+                                        }`}
+                                      >
+                                        {allActiveSelected ? 'Limpar' : 'Todos'}
+                                      </button>
+                                    )}
+                                  </>
                                 )}
                               </div>
                             );

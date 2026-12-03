@@ -86,6 +86,8 @@ function getNoticeMeta(tipo: ActivityNoticeType): {
       return { category: 'ENCOMENDOES', emoji: '🤩', badgeLabel: 'Encomendão', tone: 'emerald', targetScreen: 'pedidos' };
     case 'PEDIDO_REPOSICAO':
       return { category: 'ESTOQUE', emoji: '📦', badgeLabel: 'Reposição', tone: 'sky', targetScreen: 'pedidos' };
+    case 'PEDIDO_BONIFICADO':
+      return { category: 'ENCOMENDOES', emoji: '🎁', badgeLabel: 'Bonificado', tone: 'violet', targetScreen: 'pedidos' };
     case 'NOVO_USUARIO':
       return { category: 'EQUIPE', emoji: '🎉', badgeLabel: 'Novo Membro', tone: 'violet', targetScreen: 'configuracoes' };
     case 'USUARIO_STATUS':

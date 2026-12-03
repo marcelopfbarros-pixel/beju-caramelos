@@ -11,6 +11,7 @@ import {
   isOrderEligibleForFinancial,
   toLocalDateInput,
 } from './financialReconciliation';
+import { extractOrderTxid } from './pixBrCode';
 
 function normalizeTokens(text: string): string[] {
   return String(text || '')
@@ -92,6 +93,9 @@ export function computeStatementSuggestions(
       ...normalizeTokens(st.pagadorNome),
       ...normalizeTokens(st.descricao),
     ]);
+    const stCompactAlnum = `${st.descricao || ''} ${st.referenciaNsu || ''}`
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
     const isCardChannel = /c6pay|sumup|rede/i.test(st.canalNome);
 
     let bestSingle: { order: Order; score: number; reasons: string[] } | null = null;
@@ -152,6 +156,13 @@ export function computeStatementSuggestions(
         const pts = Math.min(15, Math.round(15 * Math.min(1, ratio)));
         score += pts;
         if (pts >= 10) reasons.push('Nome do pagador compatível');
+      }
+
+      // 5. PIX txid / order code match (+35, capped at 100)
+      const txid = extractOrderTxid(ord.numeroPedido);
+      if (txid.length >= 4 && txid !== '***' && stCompactAlnum.includes(txid)) {
+        score = Math.min(100, score + 35);
+        reasons.push('Código do pedido (txid) no extrato');
       }
 
       if (!bestSingle || score > bestSingle.score) {

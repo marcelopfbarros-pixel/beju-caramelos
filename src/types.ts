@@ -2,6 +2,14 @@ export type PaymentMethod = 'pix' | 'debito' | 'credito' | 'dinheiro';
 
 export type PaymentStatus = 'PENDENTE' | 'SINAL' | 'PAGO';
 
+export type BonificadoMotivo =
+  | 'INFLUENCIADOR'
+  | 'CORTESIA_VIP'
+  | 'DEGUSTACAO'
+  | 'REPOSICAO_AVARIA'
+  | 'EVENTO'
+  | 'USO_INTERNO';
+
 export type OrderStatus = 
   | 'PENDENTE' 
   | 'CONFIRMADO' 
@@ -90,6 +98,8 @@ export interface Order {
   desconto: number;
   valorTotal: number;
   formaPagamento: PaymentMethod;
+  bonificado?: boolean;
+  bonificadoMotivo?: BonificadoMotivo;
   statusPagamento?: PaymentStatus;
   valorPago?: number;
   trocoPara?: number;
@@ -97,6 +107,7 @@ export interface Order {
   observacoes?: string;
   detalheEntrega?: string;
   motivoCancelamento?: string;
+  trackingToken?: string;
   itens: OrderItem[];
 }
 
@@ -318,6 +329,7 @@ export type ActivityNoticeType =
   | 'ESTOQUE_FALTA'
   | 'PEDIDO_GRANDE'
   | 'PEDIDO_REPOSICAO'
+  | 'PEDIDO_BONIFICADO'
   | 'PRODUCAO_CANCELADA'
   | 'NF_PENDENTE'
   | 'OUTRO';
@@ -335,4 +347,52 @@ export interface ActivityNoticeEvent {
   referenciaId?: string;
   metadata?: Record<string, unknown>;
   createdAt: string;
+}
+
+export type DatabaseEnvironment = 'PRODUCAO' | 'TESTES';
+
+export interface DeliveryFeeZone {
+  id: string;
+  bairro: string;
+  bairroNormalizado: string;
+  cepPrefixo?: string;
+  unidadeAtendimentoId: string;
+  taxaEntrega: number;
+  tempoEstimadoMinutos: number;
+  ativo: boolean;
+  createdAt?: string;
+}
+
+export interface PublicOrderTracking {
+  numeroPedido: string;
+  status: OrderStatus;
+  dataPedido: string;
+  dataHoraEntrega: string;
+  dataHoraEntregaFim?: string;
+  turnoEntrega?: DeliveryShift;
+  tipoEntrega: DeliveryType;
+  clientePrimeiroNome: string;
+  valorSubtotal: number;
+  taxaEntrega: number;
+  desconto: number;
+  valorTotal: number;
+  formaPagamento: PaymentMethod;
+  bonificado?: boolean;
+  statusPagamento: PaymentStatus;
+  valorPago?: number;
+  unidadeOrigemId: string;
+  unidadeNome: string;
+  unidadeEndereco?: string;
+  unidadeCidade?: string;
+  unidadeTelefone?: string;
+  unidadeChavePix?: string;
+  unidadeRetiradaNome?: string;
+  unidadeRetiradaEndereco?: string;
+  unidadeRetiradaCidade?: string;
+  itens: Array<{
+    descricao: string;
+    quantidade: number;
+    precoUnitario: number;
+    subtotal: number;
+  }>;
 }

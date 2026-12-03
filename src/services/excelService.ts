@@ -270,6 +270,8 @@ export class ExcelService {
       'Status Pagamento': o.statusPagamento || 'PENDENTE',
       'Valor Pago': o.valorPago ?? '',
       'Troco': o.trocoPara || '',
+      'Bonificado': o.bonificado ? 'Sim' : 'Não',
+      'Motivo Bonificação': o.bonificadoMotivo || '',
       'Observações': o.observacoes || '',
       'Itens JSON': JSON.stringify(o.itens)
     })));
@@ -603,6 +605,8 @@ export class ExcelService {
           statusPagamento: r['Status Pagamento'] ? (String(r['Status Pagamento']) as any) : undefined,
           valorPago: r['Valor Pago'] !== '' && r['Valor Pago'] !== undefined ? Number(r['Valor Pago']) : undefined,
           trocoPara: r['Troco'] ? Number(r['Troco']) : undefined,
+          bonificado: r['Bonificado'] === 'Sim' || r['Bonificado'] === true,
+          bonificadoMotivo: r['Motivo Bonificação'] ? (String(r['Motivo Bonificação']) as any) : undefined,
           observacoes: String(r['Observações'] || ''),
           itens
         };

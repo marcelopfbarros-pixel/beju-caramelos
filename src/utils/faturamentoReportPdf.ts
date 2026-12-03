@@ -43,6 +43,9 @@ const PDF_COLORS = {
   amber800: [146, 64, 14] as [number, number, number],
   amber100: [254, 243, 199] as [number, number, number],
   amber50: [255, 251, 235] as [number, number, number],
+  purple800: [107, 33, 168] as [number, number, number],
+  purple200: [233, 213, 255] as [number, number, number],
+  purple50: [250, 245, 255] as [number, number, number],
 };
 
 function getInvoiceBadgePdfColors(
@@ -608,6 +611,122 @@ export function buildFaturamentoPdfDocument(data: FaturamentoReportData): jsPDF 
       }
     },
   });
+
+  if (data.bonificadoRows && data.bonificadoRows.length > 0) {
+    const bonifBody: RowInput[] = data.bonificadoRows.map((row, idx) => {
+      const bg = idx % 2 === 0 ? PDF_COLORS.white : PDF_COLORS.purple50;
+      const nfColors = getInvoiceBadgePdfColors(row.nfStatus);
+      return [
+        { content: row.dataPedidoLabel || '—', styles: { halign: 'center', fillColor: bg } },
+        { content: row.unidadeNome, styles: { halign: 'left', fillColor: bg, fontStyle: 'bold' } },
+        { content: row.numeroPedido, styles: { halign: 'center', fillColor: bg, fontStyle: 'bold' } },
+        { content: row.clienteNome, styles: { halign: 'left', fillColor: bg } },
+        {
+          content: row.motivoLabel,
+          styles: { halign: 'left', fillColor: bg, textColor: PDF_COLORS.purple800, fontStyle: 'bold' },
+        },
+        {
+          content: `R$ ${formatCurrencyBR(row.valorComercial)}`,
+          styles: { halign: 'right', fillColor: bg, fontStyle: 'bold', textColor: PDF_COLORS.purple800 },
+        },
+        {
+          content: row.nfStatusLabel,
+          styles: { halign: 'center', ...nfColors },
+        },
+      ];
+    });
+
+    bonifBody.push([
+      {
+        content: `TOTAL DE BONIFICAÇÕES (${data.totalBonificados} pedido(s) — fora do faturamento)`,
+        colSpan: 5,
+        styles: {
+          halign: 'left',
+          fontStyle: 'bold',
+          fillColor: PDF_COLORS.purple50,
+          textColor: PDF_COLORS.purple800,
+        },
+      },
+      {
+        content: `R$ ${formatCurrencyBR(data.grandTotalBonificadoComercial)}`,
+        styles: {
+          halign: 'right',
+          fontStyle: 'bold',
+          fillColor: PDF_COLORS.purple50,
+          textColor: PDF_COLORS.purple800,
+        },
+      },
+      {
+        content: 'R$ 0,00 faturado',
+        styles: {
+          halign: 'center',
+          fontStyle: 'bold',
+          fillColor: PDF_COLORS.purple50,
+          textColor: PDF_COLORS.purple800,
+        },
+      },
+    ]);
+
+    const prevFinalY =
+      (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 120;
+    const startY = prevFinalY + 8 > pageHeight - 30 ? undefined : prevFinalY + 8;
+
+    autoTable(doc, {
+      ...(startY ? { startY } : {}),
+      margin: { left: marginX, right: marginX, top: 14, bottom: 16 },
+      head: [
+        [
+          {
+            content: 'PEDIDOS BONIFICADOS (CORTESIAS — NÃO COMPÕEM O FATURAMENTO)',
+            colSpan: 7,
+            styles: {
+              halign: 'left',
+              fillColor: PDF_COLORS.purple800,
+              textColor: PDF_COLORS.white,
+              fontStyle: 'bold',
+              fontSize: 8.5,
+            },
+          },
+        ],
+        [
+          'Data Pedido',
+          'Unidade',
+          'Pedido',
+          'Cliente',
+          'Motivo',
+          'Valor Comercial',
+          'Nota Fiscal',
+        ],
+      ],
+      body: bonifBody,
+      styles: {
+        font: 'helvetica',
+        fontSize: 7.6,
+        cellPadding: 2,
+        lineWidth: 0.15,
+        lineColor: PDF_COLORS.purple200,
+        overflow: 'linebreak',
+        valign: 'middle',
+      },
+      headStyles: {
+        fillColor: PDF_COLORS.purple50,
+        textColor: PDF_COLORS.purple800,
+        fontStyle: 'bold',
+        fontSize: 7.8,
+        lineColor: PDF_COLORS.purple200,
+        lineWidth: 0.2,
+      },
+      columnStyles: {
+        0: { cellWidth: 24, halign: 'center' },
+        1: { cellWidth: 42, halign: 'left' },
+        2: { cellWidth: 32, halign: 'center' },
+        3: { cellWidth: 56, halign: 'left' },
+        4: { cellWidth: 53, halign: 'left' },
+        5: { cellWidth: 36, halign: 'right' },
+        6: { cellWidth: 30, halign: 'center' },
+      },
+    });
+  }
 
   // Page footer
   const totalPages = doc.getNumberOfPages();

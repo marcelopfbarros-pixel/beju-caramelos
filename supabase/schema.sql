@@ -65,10 +65,13 @@ CREATE TABLE IF NOT EXISTS public.pedidos (
     desconto NUMERIC(10,2) NOT NULL DEFAULT 0.00 CHECK (desconto >= 0),
     valor_total NUMERIC(10,2) NOT NULL DEFAULT 0.00 CHECK (valor_total >= 0),
     forma_pagamento VARCHAR(20) NOT NULL CHECK (forma_pagamento IN ('pix', 'debito', 'credito', 'dinheiro')),
+    bonificado BOOLEAN NOT NULL DEFAULT FALSE,
+    bonificado_motivo TEXT CHECK (bonificado_motivo IS NULL OR bonificado_motivo IN ('INFLUENCIADOR', 'CORTESIA_VIP', 'DEGUSTACAO', 'REPOSICAO_AVARIA', 'EVENTO', 'USO_INTERNO')),
     troco_para NUMERIC(10,2),
     instrucoes_pagamento TEXT,
     observacoes TEXT,
     detalhe_entrega TEXT,
+    codigo_rastreio TEXT DEFAULT substring(replace(gen_random_uuid()::text, '-', ''), 1, 24),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -264,3 +267,16 @@ INSERT INTO public.meios_pagamento_financeiro (nome, categoria, exige_nf_padrao,
 ('Bonificado', 'BONIFICADO', FALSE, 5),
 ('Boleto', 'BOLETO', TRUE, 6)
 ON CONFLICT (nome) DO NOTHING;
+
+-- Taxas de entrega por bairro / prefixo de CEP
+CREATE TABLE IF NOT EXISTS public.taxas_entrega_bairros (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    bairro TEXT NOT NULL,
+    bairro_normalizado TEXT,
+    cep_prefixo TEXT,
+    unidade_atendimento_id UUID NOT NULL REFERENCES public.empresas_unidades(id) ON DELETE CASCADE,
+    taxa_entrega NUMERIC(10,2) NOT NULL DEFAULT 0,
+    tempo_estimado_minutos INTEGER NOT NULL DEFAULT 45,
+    ativo BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

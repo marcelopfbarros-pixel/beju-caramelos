@@ -33,8 +33,17 @@ import {
   OrderItem,
   Customer,
   SaveOrderOptions,
-  StockItem
+  StockItem,
+  DeliveryFeeZone,
+  UserProfile,
+  BonificadoMotivo
 } from '../types';
+import {
+  BONIFICADO_MOTIVO_OPTIONS,
+  canManageBonificado,
+  getBonificadoMotivoLabel,
+  getOrderBonifiedCommercialValue
+} from '../utils/bonificacao';
 import { 
   AlarmClock,
   Plus, 
@@ -59,7 +68,8 @@ import {
   Table as TableIcon,
   MessageSquare,
   MapPin,
-  Loader2
+  Loader2,
+  Gift
 } from 'lucide-react';
 import { PedidosReportModal } from '../components/PedidosReportModal';
 import { WhatsAppImportModal } from '../components/WhatsAppImportModal';
@@ -77,6 +87,7 @@ import {
 } from '../services/addressAutocompleteService';
 import {
   buildOrderPixBlock,
+  buildOrderTrackingUrl,
   formatStatusNotificationMessage,
   dispatchWhatsAppMessage,
   getWhatsAppAutomationSettings,
@@ -93,7 +104,9 @@ interface PedidosScreenProps {
   categories: Category[];
   customers: Customer[];
   stock?: StockItem[];
+  deliveryFeeZones?: DeliveryFeeZone[];
   activeUnitId: string;
+  currentUserRole?: UserProfile['role'];
   onVerifyPin?: (pin: string) => Promise<boolean> | boolean;
   requestedStatusFilter?: {
     status: string;
@@ -164,7 +177,9 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   categories,
   customers,
   stock = [],
+  deliveryFeeZones = [],
   activeUnitId,
+  currentUserRole,
   onVerifyPin,
   requestedStatusFilter,
   onConsumeStatusFilterRequest,
@@ -531,7 +546,12 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     }
 
     const subtotalCalc = updatedItens.reduce((acc, i) => acc + (i.quantidade * i.precoUnitario), 0);
-    const computedDesc = computeDiscountAmount(subtotalCalc, discountType, discountValue);
+    const computedDesc = editingOrder.bonificado
+      ? Number(subtotalCalc.toFixed(2))
+      : computeDiscountAmount(subtotalCalc, discountType, discountValue);
+    if (editingOrder.bonificado) {
+      updateDiscountConfig('R$', computedDesc);
+    }
     const { subtotal, total } = calculateTotals(
       updatedItens,
       editingOrder.taxaEntrega || 0,
@@ -560,7 +580,12 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
       .filter(item => item.quantidade > 0);
 
     const subtotalCalc = updatedItens.reduce((acc, i) => acc + (i.quantidade * i.precoUnitario), 0);
-    const computedDesc = computeDiscountAmount(subtotalCalc, discountType, discountValue);
+    const computedDesc = editingOrder.bonificado
+      ? Number(subtotalCalc.toFixed(2))
+      : computeDiscountAmount(subtotalCalc, discountType, discountValue);
+    if (editingOrder.bonificado) {
+      updateDiscountConfig('R$', computedDesc);
+    }
     const { subtotal, total } = calculateTotals(
       updatedItens,
       editingOrder.taxaEntrega || 0,
@@ -615,6 +640,19 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
       alert('Adicione ao menos um produto ao pedido.');
       return;
     }
+    const existingOrder = editingOrder.id ? orders.find(o => o.id === editingOrder.id) : undefined;
+    const allowBonificado = canManageBonificado(currentUserRole);
+    const effectiveBonificado = allowBonificado
+      ? Boolean(editingOrder.bonificado)
+      : Boolean(existingOrder?.bonificado);
+    const effectiveBonificadoMotivo = allowBonificado
+      ? editingOrder.bonificadoMotivo
+      : existingOrder?.bonificadoMotivo;
+
+    if (effectiveBonificado && !effectiveBonificadoMotivo) {
+      alert('Selecione o Motivo da Bonificação.');
+      return;
+    }
 
     const effectiveCancelReason =
       editingOrder.status === 'CANCELADO'
@@ -630,12 +668,27 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     }
 
     const subtotalCalc = editingOrder.itens.reduce((acc, i) => acc + (i.quantidade * i.precoUnitario), 0);
-    const finalDesc = computeDiscountAmount(subtotalCalc, discountType, discountValue);
+    const effectiveTaxa = editingOrder.tipoEntrega === 'DELIVERY' ? (editingOrder.taxaEntrega || 0) : 0;
+    const finalDesc = effectiveBonificado
+      ? Number(subtotalCalc.toFixed(2))
+      : computeDiscountAmount(subtotalCalc, discountType, discountValue);
     const { subtotal, total } = calculateTotals(
       editingOrder.itens,
-      editingOrder.taxaEntrega || 0,
+      effectiveTaxa,
       finalDesc
     );
+    const resolvedPayStatus: PaymentStatus =
+      effectiveBonificado && total <= 0.009
+        ? 'PAGO'
+        : getEffectivePaymentStatus(editingOrder);
+    const resolvedPaidAmount =
+      effectiveBonificado && total <= 0.009
+        ? 0
+        : resolvedPayStatus === 'PAGO'
+        ? total
+        : resolvedPayStatus === 'SINAL'
+        ? getOrderPaidAmount({ ...editingOrder, valorTotal: total })
+        : 0;
 
     const fullOrder: Order = {
       id: editingOrder.id || `ord-${Date.now()}`,
@@ -661,22 +714,20 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
       clienteEndereco: editingOrder.clienteEndereco,
       enderecoEntrega: editingOrder.tipoEntrega === 'DELIVERY' ? editingOrder.enderecoEntrega : undefined,
       valorSubtotal: subtotal,
-      taxaEntrega: editingOrder.tipoEntrega === 'DELIVERY' ? (editingOrder.taxaEntrega || 0) : 0,
+      taxaEntrega: effectiveTaxa,
       desconto: finalDesc,
       valorTotal: total,
       formaPagamento: (editingOrder.formaPagamento as PaymentMethod) || 'pix',
-      statusPagamento: getEffectivePaymentStatus(editingOrder),
-      valorPago:
-        getEffectivePaymentStatus(editingOrder) === 'PAGO'
-          ? total
-          : getEffectivePaymentStatus(editingOrder) === 'SINAL'
-          ? getOrderPaidAmount({ ...editingOrder, valorTotal: total })
-          : 0,
+      bonificado: effectiveBonificado,
+      bonificadoMotivo: effectiveBonificado ? effectiveBonificadoMotivo : undefined,
+      statusPagamento: resolvedPayStatus,
+      valorPago: resolvedPaidAmount,
       trocoPara: editingOrder.trocoPara,
       instrucoesPagamento: editingOrder.instrucoesPagamento,
       observacoes: editingOrder.observacoes,
       detalheEntrega: editingOrder.detalheEntrega,
       motivoCancelamento: effectiveCancelReason,
+      trackingToken: editingOrder.trackingToken,
       itens: editingOrder.itens
     };
 
@@ -770,16 +821,18 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     const requestId = ++routeCalcRequestIdRef.current;
     setRouteCalcBadge('Calculando loja mais próxima e taxa...');
     try {
-      const res = await calculateNearestUnitAndDeliveryFee(addr, cep, units);
+      const res = await calculateNearestUnitAndDeliveryFee(addr, cep, units, deliveryFeeZones);
       if (requestId !== routeCalcRequestIdRef.current) return;
       const { type: activeDiscountType, value: activeDiscountValue } = discountConfigRef.current;
       const resolvedFee = preserveExplicitFee !== undefined ? preserveExplicitFee : res.deliveryFee;
 
       setEditingOrder(prev => {
         const items = itensToCalc || prev.itens || [];
-        const fee = prev.tipoEntrega === 'RETIRADA' ? 0 : resolvedFee;
+        const fee = prev.tipoEntrega === 'RETIRADA' ? 0 : prev.bonificado ? (prev.taxaEntrega || 0) : resolvedFee;
         const rawSubtotal = Number(items.reduce((acc, i) => acc + i.quantidade * i.precoUnitario, 0).toFixed(2));
-        const computedDesc = computeDiscountAmount(rawSubtotal, activeDiscountType, activeDiscountValue);
+        const computedDesc = prev.bonificado
+          ? rawSubtotal
+          : computeDiscountAmount(rawSubtotal, activeDiscountType, activeDiscountValue);
         const { subtotal, total } = calculateTotals(items, fee, computedDesc);
         return {
           ...prev,
@@ -791,7 +844,9 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
         };
       });
       setRouteCalcBadge(
-        `Loja mais próxima: ${res.nearestUnit?.nome} (~${res.distanceKm} km) • Taxa: R$ ${formatCurrencyBR(resolvedFee)}`
+        res.matchedZone
+          ? `Zona cadastrada: ${res.matchedZone.bairro} (${res.nearestUnit?.nome}) • Taxa: R$ ${formatCurrencyBR(resolvedFee)} (~${res.matchedZone.tempoEstimadoMinutos} min)`
+          : `Loja mais próxima: ${res.nearestUnit?.nome} (~${res.distanceKm} km) • Taxa: R$ ${formatCurrencyBR(resolvedFee)}`
       );
     } catch {
       if (requestId === routeCalcRequestIdRef.current) {
@@ -879,16 +934,23 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     const pickupUnit = resolveOrderUnit(order, units) || originUnit;
     const pickupAddress = formatUnitAddress(pickupUnit);
 
-    const itensText = (order.itens || [])
-      .map(i => `• ${i.quantidade}x ${prodMap.get(i.produtoId)?.descricao || 'Item'} (R$ ${formatCurrencyBR(i.subtotal)})`)
-      .join('\n');
-
     const effectiveSubtotal =
       (order.itens || []).reduce((acc, i) => acc + i.subtotal, 0) || order.valorSubtotal || 0;
     const effectiveTaxa = order.tipoEntrega === 'RETIRADA' ? 0 : order.taxaEntrega || 0;
-    const effectiveDesconto = order.desconto || 0;
+    const effectiveDesconto = order.bonificado ? effectiveSubtotal : (order.desconto || 0);
     const effectiveTotal = Math.max(0, effectiveSubtotal + effectiveTaxa - effectiveDesconto);
     const normalizedOrder = { ...order, valorSubtotal: effectiveSubtotal, taxaEntrega: effectiveTaxa, desconto: effectiveDesconto, valorTotal: effectiveTotal };
+    const isBonif = Boolean(order.bonificado);
+    const isPureBonif = isBonif && effectiveTotal <= 0.009;
+
+    const itensText = (order.itens || [])
+      .map(i => {
+        const desc = prodMap.get(i.produtoId)?.descricao || 'Item';
+        return isBonif
+          ? `• ${i.quantidade}x ${desc}`
+          : `• ${i.quantidade}x ${desc} (R$ ${formatCurrencyBR(i.subtotal)})`;
+      })
+      .join('\n');
 
     const paymentLabel = {
       pix: 'PIX',
@@ -911,10 +973,31 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
         ? `*Modalidade:* Entrega (${order.enderecoEntrega || 'Endereço informado'}${order.detalheEntrega ? ` • ${order.detalheEntrega}` : ''})`
         : `*Modalidade:* Retirada no Balcão (${pickupUnit?.nome || 'Loja'})${pickupAddress ? `\n*Endereço de Coleta:* ${pickupAddress}` : ''}`;
 
-    const pixBlock = buildOrderPixBlock(
-      { ...normalizedOrder, formaPagamento: order.formaPagamento || 'pix' },
-      units
-    );
+    const waCfg = getWhatsAppAutomationSettings();
+    const pixBlock = isPureBonif
+      ? ''
+      : buildOrderPixBlock(
+          { ...normalizedOrder, formaPagamento: order.formaPagamento || 'pix' },
+          units,
+          waCfg
+        );
+    const trackingUrl =
+      waCfg.includeTrackingLink && order.status !== 'CANCELADO'
+        ? buildOrderTrackingUrl(order.trackingToken)
+        : '';
+
+    const totalsAndPaymentBlock = isPureBonif
+      ? `🎁 *Cortesia / Bonificação*`
+      : isBonif
+      ? `🎁 *Produtos:* Cortesia / Bonificação
+*Taxa de Entrega:* R$ ${formatCurrencyBR(effectiveTaxa)}
+*TOTAL:* R$ ${formatCurrencyBR(effectiveTotal)}
+
+*Pagamento (Frete):* ${paymentLabel}${paymentStatusNote}${order.trocoPara ? ` (Troco para R$ ${formatCurrencyBR(order.trocoPara)})` : ''}`
+      : `*Subtotal:* R$ ${formatCurrencyBR(effectiveSubtotal)}
+${order.tipoEntrega === 'DELIVERY' || effectiveTaxa > 0 ? `*Taxa de Entrega:* R$ ${formatCurrencyBR(effectiveTaxa)}\n` : ''}${effectiveDesconto > 0 ? `*Desconto:* -R$ ${formatCurrencyBR(effectiveDesconto)}\n` : ''}*TOTAL:* R$ ${formatCurrencyBR(effectiveTotal)}
+
+*Pagamento:* ${paymentLabel}${paymentStatusNote}${order.trocoPara ? ` (Troco para R$ ${formatCurrencyBR(order.trocoPara)})` : ''}`;
 
     const summary = `🍰 *Beju Caramelos*
 Olá, *${order.clienteNome || 'Cliente'}*! Segue o resumo do seu pedido:
@@ -926,11 +1009,8 @@ ${modalidadeLine}
 *Itens Solicitados:*
 ${itensText}
 
-*Subtotal:* R$ ${formatCurrencyBR(effectiveSubtotal)}
-${order.tipoEntrega === 'DELIVERY' || effectiveTaxa > 0 ? `*Taxa de Entrega:* R$ ${formatCurrencyBR(effectiveTaxa)}\n` : ''}${effectiveDesconto > 0 ? `*Desconto:* -R$ ${formatCurrencyBR(effectiveDesconto)}\n` : ''}*TOTAL:* R$ ${formatCurrencyBR(effectiveTotal)}
-
-*Pagamento:* ${paymentLabel}${paymentStatusNote}${order.trocoPara ? ` (Troco para R$ ${formatCurrencyBR(order.trocoPara)})` : ''}
-${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
+${totalsAndPaymentBlock}
+${pixBlock}${trackingUrl ? `\n\n*Acompanhe seu pedido:* ${trackingUrl}` : ''}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
       .replace(/\n{3,}/g, '\n\n')
       .trim();
 
@@ -1781,11 +1861,35 @@ ${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
                       <td className="py-2 px-1.5 whitespace-nowrap">
                         {isRep ? (
                           <span className="text-[11px] font-semibold text-sky-700">—</span>
+                        ) : order.bonificado && order.valorTotal <= 0.009 ? (
+                          <div className="flex flex-col items-start gap-0.5">
+                            <span
+                              title={getBonificadoMotivoLabel(order.bonificadoMotivo)}
+                              className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-300"
+                            >
+                              <Gift className="w-2.5 h-2.5" />
+                              Bonificado
+                            </span>
+                            {order.bonificadoMotivo && (
+                              <span className="text-[10px] text-purple-700 truncate max-w-[130px]" title={getBonificadoMotivoLabel(order.bonificadoMotivo)}>
+                                {getBonificadoMotivoLabel(order.bonificadoMotivo)}
+                              </span>
+                            )}
+                          </div>
                         ) : (() => {
                           const payStatus = getEffectivePaymentStatus(order);
                           const remaining = getOrderRemainingAmount(order);
                           return (
                             <div className="flex flex-col items-start gap-0.5">
+                              {order.bonificado && (
+                                <span
+                                  title={getBonificadoMotivoLabel(order.bonificadoMotivo)}
+                                  className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-300"
+                                >
+                                  <Gift className="w-2.5 h-2.5" />
+                                  Bonificado (Frete)
+                                </span>
+                              )}
                               <span className="font-mono uppercase font-semibold text-[10px] px-1.5 py-0.5 bg-slate-100 rounded text-slate-800 border border-slate-200">
                                 {order.formaPagamento}
                               </span>
@@ -1800,7 +1904,12 @@ ${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
                       </td>
                       )}
                       <td className="py-2 px-1.5 font-mono text-[11px] font-bold text-right text-slate-900 whitespace-nowrap">
-                        R$ {formatCurrencyBR(order.valorTotal)}
+                        <div>R$ {formatCurrencyBR(order.valorTotal)}</div>
+                        {order.bonificado && (
+                          <div className="text-[10px] font-normal text-purple-700">
+                            Comercial: R$ {formatCurrencyBR(getOrderBonifiedCommercialValue(order))}
+                          </div>
+                        )}
                       </td>
                       {!hideStatus && (
                       <td className="py-2 px-1.5 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
@@ -2031,15 +2140,34 @@ ${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
                             <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
                               <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                                 <span className="font-mono font-bold text-sm text-slate-900">R$ {formatCurrencyBR(order.valorTotal)}</span>
-                                {!isRep && (() => {
+                                {!isRep && order.bonificado && order.valorTotal <= 0.009 ? (
+                                  <span
+                                    title={getBonificadoMotivoLabel(order.bonificadoMotivo)}
+                                    className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-300"
+                                  >
+                                    <Gift className="w-3 h-3" />
+                                    {getBonificadoMotivoLabel(order.bonificadoMotivo)}
+                                  </span>
+                                ) : !isRep && (() => {
                                   const payStatus = getEffectivePaymentStatus(order);
                                   const remaining = getOrderRemainingAmount(order);
                                   return (
-                                    <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${PAYMENT_STATUS_BADGE_CLASSES[payStatus]}`}>
-                                      {payStatus === 'SINAL'
-                                        ? `Sinal • Cobrar R$ ${formatCurrencyBR(remaining)}`
-                                        : PAYMENT_STATUS_LABELS[payStatus]}
-                                    </span>
+                                    <>
+                                      {order.bonificado && (
+                                        <span
+                                          title={getBonificadoMotivoLabel(order.bonificadoMotivo)}
+                                          className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-300"
+                                        >
+                                          <Gift className="w-3 h-3" />
+                                          Bonificado
+                                        </span>
+                                      )}
+                                      <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${PAYMENT_STATUS_BADGE_CLASSES[payStatus]}`}>
+                                        {payStatus === 'SINAL'
+                                          ? `Sinal • Cobrar R$ ${formatCurrencyBR(remaining)}`
+                                          : PAYMENT_STATUS_LABELS[payStatus]}
+                                      </span>
+                                    </>
                                   );
                                 })()}
                               </div>
@@ -2378,7 +2506,9 @@ ${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
                           const { start, end } = applyDeliveryShiftToDate(currentDate, shift);
                           const items = editingOrder.itens || [];
                           const sub = Number(items.reduce((acc, i) => acc + i.quantidade * i.precoUnitario, 0).toFixed(2));
-                          const descAmt = computeDiscountAmount(sub, discountConfigRef.current.type, discountConfigRef.current.value);
+                          const descAmt = editingOrder.bonificado
+                            ? sub
+                            : computeDiscountAmount(sub, discountConfigRef.current.type, discountConfigRef.current.value);
                           const { subtotal, total } = calculateTotals(items, editingOrder.taxaEntrega || 0, descAmt);
                           setEditingOrder({
                             ...editingOrder,
@@ -2404,7 +2534,9 @@ ${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
                         onChange={() => {
                           const items = editingOrder.itens || [];
                           const sub = Number(items.reduce((acc, i) => acc + i.quantidade * i.precoUnitario, 0).toFixed(2));
-                          const descAmt = computeDiscountAmount(sub, discountConfigRef.current.type, discountConfigRef.current.value);
+                          const descAmt = editingOrder.bonificado
+                            ? sub
+                            : computeDiscountAmount(sub, discountConfigRef.current.type, discountConfigRef.current.value);
                           const { subtotal, total } = calculateTotals(items, 0, descAmt);
                           setEditingOrder({
                             ...editingOrder,
@@ -3035,6 +3167,96 @@ ${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
                 <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-500 block mb-2">
                   5. Valores & Forma de Pagamento
                 </span>
+
+                {/* Pedido Bonificado (Cortesia) — exclusivo ADMIN / GERENTE */}
+                {!isReplenishmentOrder({
+                  numeroPedido: editingOrder.numeroPedido || '',
+                  observacoes: editingOrder.observacoes
+                }) && (canManageBonificado(currentUserRole) || editingOrder.bonificado) && (
+                  <div className={`mb-2.5 sm:mb-3 rounded-xl border p-2.5 transition-colors ${
+                    editingOrder.bonificado
+                      ? 'bg-purple-50/80 border-purple-300'
+                      : 'bg-white border-slate-200'
+                  }`}>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <label className={`flex items-center gap-2 text-xs font-bold ${
+                        canManageBonificado(currentUserRole) && !isCanceledOrderModal ? 'cursor-pointer' : 'opacity-80'
+                      } text-purple-900`}>
+                        <input
+                          type="checkbox"
+                          disabled={!canManageBonificado(currentUserRole) || isCanceledOrderModal}
+                          checked={Boolean(editingOrder.bonificado)}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            const items = editingOrder.itens || [];
+                            const sub = Number(items.reduce((acc, i) => acc + i.quantidade * i.precoUnitario, 0).toFixed(2));
+                            if (checked) {
+                              updateDiscountConfig('R$', sub);
+                              setEditingOrder({
+                                ...editingOrder,
+                                bonificado: true,
+                                bonificadoMotivo: editingOrder.bonificadoMotivo || 'CORTESIA_VIP',
+                                taxaEntrega: 0,
+                                desconto: sub,
+                                valorSubtotal: sub,
+                                valorTotal: 0,
+                                statusPagamento: 'PAGO',
+                                valorPago: 0,
+                              });
+                            } else {
+                              updateDiscountConfig('R$', 0);
+                              const taxa = editingOrder.tipoEntrega === 'DELIVERY' ? (editingOrder.taxaEntrega || 0) : 0;
+                              const { subtotal, total } = calculateTotals(items, taxa, 0);
+                              setEditingOrder({
+                                ...editingOrder,
+                                bonificado: false,
+                                bonificadoMotivo: undefined,
+                                desconto: 0,
+                                valorSubtotal: subtotal,
+                                valorTotal: total,
+                                statusPagamento: 'PENDENTE',
+                                valorPago: 0,
+                              });
+                            }
+                          }}
+                          className="rounded border-purple-400 text-purple-600 focus:ring-purple-500"
+                        />
+                        <Gift className="w-3.5 h-3.5 text-purple-700 shrink-0" />
+                        <span>Pedido Bonificado (Cortesia)</span>
+                      </label>
+
+                      {editingOrder.bonificado && (
+                        <div className="flex items-center gap-1.5 min-w-0 sm:w-64">
+                          <select
+                            disabled={!canManageBonificado(currentUserRole) || isCanceledOrderModal}
+                            value={editingOrder.bonificadoMotivo || ''}
+                            onChange={(e) =>
+                              setEditingOrder({
+                                ...editingOrder,
+                                bonificadoMotivo: (e.target.value || undefined) as BonificadoMotivo | undefined,
+                              })
+                            }
+                            aria-label="Motivo da Bonificação"
+                            className="w-full bg-white border border-purple-300 rounded-lg px-2 py-1.5 text-xs font-semibold text-purple-900 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                          >
+                            <option value="">Selecione o motivo...</option>
+                            {BONIFICADO_MOTIVO_OPTIONS.map(opt => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                    </div>
+                    {editingOrder.bonificado && (
+                      <p className="mt-1.5 text-[11px] text-purple-800 leading-snug">
+                        Produtos 100% bonificados (valor comercial preservado no subtotal). Deixe a Taxa de Entrega em R$ 0,00 ou informe um valor se o destinatário pagar apenas o frete.
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-2 sm:gap-3 text-xs mb-2.5 sm:mb-3.5">
                   <div className="min-w-0">
                     <label className="font-semibold text-slate-700 block mb-0.5 sm:mb-1 truncate">Subtotal dos Itens</label>
@@ -3048,22 +3270,36 @@ ${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
                   <div className="min-w-0">
                     <label className="font-semibold text-slate-700 block mb-0.5 sm:mb-1 truncate">Taxa de Entrega (R$)</label>
                     <CurrencyInput
-                      disabled={isCanceledOrderModal}
+                      disabled={isCanceledOrderModal || editingOrder.tipoEntrega === 'RETIRADA'}
                       value={editingOrder.taxaEntrega || 0}
                       onChangeValue={(taxa) => {
                         const items = editingOrder.itens || [];
                         const sub = Number(items.reduce((acc, i) => acc + i.quantidade * i.precoUnitario, 0).toFixed(2));
-                        const descAmt = computeDiscountAmount(sub, discountConfigRef.current.type, discountConfigRef.current.value);
+                        const descAmt = editingOrder.bonificado
+                          ? sub
+                          : computeDiscountAmount(sub, discountConfigRef.current.type, discountConfigRef.current.value);
                         const { subtotal, total } = calculateTotals(items, taxa, descAmt);
-                        setEditingOrder({ ...editingOrder, taxaEntrega: taxa, desconto: descAmt, valorSubtotal: subtotal, valorTotal: total });
+                        setEditingOrder({
+                          ...editingOrder,
+                          taxaEntrega: taxa,
+                          desconto: descAmt,
+                          valorSubtotal: subtotal,
+                          valorTotal: total,
+                          ...(editingOrder.bonificado && total <= 0.009
+                            ? { statusPagamento: 'PAGO', valorPago: 0 }
+                            : editingOrder.bonificado && total > 0.009 && editingOrder.statusPagamento === 'PAGO' && (editingOrder.valorPago || 0) === 0
+                            ? { statusPagamento: 'PENDENTE', valorPago: 0 }
+                            : {})
+                        });
                       }}
-                      className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 font-mono"
+                      className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 font-mono disabled:bg-slate-100"
                     />
                   </div>
                   <div className="min-w-0">
                     <label className="font-semibold text-slate-700 block mb-0.5 sm:mb-1 truncate">Desconto</label>
                     <div className="flex items-center gap-1">
                       <select
+                        disabled={isCanceledOrderModal || Boolean(editingOrder.bonificado)}
                         value={discountType}
                         onChange={(e) => {
                           const newType = e.target.value as 'R$' | '%';
@@ -3074,14 +3310,14 @@ ${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
                           const { subtotal, total } = calculateTotals(items, editingOrder.taxaEntrega || 0, descAmt);
                           setEditingOrder({ ...editingOrder, desconto: descAmt, valorSubtotal: subtotal, valorTotal: total });
                         }}
-                        className="bg-white border border-slate-300 rounded-lg px-1.5 sm:px-2 py-1.5 sm:py-2 font-mono font-bold text-slate-700"
+                        className="bg-white border border-slate-300 rounded-lg px-1.5 sm:px-2 py-1.5 sm:py-2 font-mono font-bold text-slate-700 disabled:bg-slate-100"
                       >
                         <option value="R$">R$</option>
                         <option value="%">%</option>
                       </select>
                       {discountType === 'R$' ? (
                         <CurrencyInput
-                          disabled={isCanceledOrderModal}
+                          disabled={isCanceledOrderModal || Boolean(editingOrder.bonificado)}
                           value={discountValue}
                           onChangeValue={(val) => {
                             updateDiscountConfig(discountType, val);
@@ -3091,7 +3327,7 @@ ${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
                             const { subtotal, total } = calculateTotals(items, editingOrder.taxaEntrega || 0, descAmt);
                             setEditingOrder({ ...editingOrder, desconto: descAmt, valorSubtotal: subtotal, valorTotal: total });
                           }}
-                          className="w-full min-w-0 bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 font-mono text-rose-600"
+                          className="w-full min-w-0 bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 font-mono text-rose-600 disabled:bg-slate-100"
                         />
                       ) : (
                         <input
@@ -3099,6 +3335,7 @@ ${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
                           min="0"
                           max={100}
                           step={1}
+                          disabled={isCanceledOrderModal || Boolean(editingOrder.bonificado)}
                           value={discountValue}
                           onChange={(e) => {
                             const val = Math.max(0, Number(e.target.value));
@@ -3109,7 +3346,7 @@ ${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
                             const { subtotal, total } = calculateTotals(items, editingOrder.taxaEntrega || 0, descAmt);
                             setEditingOrder({ ...editingOrder, desconto: descAmt, valorSubtotal: subtotal, valorTotal: total });
                           }}
-                          className="w-full min-w-0 bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 font-mono text-rose-600"
+                          className="w-full min-w-0 bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 font-mono text-rose-600 disabled:bg-slate-100"
                         />
                       )}
                     </div>
@@ -3125,18 +3362,27 @@ ${pixBlock}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
                       type="text"
                       disabled
                       value={`R$ ${formatCurrencyBR(editingOrder.valorTotal || 0)}`}
-                      className="w-full bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-lg p-1.5 sm:p-2 font-mono font-bold text-xs sm:text-sm"
+                      className={`w-full rounded-lg p-1.5 sm:p-2 font-mono font-bold text-xs sm:text-sm border ${
+                        editingOrder.bonificado && (editingOrder.valorTotal || 0) <= 0.009
+                          ? 'bg-purple-50 border-purple-300 text-purple-900'
+                          : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                      }`}
                     />
                   </div>
                 </div>
 
-                {/* FORMAS DE PAGAMENTO: PIX, DÉBITO, CRÉDITO, DINHEIRO (oculto em Pedido Especial de Reposição) */}
+                {/* FORMAS DE PAGAMENTO: PIX, DÉBITO, CRÉDITO, DINHEIRO (oculto em Pedido Especial de Reposição e Bonificado R$ 0,00) */}
                 {isReplenishmentOrder({
                   numeroPedido: editingOrder.numeroPedido || '',
                   observacoes: editingOrder.observacoes
                 }) ? (
                   <div className="p-2.5 sm:p-3 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 font-medium">
                     Pedido Especial de Reposição — transferência interna sem forma de pagamento.
+                  </div>
+                ) : editingOrder.bonificado && (editingOrder.valorTotal || 0) <= 0.009 ? (
+                  <div className="p-2.5 sm:p-3 rounded-xl bg-purple-50 border border-purple-200 text-xs text-purple-900 font-semibold flex items-center gap-2">
+                    <Gift className="w-4 h-4 text-purple-700 shrink-0" />
+                    <span>Cortesia • Sem cobrança — será conciliado automaticamente no Financeiro (NF Dispensada).</span>
                   </div>
                 ) : (
                 <div className="space-y-1.5 sm:space-y-2.5">

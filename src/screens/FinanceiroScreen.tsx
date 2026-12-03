@@ -50,12 +50,18 @@ import {
   toLocalDateInput,
 } from '../utils/financialReconciliation';
 import {
+  FaturamentoBonificadoRow,
   FaturamentoReportData,
   FaturamentoReportRow,
   formatPedidoWithPaymentMethod,
   groupAndSortFaturamentoRows,
   resolveOrderBillingUnitId,
 } from '../utils/faturamentoReportData';
+import {
+  getBonificadoMotivoLabel,
+  getOrderBonifiedCommercialValue,
+  isOrderPureBonified,
+} from '../utils/bonificacao';
 import {
   AlertCircle,
   ArrowLeft,
@@ -69,6 +75,7 @@ import {
   Eye,
   FileSpreadsheet,
   FileText,
+  Gift,
   Landmark,
   LayoutGrid,
   List,
@@ -1898,6 +1905,9 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         grandTotalValor: 0,
         grandTotalRecebido: 0,
         grandTotalSaldo: 0,
+        bonificadoRows: [],
+        totalBonificados: 0,
+        grandTotalBonificadoComercial: 0,
       };
     }
 
@@ -1909,6 +1919,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       }));
 
     const rows: FaturamentoReportRow[] = [];
+    const bonificadoRows: FaturamentoBonificadoRow[] = [];
 
     for (const { order, record } of sourceList) {
       const billingUnit = getOrderBillingUnit(order);
@@ -1945,6 +1956,42 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       );
       const dataExtratoIso =
         uniqueSortedDates.length > 0 ? uniqueSortedDates[uniqueSortedDates.length - 1] : '';
+
+      const isPureBonifiedOrder = isOrderPureBonified(order, record, financialChannels);
+      if (isPureBonifiedOrder) {
+        const dataPedidoIso =
+          toLocalDateInput(order.dataPedido || '') ||
+          toLocalDateInput(record?.dataPagamento || '');
+        if (billingReportStartDate || billingReportEndDate) {
+          if (!dataPedidoIso) continue;
+          if (billingReportStartDate && dataPedidoIso < billingReportStartDate) continue;
+          if (billingReportEndDate && dataPedidoIso > billingReportEndDate) continue;
+        }
+        const nfStatus = getEffectiveInvoiceStatus(record);
+        const nfStatusLabel =
+          nfStatus === 'EMITIDA'
+            ? 'Emitida'
+            : nfStatus === 'DISPENSADA'
+            ? 'Dispensada'
+            : 'A emitir';
+        bonificadoRows.push({
+          unidadeId: billingUnit.unidadeId,
+          unidadeNome: billingUnit.unidadeNome,
+          dataPedidoIso,
+          dataPedidoLabel: dataPedidoIso ? formatDateBR(dataPedidoIso) : '—',
+          numeroPedido: order.numeroPedido,
+          clienteNome: order.clienteNome,
+          motivoLabel: order.bonificadoMotivo
+            ? getBonificadoMotivoLabel(order.bonificadoMotivo)
+            : order.bonificado
+            ? 'Cortesia / Bonificação'
+            : 'Bonificado (legado)',
+          valorComercial: getOrderBonifiedCommercialValue(order),
+          nfStatus,
+          nfStatusLabel,
+        });
+        continue;
+      }
 
       if (billingReportStartDate || billingReportEndDate) {
         if (!dataExtratoIso) continue;
@@ -2006,6 +2053,16 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     }
 
     const grouped = groupAndSortFaturamentoRows(rows);
+    bonificadoRows.sort((a, b) => {
+      const unitCmp = a.unidadeNome.localeCompare(b.unidadeNome, 'pt-BR', { sensitivity: 'base' });
+      if (unitCmp !== 0) return unitCmp;
+      const dateCmp = (a.dataPedidoIso || '9999-99-99').localeCompare(b.dataPedidoIso || '9999-99-99');
+      if (dateCmp !== 0) return dateCmp;
+      return a.numeroPedido.localeCompare(b.numeroPedido, 'pt-BR', { numeric: true, sensitivity: 'base' });
+    });
+    const grandTotalBonificadoComercial = Number(
+      bonificadoRows.reduce((sum, r) => sum + r.valorComercial, 0).toFixed(2)
+    );
     return {
       unitLabel,
       filterLabel,
@@ -2013,6 +2070,9 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       statementPeriodLabel,
       generatedAtLabel: new Date().toLocaleString('pt-BR'),
       ...grouped,
+      bonificadoRows,
+      totalBonificados: bonificadoRows.length,
+      grandTotalBonificadoComercial,
     };
   }, [
     isBillingReportModalOpen,
@@ -2082,22 +2142,34 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     }
   };
 
-  const renderOrderNumberControl = (order: Order) =>
-    onOpenOrderInPedidos ? (
-      <button
-        type="button"
-        onClick={e => {
-          e.stopPropagation();
-          onOpenOrderInPedidos(order, true);
-        }}
-        title="Abrir edição do pedido"
-        className="text-brand-700 hover:text-brand-900 hover:underline cursor-pointer text-left font-mono font-bold print:text-slate-900 print:no-underline"
-      >
-        {order.numeroPedido}
-      </button>
-    ) : (
-      <span>{order.numeroPedido}</span>
-    );
+  const renderOrderNumberControl = (order: Order) => (
+    <div className="inline-flex flex-wrap items-center gap-1">
+      {onOpenOrderInPedidos ? (
+        <button
+          type="button"
+          onClick={e => {
+            e.stopPropagation();
+            onOpenOrderInPedidos(order, true);
+          }}
+          title="Abrir edição do pedido"
+          className="text-brand-700 hover:text-brand-900 hover:underline cursor-pointer text-left font-mono font-bold print:text-slate-900 print:no-underline"
+        >
+          {order.numeroPedido}
+        </button>
+      ) : (
+        <span>{order.numeroPedido}</span>
+      )}
+      {order.bonificado && (
+        <span
+          title={getBonificadoMotivoLabel(order.bonificadoMotivo)}
+          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200 text-[9px] font-bold"
+        >
+          <Gift className="w-2.5 h-2.5" />
+          Bonificado
+        </span>
+      )}
+    </div>
+  );
 
   const getUnitBadgeClasses = (unidadeId: string, unitName: string): string => {
     let idx = units.findIndex(u => u.id === unidadeId);
@@ -4433,6 +4505,77 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                           </tfoot>
                         </table>
                       </div>
+                      {billingReportData.bonificadoRows.length > 0 && (
+                        <div className="border border-purple-200 rounded-xl overflow-hidden bg-white">
+                          <div className="px-3 py-2 bg-purple-800 text-white flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono font-bold uppercase tracking-wider">
+                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                              <Gift className="w-3.5 h-3.5 shrink-0" />
+                              Pedidos Bonificados (Cortesias — fora do faturamento)
+                            </span>
+                            <span className="shrink-0">
+                              {billingReportData.totalBonificados} ped. • R$ {formatCurrencyBR(billingReportData.grandTotalBonificadoComercial)}
+                            </span>
+                          </div>
+                          <div className="overflow-x-auto max-w-full">
+                            <table className="w-full text-left border-collapse text-[11px]">
+                              <thead className="bg-purple-100 text-purple-900 font-bold text-[10px] uppercase">
+                                <tr>
+                                  <th className="py-1.5 px-2 border border-purple-200 text-center">Data Pedido</th>
+                                  <th className="py-1.5 px-2 border border-purple-200">Unidade</th>
+                                  <th className="py-1.5 px-2 border border-purple-200 text-center">Pedido</th>
+                                  <th className="py-1.5 px-2 border border-purple-200">Cliente</th>
+                                  <th className="py-1.5 px-2 border border-purple-200">Motivo</th>
+                                  <th className="py-1.5 px-2 border border-purple-200 text-right">Valor Comercial</th>
+                                  <th className="py-1.5 px-2 border border-purple-200 text-center">Nota Fiscal</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {billingReportData.bonificadoRows.map((bRow, bIdx) => (
+                                  <tr
+                                    key={`prev-bonif-${bRow.unidadeId}-${bRow.numeroPedido}-${bIdx}`}
+                                    className={bIdx % 2 === 0 ? 'bg-white' : 'bg-purple-50/50'}
+                                  >
+                                    <td className="py-1.5 px-2 border border-purple-200 text-center font-mono whitespace-nowrap">
+                                      {bRow.dataPedidoLabel || '—'}
+                                    </td>
+                                    <td className="py-1.5 px-2 border border-purple-200 font-semibold text-slate-800">
+                                      {bRow.unidadeNome}
+                                    </td>
+                                    <td className="py-1.5 px-2 border border-purple-200 text-center font-mono font-bold text-slate-900 whitespace-nowrap">
+                                      {bRow.numeroPedido}
+                                    </td>
+                                    <td className="py-1.5 px-2 border border-purple-200 text-slate-700">
+                                      {bRow.clienteNome}
+                                    </td>
+                                    <td className="py-1.5 px-2 border border-purple-200 text-purple-800 font-medium">
+                                      {bRow.motivoLabel}
+                                    </td>
+                                    <td className="py-1.5 px-2 border border-purple-200 text-right font-mono font-bold text-purple-900 whitespace-nowrap">
+                                      R$ {formatCurrencyBR(bRow.valorComercial)}
+                                    </td>
+                                    <td className="py-1.5 px-2 border border-purple-200 text-center whitespace-nowrap">
+                                      {bRow.nfStatusLabel}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                              <tfoot>
+                                <tr className="bg-purple-100 text-purple-900 font-bold text-[11px]">
+                                  <td colSpan={5} className="py-1.5 px-2.5 border border-purple-200">
+                                    TOTAL DE BONIFICAÇÕES ({billingReportData.totalBonificados} pedido(s) — fora do faturamento)
+                                  </td>
+                                  <td className="py-1.5 px-2 border border-purple-200 text-right font-mono whitespace-nowrap">
+                                    R$ {formatCurrencyBR(billingReportData.grandTotalBonificadoComercial)}
+                                  </td>
+                                  <td className="py-1.5 px-2 border border-purple-200 text-center text-[10px]">
+                                    R$ 0,00 faturado
+                                  </td>
+                                </tr>
+                              </tfoot>
+                            </table>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
 
@@ -4901,6 +5044,54 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                   </div>
                 )}
               </div>
+
+              {billingReportData.bonificadoRows.length > 0 && (
+                <div className="border border-purple-200 rounded-xl overflow-hidden">
+                  <div className="px-3 py-2 bg-purple-50 border-b border-purple-200 flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 min-w-0 text-[10px] font-mono font-bold uppercase tracking-wider text-purple-900">
+                      <Gift className="w-3.5 h-3.5 text-purple-700 shrink-0" />
+                      Pedidos Bonificados (Cortesias — fora do faturamento)
+                    </span>
+                    <span className="text-[10px] font-mono font-bold text-purple-800 shrink-0">
+                      {billingReportData.totalBonificados} ped. • R$ {formatCurrencyBR(billingReportData.grandTotalBonificadoComercial)}
+                    </span>
+                  </div>
+                  <div className="max-h-36 overflow-y-auto overflow-x-auto max-w-full">
+                    <table className="w-full text-left border-collapse text-[11px]">
+                      <thead className="sticky top-0 bg-purple-50/90 border-b border-purple-200 text-[10px] font-mono uppercase text-purple-900">
+                        <tr>
+                          <th className="py-1.5 px-2 font-bold">Unidade</th>
+                          <th className="py-1.5 px-2 font-bold">Pedido</th>
+                          <th className="py-1.5 px-2 font-bold">Cliente</th>
+                          <th className="py-1.5 px-2 font-bold">Motivo</th>
+                          <th className="py-1.5 px-2 text-right font-bold">Val. Comercial</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-purple-100">
+                        {billingReportData.bonificadoRows.map(bRow => (
+                          <tr key={`${bRow.unidadeId}-${bRow.numeroPedido}`} className="bg-white">
+                            <td className="py-1 px-2 font-semibold text-slate-800 truncate max-w-[110px]">
+                              {bRow.unidadeNome}
+                            </td>
+                            <td className="py-1 px-2 font-mono font-bold text-slate-900 whitespace-nowrap">
+                              {bRow.numeroPedido}
+                            </td>
+                            <td className="py-1 px-2 text-slate-700 truncate max-w-[120px]">
+                              {bRow.clienteNome}
+                            </td>
+                            <td className="py-1 px-2 text-purple-800 font-medium truncate max-w-[130px]">
+                              {bRow.motivoLabel}
+                            </td>
+                            <td className="py-1 px-2 text-right font-mono font-bold text-purple-900 whitespace-nowrap">
+                              R$ {formatCurrencyBR(bRow.valorComercial)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
                 </>
               )}
             </div>

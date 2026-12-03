@@ -6,7 +6,17 @@ import { TutorialOverlay } from './components/TutorialOverlay';
 import { ButterflyFlight } from './components/ButterflyFlight';
 import { PrincessWalk } from './components/PrincessWalk';
 import { canAccessScreen, canViewFinancials, getDefaultScreenForRole } from './utils/permissions';
-import { isOrderPendingFinancialAction } from './utils/financialReconciliation';
+import {
+  DEFAULT_FINANCIAL_PAYMENT_CHANNELS,
+  isEntryBonificado,
+  isOrderPendingFinancialAction,
+  toLocalDateInput,
+} from './utils/financialReconciliation';
+import {
+  getBonificadoMotivoLabel,
+  getOrderBonifiedCommercialValue,
+  hasFinancialBonificadoEntry,
+} from './utils/bonificacao';
 import {
   isLowStockItem,
   pruneZeroedAutoStock,
@@ -33,16 +43,21 @@ const LojasScreen = lazy(() => import('./screens/LojasScreen').then(m => ({ defa
 const ClientesScreen = lazy(() => import('./screens/ClientesScreen').then(m => ({ default: m.ClientesScreen })));
 const ConfiguracoesScreen = lazy(() => import('./screens/ConfiguracoesScreen').then(m => ({ default: m.ConfiguracoesScreen })));
 const CardapioDigitalScreen = lazy(() => import('./screens/CardapioDigitalScreen').then(m => ({ default: m.CardapioDigitalScreen })));
+const RastreioPedidoScreen = lazy(() => import('./screens/RastreioPedidoScreen').then(m => ({ default: m.RastreioPedidoScreen })));
 import { AppStorage } from './services/storage';
 import { SupabaseService } from './services/supabaseService';
 import { FullBackupPayload } from './services/excelService';
 import { supabase } from './services/supabaseClient';
 import {
+  applyPublicCheckoutOptionsToLocalSettings,
+  extractPublicCheckoutOptions,
   getWhatsAppAutomationSettings,
   formatStatusNotificationMessage,
   dispatchWhatsAppMessage,
   normalizePhoneForWhatsApp,
   isPixPaymentPending,
+  PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY,
+  PublicCheckoutOptions,
   resolveOrderPixKey
 } from './services/whatsappAutomationService';
 import {
@@ -75,8 +90,15 @@ import {
   PaymentStatus,
   ActivityNoticeEvent,
   ActivityNoticeSeverity,
-  ActivityNoticeType
+  ActivityNoticeType,
+  DatabaseEnvironment,
+  DeliveryFeeZone
 } from './types';
+import {
+  DATABASE_ENV_CONFIG_KEY,
+  DATABASE_ENV_STORAGE_KEY,
+  normalizeDatabaseEnvironment
+} from './utils/databaseEnvironment';
 
 export const App: React.FC = () => {
   // State from Local Storage / Database
@@ -84,6 +106,8 @@ export const App: React.FC = () => {
   const [categories, setCategories] = useState<Category[]>(() => AppStorage.getCategories());
   const [digitalMenus, setDigitalMenus] = useState<DigitalMenu[]>(() => AppStorage.getDigitalMenus());
   const [products, setProducts] = useState<Product[]>(() => AppStorage.getProducts());
+  const productSaveSeqRef = useRef<Map<string, number>>(new Map());
+  const productSaveQueueRef = useRef<Map<string, Promise<void>>>(new Map());
   const [orders, setOrders] = useState<Order[]>(() =>
     SupabaseService.isConfigured() ? [] : AppStorage.getOrders()
   );
@@ -222,6 +246,29 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const [databaseEnvironment, setDatabaseEnvironment] = useState<DatabaseEnvironment>(() => {
+    try {
+      return normalizeDatabaseEnvironment(localStorage.getItem(DATABASE_ENV_STORAGE_KEY));
+    } catch {
+      return 'PRODUCAO';
+    }
+  });
+
+  const handleSaveDatabaseEnvironment = useCallback((env: DatabaseEnvironment) => {
+    const normalized = normalizeDatabaseEnvironment(env);
+    setDatabaseEnvironment(normalized);
+    try {
+      localStorage.setItem(DATABASE_ENV_STORAGE_KEY, normalized);
+    } catch (err) {
+      console.error('Erro ao salvar ambiente da base localmente:', err);
+    }
+    if (SupabaseService.isConfigured()) {
+      void SupabaseService.saveAppConfig(DATABASE_ENV_CONFIG_KEY, normalized).catch(err =>
+        console.warn('Falha ao salvar ambiente da base na nuvem:', err)
+      );
+    }
+  }, []);
+
   const [activeUnitId, setActiveUnitId] = useState<string>(() => AppStorage.getActiveUnitId());
   const [activeDate, setActiveDate] = useState<string>(() => extractLocalDateYyyyMmDd(new Date().toISOString()));
   const [activeShift, setActiveShift] = useState<ProductionShift | 'TODOS'>('TODOS');
@@ -317,6 +364,10 @@ export const App: React.FC = () => {
   const [isCardapioDigitalOpen, setIsCardapioDigitalOpen] = useState<boolean>(
     () => new URLSearchParams(window.location.search).get('cardapio') === '1'
   );
+  const [trackingTokenParam] = useState<string>(
+    () => (new URLSearchParams(window.location.search).get('pedido') || '').trim()
+  );
+  const [deliveryFeeZones, setDeliveryFeeZones] = useState<DeliveryFeeZone[]>([]);
   const [statusNotificationPrompt, setStatusNotificationPrompt] = useState<{
     order: Order;
     status: OrderStatus;
@@ -372,7 +423,7 @@ export const App: React.FC = () => {
   const loadPublicCatalogFromSupabase = useCallback(async () => {
     if (!SupabaseService.isConfigured()) return;
     try {
-      const [fetchedUnits, fetchedCats, fetchedMenus, fetchedProds, fetchedStock, fetchedReserved, dbIntro, dbThankYou] =
+      const [fetchedUnits, fetchedCats, fetchedMenus, fetchedProds, fetchedStock, fetchedReserved, dbIntro, dbThankYou, dbCheckoutOpts, fetchedZones] =
         await Promise.all([
           SupabaseService.getUnits(),
           SupabaseService.getCategories(),
@@ -381,8 +432,14 @@ export const App: React.FC = () => {
           SupabaseService.getStock(),
           SupabaseService.getPublicReservedStock(),
           SupabaseService.getAppConfig<CardapioIntroConfig>('cardapio_intro_config'),
-          SupabaseService.getAppConfig<CardapioThankYouConfig>('cardapio_thankyou_config')
+          SupabaseService.getAppConfig<CardapioThankYouConfig>('cardapio_thankyou_config'),
+          SupabaseService.getAppConfig<PublicCheckoutOptions>(PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY).catch(() => null),
+          SupabaseService.getTypedDeliveryFeeZones().catch(() => [] as DeliveryFeeZone[])
         ]);
+
+      if (dbCheckoutOpts) {
+        applyPublicCheckoutOptionsToLocalSettings(dbCheckoutOpts);
+      }
 
       if (fetchedUnits.length > 0) setUnits(fetchedUnits);
       setCategories(fetchedCats);
@@ -391,6 +448,7 @@ export const App: React.FC = () => {
       setProducts(fetchedProds);
       setStock(fetchedStock);
       setPublicReservedStock(fetchedReserved);
+      setDeliveryFeeZones(fetchedZones);
 
       if (dbIntro) {
         const normalizedIntro: CardapioIntroConfig = {
@@ -519,12 +577,29 @@ export const App: React.FC = () => {
         }
       }
 
-      // 10. Sync Shared App Configurations
-      const [dbGoals, dbIntro, dbThankYou] = await Promise.all([
+      // 10. Sync Shared App Configurations & Delivery Fee Zones
+      const [dbGoals, dbIntro, dbThankYou, dbEnv, dbCheckoutOpts, fetchedZones] = await Promise.all([
         SupabaseService.getAppConfig<MonthlyRevenueGoals>('revenue_goals'),
         SupabaseService.getAppConfig<CardapioIntroConfig>('cardapio_intro_config'),
-        SupabaseService.getAppConfig<CardapioThankYouConfig>('cardapio_thankyou_config')
+        SupabaseService.getAppConfig<CardapioThankYouConfig>('cardapio_thankyou_config'),
+        SupabaseService.getAppConfig<DatabaseEnvironment>(DATABASE_ENV_CONFIG_KEY),
+        SupabaseService.getAppConfig<PublicCheckoutOptions>(PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY).catch(() => null),
+        SupabaseService.getTypedDeliveryFeeZones().catch(() => [] as DeliveryFeeZone[])
       ]);
+      if (dbCheckoutOpts) {
+        applyPublicCheckoutOptionsToLocalSettings(dbCheckoutOpts);
+      }
+      setDeliveryFeeZones(fetchedZones);
+
+      if (dbEnv !== null && dbEnv !== undefined) {
+        const normalizedEnv = normalizeDatabaseEnvironment(dbEnv);
+        setDatabaseEnvironment(normalizedEnv);
+        try {
+          localStorage.setItem(DATABASE_ENV_STORAGE_KEY, normalizedEnv);
+        } catch {
+          // ignore storage quota errors
+        }
+      }
 
       if (dbGoals && typeof dbGoals === 'object') {
         setRevenueGoals(dbGoals);
@@ -591,6 +666,7 @@ export const App: React.FC = () => {
     };
 
     const init = async () => {
+      if (trackingTokenParam) return;
       if (SupabaseService.isConfigured()) {
         AppStorage.clearOperationalPii();
         try {
@@ -622,13 +698,13 @@ export const App: React.FC = () => {
         authListener.subscription.unsubscribe();
       };
     }
-  }, [loadDataFromSupabase]);
+  }, [loadDataFromSupabase, trackingTokenParam]);
 
   const savingOrderLockRef = useRef(false);
 
   // Realtime subscription for Orders & Production (authenticated operators only)
   useEffect(() => {
-    if (!SupabaseService.isConfigured() || (!supabaseUser && !isOperatorAuthenticated)) return;
+    if (!SupabaseService.isConfigured() || (!supabaseUser && !isOperatorAuthenticated) || trackingTokenParam) return;
 
     const unsubOrders = SupabaseService.subscribeToOrders(() => {
       if (savingOrderLockRef.current) return;
@@ -868,7 +944,7 @@ export const App: React.FC = () => {
           unidadeId: newOrder.unidadeOrigemId,
           referenciaId: newOrder.id,
         });
-      } else if (totalQty >= LARGE_ORDER_MIN_QTY || newOrder.valorTotal >= LARGE_ORDER_MIN_VALUE) {
+      } else if (!newOrder.bonificado && (totalQty >= LARGE_ORDER_MIN_QTY || newOrder.valorTotal >= LARGE_ORDER_MIN_VALUE)) {
         void recordActivityNotice({
           tipo: 'PEDIDO_GRANDE',
           severidade: 'DESTAQUE',
@@ -880,15 +956,128 @@ export const App: React.FC = () => {
       }
     }
 
-    if (statusChanged && !isCardapioDigitalOpen && !options?.skipWhatsAppNotification) {
-      const waCfg = getWhatsAppAutomationSettings();
-      if (waCfg.apiEnabled && waCfg.apiEndpointUrl.trim()) {
-        const msg = formatStatusNotificationMessage(newOrder, newOrder.status, products, units, waCfg);
-        dispatchWhatsAppMessage(newOrder.clienteTelefone, msg, waCfg);
-      } else if (waCfg.autoPromptOnStatusChange) {
-        setPromptCopied(false);
-        setStatusNotificationPrompt({ order: newOrder, status: newOrder.status });
+    const syncBonificadoFinancialRecord = async (targetOrder: Order) => {
+      if (targetOrder.status === 'CANCELADO') {
+        return;
       }
+      const channels =
+        financialChannels.length > 0
+          ? financialChannels
+          : DEFAULT_FINANCIAL_PAYMENT_CHANNELS;
+      const existing = financialRecords.find(r => r.pedidoId === targetOrder.id);
+
+      if (!targetOrder.bonificado || Number(targetOrder.valorTotal || 0) > 0.009) {
+        if (existing && existing.nfStatus !== 'EMITIDA') {
+          const entries =
+            existing.lancamentos && existing.lancamentos.length > 0
+              ? existing.lancamentos
+              : [];
+          const hasBonif = hasFinancialBonificadoEntry(existing, channels);
+          const nonBonifCash = entries
+            .filter(e => !isEntryBonificado(e, channels))
+            .reduce((s, e) => s + Math.max(0, Number(e.valor) || 0), 0);
+          if (hasBonif && nonBonifCash <= 0.009) {
+            const reverted: OrderFinancialRecord = {
+              ...existing,
+              conciliacaoStatus: 'PENDENTE',
+              meioPagamentoId: undefined,
+              meioPagamentoNome: undefined,
+              dataPagamento: '',
+              dataExtrato: '',
+              valorConciliado: 0,
+              lancamentos: [],
+              referenciaExtrato: '',
+              nfStatus: 'PENDENTE',
+              updatedAt: new Date().toISOString(),
+            };
+            setFinancialRecords(prev =>
+              prev.map(r => (r.pedidoId === reverted.pedidoId ? reverted : r))
+            );
+            if (isSupabaseOnline) {
+              try {
+                const savedRec = await SupabaseService.saveOrderFinancialRecord(reverted);
+                setFinancialRecords(prev =>
+                  prev.map(r => (r.pedidoId === savedRec.pedidoId ? savedRec : r))
+                );
+              } catch (err) {
+                console.error('Erro ao reverter conciliação automática de bonificação:', err);
+              }
+            }
+          }
+        }
+        return;
+      }
+
+      const bonifChannel =
+        channels.find(c => c.categoria === 'BONIFICADO') ||
+        DEFAULT_FINANCIAL_PAYMENT_CHANNELS.find(c => c.categoria === 'BONIFICADO') ||
+        channels[0];
+      const existingBonifEntry = existing?.lancamentos?.find(
+        e => e.meioPagamentoNome?.toLowerCase().includes('bonificad')
+      );
+      const motivoLabel = getBonificadoMotivoLabel(targetOrder.bonificadoMotivo);
+      const record: OrderFinancialRecord = {
+        id: existing?.id || `fin-${targetOrder.id}`,
+        pedidoId: targetOrder.id,
+        conciliacaoStatus: 'CONCILIADO',
+        meioPagamentoId: bonifChannel?.id,
+        meioPagamentoNome: bonifChannel?.nome || 'Bonificado',
+        dataPagamento: toLocalDateInput(targetOrder.dataPedido),
+        dataExtrato: '',
+        valorConciliado: 0,
+        lancamentos: [
+          {
+            id: existingBonifEntry?.id || `ent-bonif-${targetOrder.id}`,
+            dataPagamento: toLocalDateInput(targetOrder.dataPedido),
+            dataExtrato: '',
+            meioPagamentoId: bonifChannel?.id,
+            meioPagamentoNome: bonifChannel?.nome || 'Bonificado',
+            valor: 0,
+            referenciaExtrato: motivoLabel,
+          },
+        ],
+        referenciaExtrato: motivoLabel,
+        nfStatus: existing?.nfStatus === 'EMITIDA' ? 'EMITIDA' : 'DISPENSADA',
+        observacoes: existing?.observacoes,
+        updatedAt: new Date().toISOString(),
+      };
+
+      setFinancialRecords(prev => {
+        const exists = prev.some(r => r.pedidoId === record.pedidoId);
+        return exists
+          ? prev.map(r => (r.pedidoId === record.pedidoId ? record : r))
+          : [record, ...prev];
+      });
+
+      if (isSupabaseOnline) {
+        try {
+          const savedRec = await SupabaseService.saveOrderFinancialRecord(record);
+          setFinancialRecords(prev =>
+            prev.map(r => (r.pedidoId === savedRec.pedidoId ? savedRec : r))
+          );
+        } catch (err) {
+          console.error('Erro ao auto-conciliar pedido bonificado no Financeiro:', err);
+        }
+      }
+    };
+
+    if (newOrder.bonificado && (!previousOrder || !previousOrder.bonificado)) {
+      void recordActivityNotice({
+        tipo: 'PEDIDO_BONIFICADO',
+        severidade: 'DESTAQUE',
+        titulo: `Cortesia registrada! Pedido ${newOrder.numeroPedido}`,
+        mensagem: `${newOrder.clienteNome} • ${getBonificadoMotivoLabel(newOrder.bonificadoMotivo)} (valor comercial R$ ${formatCurrencyBR(getOrderBonifiedCommercialValue(newOrder))})`,
+        unidadeId: newOrder.unidadeOrigemId,
+        referenciaId: newOrder.id,
+      });
+    }
+
+    const shouldNotifyWhatsApp =
+      statusChanged && !isCardapioDigitalOpen && !options?.skipWhatsAppNotification;
+    const waCfg = shouldNotifyWhatsApp ? getWhatsAppAutomationSettings() : null;
+    if (waCfg && !waCfg.apiEnabled && waCfg.autoPromptOnStatusChange) {
+      setPromptCopied(false);
+      setStatusNotificationPrompt({ order: newOrder, status: newOrder.status });
     }
 
     // 2. Persist to Supabase
@@ -905,13 +1094,28 @@ export const App: React.FC = () => {
         setStatusNotificationPrompt(prev =>
           prev && prev.order.id === newOrder.id ? { ...prev, order: saved } : prev
         );
+        if (waCfg && waCfg.apiEnabled && waCfg.apiEndpointUrl.trim()) {
+          const msg = formatStatusNotificationMessage(saved, saved.status, products, units, waCfg);
+          dispatchWhatsAppMessage(saved.clienteTelefone, msg, waCfg);
+        }
+        await syncBonificadoFinancialRecord(saved);
       } catch (err) {
         console.error('Erro ao salvar pedido no Supabase:', err);
+        if (waCfg && waCfg.apiEnabled && waCfg.apiEndpointUrl.trim()) {
+          const msg = formatStatusNotificationMessage(newOrder, newOrder.status, products, units, waCfg);
+          dispatchWhatsAppMessage(newOrder.clienteTelefone, msg, waCfg);
+        }
       } finally {
         setTimeout(() => {
           savingOrderLockRef.current = false;
         }, 600);
       }
+    } else {
+      if (waCfg && waCfg.apiEnabled && waCfg.apiEndpointUrl.trim()) {
+        const msg = formatStatusNotificationMessage(newOrder, newOrder.status, products, units, waCfg);
+        dispatchWhatsAppMessage(newOrder.clienteTelefone, msg, waCfg);
+      }
+      await syncBonificadoFinancialRecord(newOrder);
     }
   };
 
@@ -1003,12 +1207,25 @@ export const App: React.FC = () => {
     });
 
     if (isSupabaseOnline) {
-      try {
-        const saved = await SupabaseService.saveProduct(prod);
-        setProducts(prev => prev.map(p => p.sku === saved.sku ? saved : p));
-      } catch (err) {
-        console.error('Erro ao salvar produto no Supabase:', err);
-      }
+      const key = prod.id || prod.sku;
+      const seq = (productSaveSeqRef.current.get(key) || 0) + 1;
+      productSaveSeqRef.current.set(key, seq);
+      const prevChain = productSaveQueueRef.current.get(key) || Promise.resolve();
+      const nextChain = prevChain
+        .catch(() => {})
+        .then(async () => {
+          const saved = await SupabaseService.saveProduct(prod);
+          if (productSaveSeqRef.current.get(key) === seq) {
+            setProducts(prev =>
+              prev.map(p => (p.id === prod.id || p.sku === saved.sku ? saved : p))
+            );
+          }
+        })
+        .catch(err => {
+          console.error('Erro ao salvar produto no Supabase:', err);
+        });
+      productSaveQueueRef.current.set(key, nextChain);
+      await nextChain;
     }
   };
 
@@ -1112,6 +1329,38 @@ export const App: React.FC = () => {
     }
   };
 
+  // Handlers for Delivery Fee Zones (Taxas por Bairro / CEP)
+  const handleSaveDeliveryFeeZone = async (zone: DeliveryFeeZone) => {
+    setDeliveryFeeZones(prev => {
+      const exists = prev.some(z => z.id === zone.id);
+      return exists ? prev.map(z => (z.id === zone.id ? zone : z)) : [...prev, zone];
+    });
+    if (isSupabaseOnline) {
+      try {
+        const saved = await SupabaseService.saveDeliveryFeeZone(zone);
+        setDeliveryFeeZones(prev => {
+          const existsBySaved = prev.some(z => z.id === saved.id || z.id === zone.id);
+          if (!existsBySaved) return [...prev, saved];
+          return prev.map(z => (z.id === zone.id || z.id === saved.id ? saved : z));
+        });
+      } catch (err) {
+        console.error('Erro ao salvar zona de entrega no Supabase:', err);
+        throw err;
+      }
+    }
+  };
+
+  const handleDeleteDeliveryFeeZone = async (zoneId: string) => {
+    setDeliveryFeeZones(prev => prev.filter(z => z.id !== zoneId));
+    if (isSupabaseOnline) {
+      try {
+        await SupabaseService.deleteDeliveryFeeZone(zoneId);
+      } catch (err) {
+        console.error('Erro ao excluir zona de entrega no Supabase:', err);
+      }
+    }
+  };
+
   // Handlers for Units (N-Lojas)
   const handleSaveUnit = async (unit: StoreUnit) => {
     setUnits(prev => {
@@ -1178,11 +1427,46 @@ export const App: React.FC = () => {
       if (data.appConfigs.cardapio_thankyou_config && typeof data.appConfigs.cardapio_thankyou_config === 'object') {
         handleSaveCardapioThankYouConfig(data.appConfigs.cardapio_thankyou_config as CardapioThankYouConfig);
       }
+      if (data.appConfigs.public_checkout_options && typeof data.appConfigs.public_checkout_options === 'object') {
+        const mergedOpts = applyPublicCheckoutOptionsToLocalSettings(
+          data.appConfigs.public_checkout_options as Partial<PublicCheckoutOptions>
+        );
+        if (isSupabaseOnline) {
+          void SupabaseService.saveAppConfig(
+            PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY,
+            extractPublicCheckoutOptions(mergedOpts)
+          ).catch(err => console.warn('Falha ao restaurar opções públicas de checkout:', err));
+        }
+      }
+      if (data.appConfigs.database_environment !== undefined && databaseEnvironment !== 'PRODUCAO') {
+        handleSaveDatabaseEnvironment(normalizeDatabaseEnvironment(data.appConfigs.database_environment));
+      }
     }
-    if (isSupabaseOnline && data.deliveryFeeZones && data.deliveryFeeZones.length > 0) {
-      void SupabaseService.saveDeliveryFeeZones(data.deliveryFeeZones).catch(err =>
-        console.error('Erro ao restaurar taxas de entrega por bairro:', err)
-      );
+    if (data.deliveryFeeZones && data.deliveryFeeZones.length > 0) {
+      if (isSupabaseOnline) {
+        void SupabaseService.saveDeliveryFeeZones(data.deliveryFeeZones)
+          .then(() => SupabaseService.getTypedDeliveryFeeZones())
+          .then(setDeliveryFeeZones)
+          .catch(err => console.error('Erro ao restaurar taxas de entrega por bairro:', err));
+      } else {
+        setDeliveryFeeZones(
+          data.deliveryFeeZones.map((z: any, idx: number) => ({
+            id: String(z.id || `zone-restored-${idx}`),
+            unidadeAtendimentoId: String(z.unidade_atendimento_id || z.unidadeAtendimentoId || ''),
+            bairro: String(z.bairro || ''),
+            bairroNormalizado: String(z.bairro_normalizado || z.bairroNormalizado || ''),
+            cepPrefixo: z.cep_prefixo || z.cepPrefixo || undefined,
+            taxaEntrega: Number(z.taxa_entrega ?? z.taxaEntrega ?? 0),
+            tempoEstimadoMinutos:
+              z.tempo_estimado_minutos !== undefined
+                ? Number(z.tempo_estimado_minutos)
+                : z.tempoEstimadoMinutos !== undefined
+                ? Number(z.tempoEstimadoMinutos)
+                : 45,
+            ativo: z.ativo !== false,
+          }))
+        );
+      }
     }
   };
 
@@ -1614,6 +1898,13 @@ export const App: React.FC = () => {
         unidadesPermitidas: matchedUserRecord.unidadesPermitidas
       }
     : userProfile;
+
+  const handleVerifyCurrentUserPin = useCallback(async (pin: string): Promise<boolean> => {
+    if (SupabaseService.isConfigured()) {
+      return SupabaseService.verifyCurrentOperatorPin(effectiveUserProfile.email, pin);
+    }
+    return Boolean(effectiveUserProfile.senha && pin === effectiveUserProfile.senha);
+  }, [effectiveUserProfile.email, effectiveUserProfile.senha]);
 
   useEffect(() => {
     if (!supabaseUser && !isOperatorAuthenticated) {
@@ -2104,6 +2395,14 @@ export const App: React.FC = () => {
     );
   }
 
+  if (trackingTokenParam) {
+    return (
+      <Suspense fallback={<div className="min-h-screen w-screen flex items-center justify-center bg-[#f8f9ff] text-xs font-semibold text-slate-500">Carregando acompanhamento do pedido...</div>}>
+        <RastreioPedidoScreen token={trackingTokenParam} />
+      </Suspense>
+    );
+  }
+
   if (isCardapioDigitalOpen) {
     const isFromUrlOnly = new URLSearchParams(window.location.search).get('cardapio') === '1';
     return (
@@ -2116,6 +2415,7 @@ export const App: React.FC = () => {
           stock={stock}
           orders={supabaseUser || isOperatorAuthenticated ? orders : []}
           customers={supabaseUser || isOperatorAuthenticated ? customers : []}
+          deliveryFeeZones={deliveryFeeZones}
           publicReservedStock={publicReservedStock}
           introConfig={cardapioIntroConfig}
           thankYouConfig={cardapioThankYouConfig}
@@ -2253,13 +2553,10 @@ export const App: React.FC = () => {
               categories={categories}
               customers={customers}
               stock={allowedStock}
+              deliveryFeeZones={deliveryFeeZones}
               activeUnitId={activeUnitId}
-              onVerifyPin={async (pin: string) => {
-                if (SupabaseService.isConfigured()) {
-                  return SupabaseService.verifyCurrentOperatorPin(effectiveUserProfile.email, pin);
-                }
-                return Boolean(effectiveUserProfile.senha && pin === effectiveUserProfile.senha);
-              }}
+              currentUserRole={effectiveUserProfile.role}
+              onVerifyPin={handleVerifyCurrentUserPin}
               requestedStatusFilter={pedidosStatusFilterRequest}
               onConsumeStatusFilterRequest={handleConsumePedidosFilter}
               onSaveOrder={handleSaveOrder}
@@ -2382,12 +2679,7 @@ export const App: React.FC = () => {
               onSaveFinancialChannel={handleSaveFinancialChannel}
               onDeleteFinancialChannel={handleDeleteFinancialChannel}
               onOpenOrderInPedidos={handleOpenOrderInPedidos}
-              onVerifyPin={async (pin: string) => {
-                if (SupabaseService.isConfigured()) {
-                  return SupabaseService.verifyCurrentOperatorPin(effectiveUserProfile.email, pin);
-                }
-                return Boolean(effectiveUserProfile.senha && pin === effectiveUserProfile.senha);
-              }}
+              onVerifyPin={handleVerifyCurrentUserPin}
             />
           )}
 
@@ -2505,6 +2797,12 @@ export const App: React.FC = () => {
               onSaveDigitalMenu={handleSaveDigitalMenu}
               onDeleteDigitalMenu={handleDeleteDigitalMenu}
               onOpenCardapioDigital={() => setIsCardapioDigitalOpen(true)}
+              databaseEnvironment={databaseEnvironment}
+              onSaveDatabaseEnvironment={handleSaveDatabaseEnvironment}
+              onVerifyPin={handleVerifyCurrentUserPin}
+              deliveryFeeZones={deliveryFeeZones}
+              onSaveDeliveryFeeZone={handleSaveDeliveryFeeZone}
+              onDeleteDeliveryFeeZone={handleDeleteDeliveryFeeZone}
             />
           )}
 

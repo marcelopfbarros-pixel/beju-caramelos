@@ -1,11 +1,13 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { CurrencyInput, formatCurrencyBR } from '../components/CurrencyInput';
+import { PixQrCodeCard } from '../components/PixQrCodeCard';
 import { TimeSelect15 } from '../components/TimeSelect15';
 import { SearchInput } from '../components/SearchInput';
 import {
   Product,
   Category,
   DigitalMenu,
+  DeliveryFeeZone,
   StoreUnit,
   StockItem,
   Order,
@@ -35,7 +37,8 @@ import {
   Send,
   ChevronRight,
   X,
-  Printer
+  Printer,
+  ExternalLink
 } from 'lucide-react';
 import {
   formatCep,
@@ -47,13 +50,17 @@ import {
 } from '../services/cepService';
 import { WhatsAppParserService } from '../services/whatsappParserService';
 import {
+  buildOrderPixBrCode,
+  buildOrderTrackingUrl,
   calculateNearestUnitAndDeliveryFee,
   getWhatsAppAutomationSettings,
   isPixPaymentPending,
   normalizePhoneForWhatsApp,
   formatUnitAddress,
-  resolveOrderPixKey
+  resolveOrderPixKey,
+  WA_SETTINGS_UPDATED_EVENT
 } from '../services/whatsappAutomationService';
+import { getOrderRemainingAmount } from '../utils/paymentStatus';
 import {
   addHoursToDateTime,
   combineDateWithTime,
@@ -71,6 +78,7 @@ interface CardapioDigitalScreenProps {
   stock?: StockItem[];
   orders?: Order[];
   customers?: Customer[];
+  deliveryFeeZones?: DeliveryFeeZone[];
   publicReservedStock?: Map<string, number>;
   introConfig?: CardapioIntroConfig;
   thankYouConfig?: CardapioThankYouConfig;
@@ -92,6 +100,7 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
   stock = [],
   orders = [],
   customers = [],
+  deliveryFeeZones = [],
   publicReservedStock,
   introConfig = { imageUrl: '/logo.jpg', phrase: 'Beju Caramelos', durationSeconds: 5 },
   thankYouConfig = { imageUrl: '/logo.jpg', phrase: 'Muito obrigado!', durationSeconds: 3 },
@@ -225,8 +234,19 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
   const [observacoes, setObservacoes] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
-  const [pixCopied, setPixCopied] = useState<boolean>(false);
+  const [trackingCopied, setTrackingCopied] = useState<boolean>(false);
   const [isCheckoutCollapsed, setIsCheckoutCollapsed] = useState<boolean>(true);
+  const [waSettings, setWaSettings] = useState(() => getWhatsAppAutomationSettings());
+
+  useEffect(() => {
+    const syncWa = () => setWaSettings(getWhatsAppAutomationSettings());
+    window.addEventListener(WA_SETTINGS_UPDATED_EVENT, syncWa);
+    window.addEventListener('storage', syncWa);
+    return () => {
+      window.removeEventListener(WA_SETTINGS_UPDATED_EVENT, syncWa);
+      window.removeEventListener('storage', syncWa);
+    };
+  }, []);
   const [activeIntroConfig, setActiveIntroConfig] = useState<CardapioIntroConfig>(() => {
     try {
       const saved = localStorage.getItem('juju_cardapio_intro_config');
@@ -439,7 +459,7 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
     if (cleanCep.length !== 8 && enderecoCompleto.trim().length < 6) return;
 
     setIsCalculatingFee(true);
-    calculateNearestUnitAndDeliveryFee(enderecoCompleto, cleanCep, units)
+    calculateNearestUnitAndDeliveryFee(enderecoCompleto, cleanCep, units, deliveryFeeZones)
       .then(res => {
         if (cancelled) return;
         if (res.nearestUnit && !urlUnitId) {
@@ -449,6 +469,13 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
         setTaxaEntrega(res.deliveryFee);
         setBaseFeeMaxKm(res.baseFeeMaxKm);
         setExceedsMaxRadius(res.exceedsMaxRadius);
+        if (res.matchedZone) {
+          setCepFeedback(
+            `Zona cadastrada (${res.matchedZone.bairro}): taxa fixa R$ ${formatCurrencyBR(res.deliveryFee)}`
+          );
+        } else {
+          setCepFeedback(prev => (prev && prev.startsWith('Zona cadastrada') ? null : prev));
+        }
         setIsCalculatingFee(false);
       })
       .catch(() => {
@@ -458,7 +485,19 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [cep, enderecoCompleto, tipoEntrega, units]);
+  }, [
+    cep,
+    enderecoCompleto,
+    tipoEntrega,
+    units,
+    deliveryFeeZones,
+    waSettings.deliveryFeeMode,
+    waSettings.defaultDeliveryFee,
+    waSettings.baseFeeMaxKm,
+    waSettings.baseFeeAmount,
+    waSettings.extraFeePerKm,
+    waSettings.maxDeliveryRadiusKm,
+  ]);
 
   useEffect(() => {
     if (isCheckoutCollapsed) return;
@@ -751,9 +790,9 @@ ${order.tipoEntrega === 'DELIVERY' ? `*Taxa de Entrega${distanceKm > 0 ? ` (~${d
 
   if (confirmedOrder) {
     return (
-      <div className="h-screen overflow-y-auto bg-[#f8f9ff] flex items-center justify-center p-4 font-sans">
+      <div className="min-h-[100dvh] bg-[#f8f9ff] flex justify-center p-3 sm:p-4 font-sans">
         {thankYouOverlay}
-        <div className="bg-white border border-slate-200 rounded-2xl shadow-xl max-w-lg w-full p-6 text-center space-y-4">
+        <div className="bg-white border border-slate-200 rounded-2xl shadow-xl max-w-lg w-full p-5 sm:p-6 my-auto text-center space-y-4">
           <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
             <CheckCircle2 className="w-8 h-8" />
           </div>
@@ -766,26 +805,48 @@ ${order.tipoEntrega === 'DELIVERY' ? `*Taxa de Entrega${distanceKm > 0 ? ` (~${d
 
           {isPixPaymentPending(confirmedOrder) && (() => {
             const resolvedPixKey = resolveOrderPixKey(confirmedOrder, units);
+            const brCode = buildOrderPixBrCode(confirmedOrder, units);
+            const remainingAmt = getOrderRemainingAmount(confirmedOrder);
             return (
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-left space-y-2">
-                <span className="text-[10px] font-mono font-bold uppercase text-brand-700 block">
-                  Pagamento via PIX — Chave da Unidade ({selectedUnit?.nome || 'Beju Caramelos'})
+              <PixQrCodeCard
+                pixKey={resolvedPixKey}
+                brCode={brCode}
+                amount={remainingAmt}
+                unitName={selectedUnit?.nome || 'Beju Caramelos'}
+                showDynamicQr={waSettings.enableDynamicPixQrCode}
+              />
+            );
+          })()}
+
+          {waSettings.includeTrackingLink && confirmedOrder.trackingToken && (() => {
+            const trackingUrl = buildOrderTrackingUrl(confirmedOrder.trackingToken);
+            if (!trackingUrl) return null;
+            return (
+              <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 text-left space-y-2">
+                <span className="text-[10px] font-mono font-bold uppercase text-emerald-800 block">
+                  Acompanhamento do Pedido em Tempo Real
                 </span>
-                <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2">
-                  <span className="font-mono text-xs font-bold text-slate-800 truncate">
-                    {resolvedPixKey}
-                  </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={trackingUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Acompanhar Pedido</span>
+                  </a>
                   <button
                     type="button"
                     onClick={() => {
-                      navigator.clipboard.writeText(resolvedPixKey);
-                      setPixCopied(true);
-                      setTimeout(() => setPixCopied(false), 2000);
+                      navigator.clipboard.writeText(trackingUrl);
+                      setTrackingCopied(true);
+                      setTimeout(() => setTrackingCopied(false), 2000);
                     }}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded bg-brand-600 hover:bg-brand-700 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-800 text-[11px] font-bold cursor-pointer"
                   >
-                    {pixCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{pixCopied ? 'Copiada!' : 'Copiar Chave'}</span>
+                    {trackingCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{trackingCopied ? 'Link Copiado!' : 'Copiar Link'}</span>
                   </button>
                 </div>
               </div>

@@ -24,6 +24,7 @@ import {
   computeStatementSuggestions,
   getOrderOpenBalance,
 } from '../utils/reconciliationMatcher';
+import { isOrderPureBonified } from '../utils/bonificacao';
 import { formatCompetenciaLabel } from '../utils/conciliacaoReportExcel';
 import { extractLocalDateYyyyMmDd } from '../utils/deliveryTimeRange';
 import {
@@ -243,6 +244,8 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
     const openOrders = orders.filter(o => {
       if (!isOrderEligibleForFinancial(o)) return false;
       const rec = recordByOrderId.get(o.id);
+      if (getEffectiveReconciliationStatus(o, rec) === 'CONCILIADO') return false;
+      if (isOrderPureBonified(o, rec, financialChannels)) return false;
       return getOrderOpenBalance(o, rec) > 0.01;
     });
     const openOrdersSum = openOrders.reduce(
@@ -263,7 +266,7 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
       openOrdersSum,
       exactCount: pend.filter(s => suggestionsMap.get(s.id)?.confidence === 'EXATO').length,
     };
-  }, [compStatements, orders, recordByOrderId, suggestionsMap]);
+  }, [compStatements, orders, recordByOrderId, suggestionsMap, financialChannels]);
 
   const filteredStatements = useMemo(() => {
     const q = searchStatements.trim().toLowerCase();

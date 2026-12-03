@@ -88,3 +88,53 @@ export function getProductMenuSummary(
     totalCount: unitLabels.length + menuLabels.length,
   };
 }
+
+function toggleIdInList(list: string[] | undefined, targetId: string): string[] {
+  const current = Array.isArray(list) ? list : [];
+  return current.includes(targetId)
+    ? current.filter(id => id !== targetId)
+    : [...current, targetId];
+}
+
+/**
+ * Toggles a store unit's digital menu visibility on a product without mutating the original object.
+ */
+export function toggleProductUnitMenu(product: Product, unitId: string): Product {
+  return {
+    ...product,
+    cardapioUnidades: toggleIdInList(product.cardapioUnidades, unitId),
+  };
+}
+
+/**
+ * Toggles a custom digital menu visibility on a product without mutating the original object.
+ */
+export function toggleProductCustomMenu(product: Product, menuId: string): Product {
+  return {
+    ...product,
+    cardapioIds: toggleIdInList(product.cardapioIds, menuId),
+  };
+}
+
+/**
+ * Associates a product with all active unit and custom menus, or clears all associations.
+ */
+export function setProductAllAvailableMenus(
+  product: Product,
+  activeUnitIds: string[],
+  activeMenuIds: string[],
+  selectAll: boolean
+): Product {
+  if (!selectAll) {
+    return {
+      ...product,
+      cardapioUnidades: [],
+      cardapioIds: [],
+    };
+  }
+  return {
+    ...product,
+    cardapioUnidades: Array.from(new Set(activeUnitIds)),
+    cardapioIds: Array.from(new Set(activeMenuIds)),
+  };
+}

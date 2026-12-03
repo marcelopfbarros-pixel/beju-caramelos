@@ -25,6 +25,13 @@ import { TutorialOverlay } from './TutorialOverlay';
 import { CurrencyInput, formatCurrencyBR } from './CurrencyInput';
 import { IndicadoresCharts } from './IndicadoresCharts';
 import { isReplenishmentOrder } from '../utils/orderStatusStyles';
+import {
+  getBonificadoMotivoLabel,
+  getOrderBonifiedCommercialValue,
+  getOrderRevenueContribution,
+  isOrderBonified,
+  isOrderPureBonified,
+} from '../utils/bonificacao';
 import { normalizeTextKey } from '../utils/orderRegion';
 import { isLowStockItem } from '../utils/stockAvailability';
 import {
@@ -47,7 +54,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Target,
-  Settings
+  Settings,
+  Gift
 } from 'lucide-react';
 
 import { jsPDF } from 'jspdf';
@@ -84,12 +92,19 @@ import {
 } from '../services/routeOptimizerService';
 import {
   buildOrderPixBlock,
+  buildOrderPixBrCode,
+  buildOrderTrackingUrl,
   formatStatusNotificationMessage,
   dispatchWhatsAppMessage,
+  getWhatsAppAutomationSettings,
+  isPixPaymentPending,
   normalizePhoneForWhatsApp,
+  resolveOrderPixKey,
   resolveOrderUnit,
-  formatUnitAddress
+  formatUnitAddress,
+  WA_SETTINGS_UPDATED_EVENT
 } from '../services/whatsappAutomationService';
+import { PixQrCodeCard } from './PixQrCodeCard';
 
 interface RightBarProps {
   orders: Order[];
@@ -151,6 +166,18 @@ export const RightBar: React.FC<RightBarProps> = ({
   onOpenTutorial
 }) => {
   const [copied, setCopied] = useState(false);
+  const [trackingCopied, setTrackingCopied] = useState(false);
+  const [waSettings, setWaSettings] = useState(() => getWhatsAppAutomationSettings());
+
+  useEffect(() => {
+    const syncWa = () => setWaSettings(getWhatsAppAutomationSettings());
+    window.addEventListener(WA_SETTINGS_UPDATED_EVENT, syncWa);
+    window.addEventListener('storage', syncWa);
+    return () => {
+      window.removeEventListener(WA_SETTINGS_UPDATED_EVENT, syncWa);
+      window.removeEventListener('storage', syncWa);
+    };
+  }, []);
   const [waPreviewMode, setWaPreviewMode] = useState<'RESUMO' | 'STATUS'>('RESUMO');
   const [localSelectedOrderId, setLocalSelectedOrderId] = useState<string>('');
   const [isCollapsed, setIsCollapsed] = useState(false);
@@ -162,9 +189,9 @@ export const RightBar: React.FC<RightBarProps> = ({
     focusRoteiroSignal > 0 ? 'ROTEIRIZADOR' : null
   );
   const [expandedIndicator, setExpandedIndicator] = useState<
-    'METAS' | 'KPIS' | 'REGIAO' | 'PRODUTO' | 'UNIDADE' | null
+    'METAS' | 'KPIS' | 'BONIFICACOES' | 'REGIAO' | 'PRODUTO' | 'UNIDADE' | null
   >('METAS');
-  const toggleIndicator = (id: 'METAS' | 'KPIS' | 'REGIAO' | 'PRODUTO' | 'UNIDADE') =>
+  const toggleIndicator = (id: 'METAS' | 'KPIS' | 'BONIFICACOES' | 'REGIAO' | 'PRODUTO' | 'UNIDADE') =>
     setExpandedIndicator(prev => (prev === id ? null : id));
   const [paymentFilter, setPaymentFilter] = useState<'TODOS' | 'PENDENTE' | 'SINAL'>('TODOS');
   const [editingDepositOrderId, setEditingDepositOrderId] = useState<string | null>(null);
@@ -199,21 +226,111 @@ export const RightBar: React.FC<RightBarProps> = ({
         o => o.unidadeOrigemId === activeUnitId || o.unidadeRetiradaId === activeUnitId
       );
 
+  const activeFinancialChannels = useMemo(
+    () =>
+      financialChannels.length > 0
+        ? financialChannels
+        : DEFAULT_FINANCIAL_PAYMENT_CHANNELS,
+    [financialChannels]
+  );
+
+  const financialRecordsByOrderId = useMemo(
+    () => new Map(financialRecords.map(r => [r.pedidoId, r])),
+    [financialRecords]
+  );
+
   const validOrders = scopedOrders.filter(o => o.status !== 'CANCELADO');
   const customerValidOrders = validOrders.filter(o => !isReplenishmentOrder(o));
-  const totalRevenue = validOrders.reduce((acc, o) => acc + o.valorTotal, 0);
-  const avgTicket = validOrders.length > 0 ? totalRevenue / validOrders.length : 0;
+  const paidCustomerValidOrders = customerValidOrders.filter(
+    o =>
+      !isOrderPureBonified(
+        o,
+        financialRecordsByOrderId.get(o.id),
+        activeFinancialChannels
+      )
+  );
+  const totalRevenue = validOrders.reduce(
+    (acc, o) =>
+      acc +
+      getOrderRevenueContribution(
+        o,
+        financialRecordsByOrderId.get(o.id),
+        activeFinancialChannels
+      ),
+    0
+  );
+  const avgTicket =
+    paidCustomerValidOrders.length > 0
+      ? totalRevenue / paidCustomerValidOrders.length
+      : 0;
   const confirmedOrders = scopedOrders.filter(o => o.status === 'CONFIRMADO').length;
   const activeOrders = scopedOrders.filter(o => o.status !== 'ENTREGUE' && o.status !== 'CANCELADO').length;
 
   const pendingPaymentOrders = customerValidOrders.filter(
-    o => getEffectivePaymentStatus(o) !== 'PAGO'
+    o =>
+      !isOrderPureBonified(
+        o,
+        financialRecordsByOrderId.get(o.id),
+        activeFinancialChannels
+      ) && getEffectivePaymentStatus(o) !== 'PAGO'
   );
   const pendingPaymentOrdersCount = pendingPaymentOrders.length;
   const totalReceivable = pendingPaymentOrders.reduce(
     (sum, o) => sum + getOrderRemainingAmount(o),
     0
   );
+
+  const bonificacaoAnalytics = useMemo(() => {
+    const now = new Date();
+    const curYear = now.getFullYear();
+    const curMonth = now.getMonth();
+    let totalCount = 0;
+    let totalCommercial = 0;
+    let monthCount = 0;
+    let monthCommercial = 0;
+    const byReasonMap = new Map<string, { label: string; count: number; commercial: number }>();
+
+    for (const o of customerValidOrders) {
+      const rec = financialRecordsByOrderId.get(o.id);
+      if (!isOrderBonified(o, rec, activeFinancialChannels)) continue;
+      const commercial = getOrderBonifiedCommercialValue(o);
+      totalCount += 1;
+      totalCommercial += commercial;
+      const d = new Date(o.dataHoraEntrega || o.dataPedido);
+      if (!Number.isNaN(d.getTime()) && d.getFullYear() === curYear && d.getMonth() === curMonth) {
+        monthCount += 1;
+        monthCommercial += commercial;
+      }
+      const reasonKey = o.bonificadoMotivo || (o.bonificado ? 'CORTESIA_SEM_MOTIVO' : 'FINANCEIRO_LEGADO');
+      const reasonLabel = o.bonificadoMotivo
+        ? getBonificadoMotivoLabel(o.bonificadoMotivo)
+        : o.bonificado
+        ? 'Cortesia / Bonificação'
+        : 'Financeiro (legado)';
+      const existing = byReasonMap.get(reasonKey);
+      if (existing) {
+        existing.count += 1;
+        existing.commercial += commercial;
+      } else {
+        byReasonMap.set(reasonKey, { label: reasonLabel, count: 1, commercial });
+      }
+    }
+
+    const byReason = Array.from(byReasonMap.values()).sort(
+      (a, b) => b.commercial - a.commercial || b.count - a.count
+    );
+    const shareOfRevenuePct =
+      totalRevenue > 0 ? (totalCommercial / totalRevenue) * 100 : 0;
+
+    return {
+      totalCount,
+      totalCommercial,
+      monthCount,
+      monthCommercial,
+      shareOfRevenuePct,
+      byReason,
+    };
+  }, [customerValidOrders, financialRecordsByOrderId, activeFinancialChannels, totalRevenue]);
 
   const conciliationPreview: FaturamentoGroupedSummary = useMemo(() => {
     const channels =
@@ -225,6 +342,9 @@ export const RightBar: React.FC<RightBarProps> = ({
     for (const order of orders) {
       if (!isOrderEligibleForFinancial(order)) continue;
 
+      const record = recordsByOrderId.get(order.id);
+      if (isOrderPureBonified(order, record, channels)) continue;
+
       const preferredId = resolveOrderBillingUnitId(order);
       const resolvedUnit = unitMap.get(preferredId) || unitMap.get(order.unidadeOrigemId);
       const unidadeId = resolvedUnit?.id || preferredId;
@@ -234,7 +354,6 @@ export const RightBar: React.FC<RightBarProps> = ({
         continue;
       }
 
-      const record = recordsByOrderId.get(order.id);
       let entries: OrderFinancialPaymentEntry[] = [];
       if (record && record.lancamentos && record.lancamentos.length > 0) {
         entries = record.lancamentos;
@@ -394,11 +513,17 @@ export const RightBar: React.FC<RightBarProps> = ({
     let monthRealized = 0;
     let yearRealized = 0;
     validOrders.forEach(o => {
+      const rev = getOrderRevenueContribution(
+        o,
+        financialRecordsByOrderId.get(o.id),
+        activeFinancialChannels
+      );
+      if (rev <= 0) return;
       const d = new Date(o.dataHoraEntrega || o.dataPedido);
       if (d.getFullYear() === year) {
-        yearRealized += o.valorTotal;
+        yearRealized += rev;
         if (d.getMonth() === month) {
-          monthRealized += o.valorTotal;
+          monthRealized += rev;
         }
       }
     });
@@ -479,11 +604,16 @@ export const RightBar: React.FC<RightBarProps> = ({
     const originUnit = units.find(u => u.id === order.unidadeOrigemId) || units[0];
     const pickupUnit = resolveOrderUnit(order, units) || originUnit;
     const pickupAddress = formatUnitAddress(pickupUnit);
+    const isBonif = Boolean(order.bonificado);
+    const isPureBonif = isBonif && (Number(order.valorTotal) || 0) <= 0.009;
 
     const itensList = order.itens
       .map(i => {
         const prod = prodMap.get(i.produtoId);
-        return `• ${i.quantidade}x ${prod?.descricao || 'Produto'} (R$ ${formatCurrencyBR(i.subtotal)})`;
+        const desc = prod?.descricao || 'Produto';
+        if (isPureBonif) return `• ${i.quantidade}x ${desc}`;
+        if (isBonif) return `• ${i.quantidade}x ${desc} (Cortesia)`;
+        return `• ${i.quantidade}x ${desc} (R$ ${formatCurrencyBR(i.subtotal)})`;
       })
       .join('\n');
 
@@ -508,7 +638,24 @@ export const RightBar: React.FC<RightBarProps> = ({
         ? `*Modalidade:* Entrega (${order.enderecoEntrega || 'Endereço informado'}${order.detalheEntrega ? ` • ${order.detalheEntrega}` : ''})`
         : `*Modalidade:* Retirada no Balcão (${pickupUnit?.nome || 'Loja'})${pickupAddress ? `\n*Endereço de Coleta:* ${pickupAddress}` : ''}`;
 
-    const pixBlock = buildOrderPixBlock(order, units);
+    const pixBlock = isPureBonif ? '' : buildOrderPixBlock(order, units, waSettings);
+    const trackingUrl =
+      waSettings.includeTrackingLink && order.status !== 'CANCELADO'
+        ? buildOrderTrackingUrl(order.trackingToken)
+        : '';
+
+    const totalsAndPaymentBlock = isPureBonif
+      ? `🎁 *Cortesia / Bonificação*`
+      : isBonif
+      ? `🎁 *Produtos:* Cortesia / Bonificação
+*Taxa de Entrega:* R$ ${formatCurrencyBR(order.taxaEntrega)}
+*TOTAL A PAGAR:* R$ ${formatCurrencyBR(order.valorTotal)}
+
+*Forma de Pagamento (Frete):* ${paymentLabel}${paymentStatusNote}${order.trocoPara ? ` (Troco para R$ ${formatCurrencyBR(order.trocoPara)})` : ''}`
+      : `*Subtotal:* R$ ${formatCurrencyBR(order.valorSubtotal)}
+${order.tipoEntrega === 'DELIVERY' || order.taxaEntrega > 0 ? `*Taxa de Entrega:* R$ ${formatCurrencyBR(order.taxaEntrega)}\n` : ''}${order.desconto > 0 ? `*Desconto:* -R$ ${formatCurrencyBR(order.desconto)}\n` : ''}*TOTAL A PAGAR:* R$ ${formatCurrencyBR(order.valorTotal)}
+
+*Forma de Pagamento:* ${paymentLabel}${paymentStatusNote}${order.trocoPara ? ` (Troco para R$ ${formatCurrencyBR(order.trocoPara)})` : ''}`;
 
     return `🍰 *Beju Caramelos*
 Olá, *${order.clienteNome}*! Confirmamos o seu pedido:
@@ -523,11 +670,8 @@ ${modalidadeLine}
 *Itens Solicitados:*
 ${itensList}
 
-*Subtotal:* R$ ${formatCurrencyBR(order.valorSubtotal)}
-${order.tipoEntrega === 'DELIVERY' || order.taxaEntrega > 0 ? `*Taxa de Entrega:* R$ ${formatCurrencyBR(order.taxaEntrega)}\n` : ''}${order.desconto > 0 ? `*Desconto:* -R$ ${formatCurrencyBR(order.desconto)}\n` : ''}*TOTAL A PAGAR:* R$ ${formatCurrencyBR(order.valorTotal)}
-
-*Forma de Pagamento:* ${paymentLabel}${paymentStatusNote}${order.trocoPara ? ` (Troco para R$ ${formatCurrencyBR(order.trocoPara)})` : ''}
-${pixBlock}
+${totalsAndPaymentBlock}
+${pixBlock}${trackingUrl ? `\n\n*Acompanhe seu pedido:* ${trackingUrl}` : ''}
 ${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}
 Obrigado por escolher a Beju Caramelos! ✨`
       .replace(/\n{3,}/g, '\n\n')
@@ -536,7 +680,7 @@ Obrigado por escolher a Beju Caramelos! ✨`
 
   const whatsappMessage =
     targetOrder && waPreviewMode === 'STATUS'
-      ? formatStatusNotificationMessage(targetOrder, targetOrder.status, products, units)
+      ? formatStatusNotificationMessage(targetOrder, targetOrder.status, products, units, waSettings)
       : generateWhatsAppText(targetOrder);
 
   const handleCopy = () => {
@@ -1046,12 +1190,99 @@ Obrigado por escolher a Beju Caramelos! ✨`
               )}
             </div>
 
+            {/* 2B. Card de Bonificações (ADMIN e GERENTE) */}
+            {canViewFinancials(userRole) && (
+              <div className="rounded-xl border border-purple-200 bg-gradient-to-br from-purple-50 to-fuchsia-50/70 shadow-2xs overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => toggleIndicator('BONIFICACOES')}
+                  aria-expanded={expandedIndicator === 'BONIFICACOES'}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-purple-100/50 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Gift className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                    <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-purple-900 truncate">
+                      Bonificações
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {expandedIndicator !== 'BONIFICACOES' && (
+                      <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-full bg-white/90 text-purple-800 border border-purple-200 whitespace-nowrap">
+                        {bonificacaoAnalytics.totalCount} • R$ {formatCurrencyBR(bonificacaoAnalytics.totalCommercial)}
+                      </span>
+                    )}
+                    {expandedIndicator === 'BONIFICACOES' ? (
+                      <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                    )}
+                  </div>
+                </button>
+
+                {expandedIndicator === 'BONIFICACOES' && (
+                  <div className="p-3 border-t border-purple-200/70 space-y-2.5">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="bg-white/90 border border-purple-200/80 rounded-lg p-2">
+                        <span className="text-[9px] font-medium text-purple-700 uppercase block leading-tight">
+                          No Mês Atual
+                        </span>
+                        <div className="text-xs font-bold font-mono text-purple-950 mt-0.5">
+                          R$ {formatCurrencyBR(bonificacaoAnalytics.monthCommercial)}
+                        </div>
+                        <span className="text-[9px] text-purple-700 font-semibold block">
+                          {bonificacaoAnalytics.monthCount} {bonificacaoAnalytics.monthCount === 1 ? 'pedido' : 'pedidos'}
+                        </span>
+                      </div>
+                      <div className="bg-white/90 border border-purple-200/80 rounded-lg p-2">
+                        <span className="text-[9px] font-medium text-purple-700 uppercase block leading-tight">
+                          Total Período
+                        </span>
+                        <div className="text-xs font-bold font-mono text-purple-950 mt-0.5">
+                          R$ {formatCurrencyBR(bonificacaoAnalytics.totalCommercial)}
+                        </div>
+                        <span className="text-[9px] text-purple-700 font-semibold block">
+                          {bonificacaoAnalytics.totalCount} ped. ({bonificacaoAnalytics.shareOfRevenuePct.toFixed(1)}% fat.)
+                        </span>
+                      </div>
+                    </div>
+
+                    {bonificacaoAnalytics.byReason.length === 0 ? (
+                      <p className="text-[11px] text-purple-800/75 text-center py-1">
+                        Nenhum pedido bonificado neste recorte.
+                      </p>
+                    ) : (
+                      <div className="space-y-1">
+                        <span className="text-[9px] font-mono font-bold uppercase tracking-wider text-purple-800 block">
+                          Por Motivo (Valor Comercial)
+                        </span>
+                        {bonificacaoAnalytics.byReason.map(item => (
+                          <div
+                            key={item.label}
+                            className="flex items-center justify-between gap-2 text-[11px] bg-white/80 border border-purple-100 rounded-lg px-2 py-1"
+                          >
+                            <span className="text-slate-700 font-medium truncate" title={item.label}>
+                              {item.label} ({item.count})
+                            </span>
+                            <span className="font-mono font-bold text-purple-900 shrink-0">
+                              R$ {formatCurrencyBR(item.commercial)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* 3. Gráficos por Região, Produto e Unidade */}
             <IndicadoresCharts
               orders={customerValidOrders}
               products={products}
               customers={customers}
               units={units}
+              financialRecords={financialRecords}
+              financialChannels={financialChannels}
               canViewFinancials={canViewFinancials(userRole)}
               isRegionExpanded={expandedIndicator === 'REGIAO'}
               onToggleRegion={() => toggleIndicator('REGIAO')}
@@ -1205,6 +1436,35 @@ Obrigado por escolher a Beju Caramelos! ✨`
                       <span>Enviar WhatsApp</span>
                     </button>
                   </div>
+
+                  {waSettings.includeTrackingLink && targetOrder?.trackingToken && targetOrder.status !== 'CANCELADO' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const url = buildOrderTrackingUrl(targetOrder.trackingToken);
+                        if (!url) return;
+                        navigator.clipboard.writeText(url);
+                        setTrackingCopied(true);
+                        setTimeout(() => setTrackingCopied(false), 2500);
+                      }}
+                      className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-[11px] font-semibold bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 transition-colors cursor-pointer"
+                    >
+                      {trackingCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <ExternalLink className="w-3.5 h-3.5 text-brand-600" />}
+                      <span>{trackingCopied ? 'Link de Rastreio Copiado!' : 'Copiar Link de Rastreio'}</span>
+                    </button>
+                  )}
+
+                  {targetOrder && isPixPaymentPending(targetOrder) && (
+                    <PixQrCodeCard
+                      pixKey={resolveOrderPixKey(targetOrder, units)}
+                      brCode={buildOrderPixBrCode(targetOrder, units)}
+                      amount={getOrderRemainingAmount(targetOrder)}
+                      unitName={resolveOrderUnit(targetOrder, units)?.nome || 'Beju Caramelos'}
+                      compact
+                      showQrByDefault={false}
+                      showDynamicQr={waSettings.enableDynamicPixQrCode}
+                    />
+                  )}
                 </div>
               )}
             </div>
@@ -1216,6 +1476,11 @@ Obrigado por escolher a Beju Caramelos! ✨`
                   o =>
                     o.status !== 'CANCELADO' &&
                     !isReplenishmentOrder(o) &&
+                    !isOrderPureBonified(
+                      o,
+                      financialRecordsByOrderId.get(o.id),
+                      activeFinancialChannels
+                    ) &&
                     getEffectivePaymentStatus(o) !== 'PAGO'
                 )
                 .sort((a, b) =>

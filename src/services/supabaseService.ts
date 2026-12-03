@@ -28,7 +28,13 @@ import {
   BankStatementEntry,
   ActivityNoticeEvent,
   ActivityNoticeType,
-  ActivityNoticeSeverity
+  ActivityNoticeSeverity,
+  DeliveryFeeZone,
+  PublicOrderTracking,
+  DeliveryShift,
+  PaymentMethod,
+  PaymentStatus,
+  BonificadoMotivo
 } from '../types';
 import { decodePaymentInstructions, encodePaymentInstructions } from '../utils/paymentStatus';
 import { extractLocalDateYyyyMmDd } from '../utils/deliveryTimeRange';
@@ -364,6 +370,8 @@ export class SupabaseService {
         desconto: Number(o.desconto),
         valorTotal: Number(o.valor_total),
         formaPagamento: o.forma_pagamento,
+        bonificado: Boolean(o.bonificado),
+        bonificadoMotivo: (o.bonificado_motivo as BonificadoMotivo) || undefined,
         statusPagamento: paymentMeta.statusPagamento,
         valorPago: paymentMeta.valorPago,
         trocoPara: o.troco_para ? Number(o.troco_para) : undefined,
@@ -371,6 +379,7 @@ export class SupabaseService {
         motivoCancelamento: paymentMeta.motivoCancelamento,
         observacoes: o.observacoes || '',
         detalheEntrega: o.detalhe_entrega || '',
+        trackingToken: o.codigo_rastreio ? String(o.codigo_rastreio) : undefined,
         itens: (o.itens || []).map((i: any) => ({
           id: i.id,
           produtoId: i.produto_id,
@@ -419,6 +428,8 @@ export class SupabaseService {
       desconto: order.desconto,
       valor_total: order.valorTotal,
       forma_pagamento: order.formaPagamento,
+      bonificado: Boolean(order.bonificado),
+      bonificado_motivo: order.bonificado ? (order.bonificadoMotivo || null) : null,
       troco_para: order.trocoPara ?? null,
       instrucoes_pagamento: encodePaymentInstructions(
         order.instrucoesPagamento,
@@ -448,8 +459,19 @@ export class SupabaseService {
     };
 
     let { data: savedOrder, error } = await executeSave(orderPayload);
-    if (error && (error.message?.includes('data_hora_entrega_fim') || error.message?.includes('turno_entrega'))) {
-      const { data_hora_entrega_fim: _omittedEnd, turno_entrega: _omittedTurno, ...fallbackPayload } = orderPayload;
+    if (
+      error &&
+      (error.message?.includes('data_hora_entrega_fim') ||
+        error.message?.includes('turno_entrega') ||
+        error.message?.includes('bonificado'))
+    ) {
+      const {
+        data_hora_entrega_fim: _omittedEnd,
+        turno_entrega: _omittedTurno,
+        bonificado: _omittedBonif,
+        bonificado_motivo: _omittedBonifMotivo,
+        ...fallbackPayload
+      } = orderPayload;
       ({ data: savedOrder, error } = await executeSave(fallbackPayload));
     }
     if (error) throw error;
@@ -477,6 +499,7 @@ export class SupabaseService {
       return {
         ...order,
         id: savedOrder.id,
+        trackingToken: savedOrder.codigo_rastreio ? String(savedOrder.codigo_rastreio) : order.trackingToken,
         itens: (savedItems || []).map((i: any) => ({
           id: i.id,
           produtoId: i.produto_id,
@@ -488,7 +511,11 @@ export class SupabaseService {
       };
     }
 
-    return { ...order, id: savedOrder.id };
+    return {
+      ...order,
+      id: savedOrder.id,
+      trackingToken: savedOrder.codigo_rastreio ? String(savedOrder.codigo_rastreio) : order.trackingToken,
+    };
   }
 
   static async updateOrderStatus(orderId: string, status: OrderStatus): Promise<void> {
@@ -1537,6 +1564,131 @@ export class SupabaseService {
     }
   }
 
+  static async getTypedDeliveryFeeZones(): Promise<DeliveryFeeZone[]> {
+    const rows = await this.getDeliveryFeeZones();
+    return rows.map(r => ({
+      id: String(r.id),
+      bairro: String(r.bairro || ''),
+      bairroNormalizado: String(r.bairro_normalizado || r.bairro || ''),
+      cepPrefixo: r.cep_prefixo ? String(r.cep_prefixo) : undefined,
+      unidadeAtendimentoId: String(r.unidade_atendimento_id || ''),
+      taxaEntrega: Number(r.taxa_entrega || 0),
+      tempoEstimadoMinutos: Number(r.tempo_estimado_minutos ?? 45),
+      ativo: r.ativo !== false,
+      createdAt: r.created_at ? String(r.created_at) : undefined,
+    }));
+  }
+
+  static async saveDeliveryFeeZone(zone: DeliveryFeeZone): Promise<DeliveryFeeZone> {
+    if (!this.isConfigured()) return zone;
+    const isUuid = (v?: string) =>
+      Boolean(v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v));
+
+    const bairro = zone.bairro.trim();
+    const bairroNormalizado = bairro
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const cepPrefixo = (zone.cepPrefixo || '').replace(/\D/g, '').trim() || null;
+
+    const payload: Record<string, unknown> = {
+      bairro,
+      bairro_normalizado: bairroNormalizado,
+      cep_prefixo: cepPrefixo,
+      unidade_atendimento_id: zone.unidadeAtendimentoId,
+      taxa_entrega: Math.max(0, Number(zone.taxaEntrega) || 0),
+      tempo_estimado_minutos: Math.max(1, Math.round(Number(zone.tempoEstimadoMinutos) || 45)),
+      ativo: zone.ativo !== false,
+    };
+
+    const query = isUuid(zone.id)
+      ? supabase!
+          .from('taxas_entrega_bairros')
+          .update(payload)
+          .eq('id', zone.id)
+          .select('id, bairro, bairro_normalizado, cep_prefixo, unidade_atendimento_id, taxa_entrega, tempo_estimado_minutos, ativo, created_at')
+          .single()
+      : supabase!
+          .from('taxas_entrega_bairros')
+          .insert(payload)
+          .select('id, bairro, bairro_normalizado, cep_prefixo, unidade_atendimento_id, taxa_entrega, tempo_estimado_minutos, ativo, created_at')
+          .single();
+
+    const { data, error } = await query;
+    if (error) throw error;
+    return {
+      id: String(data.id),
+      bairro: String(data.bairro || ''),
+      bairroNormalizado: String(data.bairro_normalizado || data.bairro || ''),
+      cepPrefixo: data.cep_prefixo ? String(data.cep_prefixo) : undefined,
+      unidadeAtendimentoId: String(data.unidade_atendimento_id || ''),
+      taxaEntrega: Number(data.taxa_entrega || 0),
+      tempoEstimadoMinutos: Number(data.tempo_estimado_minutos ?? 45),
+      ativo: data.ativo !== false,
+      createdAt: data.created_at ? String(data.created_at) : undefined,
+    };
+  }
+
+  static async deleteDeliveryFeeZone(zoneId: string): Promise<void> {
+    if (!this.isConfigured() || zoneId.startsWith('zone-')) return;
+    const { error } = await supabase!
+      .from('taxas_entrega_bairros')
+      .delete()
+      .eq('id', zoneId);
+    if (error) throw error;
+  }
+
+  static async getPublicOrderTracking(token: string): Promise<PublicOrderTracking | null> {
+    if (!this.isConfigured()) return null;
+    const trimmed = token.trim();
+    if (!trimmed) return null;
+    const { data, error } = await supabase!.rpc('get_public_order_tracking', {
+      p_token: trimmed,
+    });
+    if (error) throw error;
+    if (!data || typeof data !== 'object') return null;
+
+    const r = data as Record<string, any>;
+    return {
+      numeroPedido: String(r.numero_pedido || ''),
+      status: r.status as OrderStatus,
+      dataPedido: String(r.data_pedido || ''),
+      dataHoraEntrega: String(r.data_hora_entrega || ''),
+      dataHoraEntregaFim: r.data_hora_entrega_fim ? String(r.data_hora_entrega_fim) : undefined,
+      turnoEntrega: r.turno_entrega ? (String(r.turno_entrega) as DeliveryShift) : undefined,
+      tipoEntrega: r.tipo_entrega as PublicOrderTracking['tipoEntrega'],
+      clientePrimeiroNome: String(r.cliente_primeiro_nome || 'Cliente'),
+      valorSubtotal: Number(r.valor_subtotal || 0),
+      taxaEntrega: Number(r.taxa_entrega || 0),
+      desconto: Number(r.desconto || 0),
+      valorTotal: Number(r.valor_total || 0),
+      formaPagamento: (r.forma_pagamento || 'pix') as PaymentMethod,
+      bonificado: Boolean(r.bonificado),
+      statusPagamento: (r.status_pagamento || 'PENDENTE') as PaymentStatus,
+      valorPago: r.valor_pago !== null && r.valor_pago !== undefined ? Number(r.valor_pago) : undefined,
+      unidadeOrigemId: String(r.unidade_origem_id || ''),
+      unidadeNome: String(r.unidade_nome || 'Beju Caramelos'),
+      unidadeEndereco: r.unidade_endereco ? String(r.unidade_endereco) : undefined,
+      unidadeCidade: r.unidade_cidade ? String(r.unidade_cidade) : undefined,
+      unidadeTelefone: r.unidade_telefone ? String(r.unidade_telefone) : undefined,
+      unidadeChavePix: r.unidade_chave_pix ? String(r.unidade_chave_pix) : undefined,
+      unidadeRetiradaNome: r.unidade_retirada_nome ? String(r.unidade_retirada_nome) : undefined,
+      unidadeRetiradaEndereco: r.unidade_retirada_endereco ? String(r.unidade_retirada_endereco) : undefined,
+      unidadeRetiradaCidade: r.unidade_retirada_cidade ? String(r.unidade_retirada_cidade) : undefined,
+      itens: Array.isArray(r.itens)
+        ? r.itens.map((i: any) => ({
+            descricao: String(i.descricao || 'Produto'),
+            quantidade: Number(i.quantidade || 0),
+            precoUnitario: Number(i.preco_unitario || 0),
+            subtotal: Number(i.subtotal || 0),
+          }))
+        : [],
+    };
+  }
+
   static async getPublicReservedStock(unidadeId?: string): Promise<Map<string, number>> {
     const map = new Map<string, number>();
     if (!this.isConfigured()) return map;
@@ -1596,6 +1748,7 @@ export class SupabaseService {
       ...order,
       id: data.id,
       numeroPedido: data.numero_pedido,
+      trackingToken: data.codigo_rastreio ? String(data.codigo_rastreio) : order.trackingToken,
       status: 'PENDENTE',
       valorSubtotal: Number(data.valor_subtotal),
       taxaEntrega: Number(data.taxa_entrega),

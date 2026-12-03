@@ -173,7 +173,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <div
       className={`relative shrink-0 print:hidden ${
         isCollapsed ? 'w-11 sm:w-12' : 'w-11 sm:w-12 lg:w-36'
-      } h-[calc(100vh-3.5rem)] md:h-[calc(100vh-4rem)] transition-all duration-200`}
+      } h-full transition-all duration-200`}
     >
       {!isCollapsed && (
         <div
@@ -190,7 +190,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Navigation Items */}
       <div
         className={`px-1.5 py-2 space-y-1 overflow-y-auto ${
-          !isCollapsed && onOpenAvisos ? 'shrink-0 max-h-[52%]' : 'flex-1 min-h-0'
+          !isCollapsed && onOpenAvisos ? 'grow-0 shrink min-h-0' : 'flex-1 min-h-0'
         }`}
       >
         <div className={`flex items-center ${isCollapsed ? 'justify-center' : 'gap-1 px-0.5'} py-1.5`}>
@@ -316,8 +316,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         };
 
         return (
-          <div className="flex-1 min-h-0 px-1.5 pt-2 pb-1.5 border-t border-dashed border-pink-200 flex flex-col">
-            <div className="w-full flex-1 min-h-0 flex flex-col rounded-xl p-2 bg-gradient-to-br from-amber-50 via-pink-50 to-violet-50 border border-pink-200 hover:border-pink-300 shadow-2xs text-left transition-all overflow-hidden">
+          <div className="grow shrink-0 basis-[76px] min-h-[76px] px-1.5 py-1.5 border-t border-dashed border-pink-200 flex flex-col">
+            <div className="w-full flex-1 min-h-0 flex flex-col rounded-xl p-1.5 bg-gradient-to-br from-amber-50 via-pink-50 to-violet-50 border border-pink-200 hover:border-pink-300 shadow-2xs text-left transition-all overflow-hidden">
               <button
                 type="button"
                 onClick={openMural}
@@ -342,14 +342,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div
                 onScroll={() => setHoveredAviso(null)}
                 onMouseLeave={() => setHoveredAviso(null)}
-                className="flex-1 min-h-0 overflow-y-auto space-y-1.5 my-2 pr-0.5 w-full"
+                className="flex-1 min-h-0 overflow-y-auto space-y-1.5 my-1 pr-0.5 w-full"
               >
                 {previewItems.length === 0 ? (
                   <button
                     type="button"
                     onClick={openMural}
                     aria-label="Abrir Mural de Avisos"
-                    className="w-full h-full flex flex-col items-center justify-center text-center px-1 py-2 cursor-pointer hover:bg-white/50 rounded-lg transition-colors"
+                    className="w-full min-h-full flex flex-col items-center justify-center text-center px-1 py-2 cursor-pointer hover:bg-white/50 rounded-lg transition-colors"
                   >
                     <span className="text-lg leading-none" aria-hidden="true">
                       {avisos24hCount > 0 ? '✅' : '🍬'}
@@ -418,7 +418,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={openMural}
                 aria-label="Abrir Mural de Avisos"
-                className="shrink-0 pt-1.5 border-t border-pink-200/70 w-full flex items-center justify-between text-[9px] font-mono font-bold text-pink-600 hover:text-pink-800 cursor-pointer"
+                className="shrink-0 pt-1 border-t border-pink-200/70 w-full flex items-center justify-between text-[9px] font-mono font-bold text-pink-600 hover:text-pink-800 cursor-pointer"
               >
                 <span className="inline-flex items-center gap-0.5">
                   <Sparkles className="w-2.5 h-2.5" />

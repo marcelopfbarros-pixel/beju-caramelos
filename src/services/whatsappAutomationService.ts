@@ -1,4 +1,4 @@
-import { Order, OrderStatus, Product, StoreUnit } from '../types';
+import { DeliveryFeeZone, Order, OrderStatus, Product, StoreUnit } from '../types';
 import { resolveCoordinates, haversineKm } from './routeOptimizerService';
 import { formatDeliveryTimeRange } from '../utils/deliveryTimeRange';
 import { formatCurrencyBR } from '../components/CurrencyInput';
@@ -7,9 +7,14 @@ import {
   getOrderPaidAmount,
   getOrderRemainingAmount
 } from '../utils/paymentStatus';
+import { extractOrderTxid, generatePixBrCode } from '../utils/pixBrCode';
+import { matchDeliveryFeeZone } from '../utils/deliveryFeeZones';
 
 export interface WhatsAppAutomationSettings {
   autoPromptOnStatusChange: boolean;
+  includeTrackingLink: boolean;
+  enableDynamicPixQrCode: boolean;
+  deliveryFeeMode: 'DISTANCIA' | 'BAIRRO';
   apiEnabled: boolean;
   apiProvider: 'WEBHOOK' | 'EVOLUTION' | 'ZAPI';
   apiEndpointUrl: string;
@@ -21,6 +26,20 @@ export interface WhatsAppAutomationSettings {
   maxDeliveryRadiusKm: number;
   templates: Record<OrderStatus, string>;
 }
+
+export interface PublicCheckoutOptions {
+  includeTrackingLink: boolean;
+  enableDynamicPixQrCode: boolean;
+  deliveryFeeMode: 'DISTANCIA' | 'BAIRRO';
+  defaultDeliveryFee: number;
+  baseFeeMaxKm: number;
+  baseFeeAmount: number;
+  extraFeePerKm: number;
+  maxDeliveryRadiusKm: number;
+}
+
+export const PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY = 'public_checkout_options';
+export const WA_SETTINGS_UPDATED_EVENT = 'juju:wa-settings-updated';
 
 const STORAGE_KEY = 'juju_whatsapp_automation_settings';
 
@@ -43,6 +62,9 @@ export const DEFAULT_WHATSAPP_TEMPLATES: Record<OrderStatus, string> = {
 
 export const DEFAULT_AUTOMATION_SETTINGS: WhatsAppAutomationSettings = {
   autoPromptOnStatusChange: true,
+  includeTrackingLink: false,
+  enableDynamicPixQrCode: false,
+  deliveryFeeMode: 'DISTANCIA',
   apiEnabled: false,
   apiProvider: 'WEBHOOK',
   apiEndpointUrl: '',
@@ -83,6 +105,9 @@ export function getWhatsAppAutomationSettings(): WhatsAppAutomationSettings {
     return {
       ...DEFAULT_AUTOMATION_SETTINGS,
       ...parsed,
+      includeTrackingLink: Boolean(parsed.includeTrackingLink),
+      enableDynamicPixQrCode: Boolean(parsed.enableDynamicPixQrCode),
+      deliveryFeeMode: parsed.deliveryFeeMode === 'BAIRRO' ? 'BAIRRO' : 'DISTANCIA',
       baseFeeMaxKm: typeof parsed.baseFeeMaxKm === 'number' ? parsed.baseFeeMaxKm : 15,
       baseFeeAmount: typeof parsed.baseFeeAmount === 'number' ? parsed.baseFeeAmount : 18.0,
       defaultDeliveryFee:
@@ -99,9 +124,57 @@ export function getWhatsAppAutomationSettings(): WhatsAppAutomationSettings {
 export function saveWhatsAppAutomationSettings(settings: WhatsAppAutomationSettings): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(WA_SETTINGS_UPDATED_EVENT, { detail: settings }));
+    }
   } catch (err) {
     console.error('Erro ao salvar configurações de automação WhatsApp:', err);
   }
+}
+
+export function extractPublicCheckoutOptions(
+  settings: WhatsAppAutomationSettings
+): PublicCheckoutOptions {
+  return {
+    includeTrackingLink: Boolean(settings.includeTrackingLink),
+    enableDynamicPixQrCode: Boolean(settings.enableDynamicPixQrCode),
+    deliveryFeeMode: settings.deliveryFeeMode === 'BAIRRO' ? 'BAIRRO' : 'DISTANCIA',
+    defaultDeliveryFee: Number(settings.defaultDeliveryFee ?? 18.0),
+    baseFeeMaxKm: Number(settings.baseFeeMaxKm ?? 15),
+    baseFeeAmount: Number(settings.baseFeeAmount ?? 18.0),
+    extraFeePerKm: Number(settings.extraFeePerKm ?? 2.0),
+    maxDeliveryRadiusKm: Number(settings.maxDeliveryRadiusKm ?? 25),
+  };
+}
+
+export function applyPublicCheckoutOptionsToLocalSettings(
+  opts?: Partial<PublicCheckoutOptions> | null
+): WhatsAppAutomationSettings {
+  const current = getWhatsAppAutomationSettings();
+  if (!opts || typeof opts !== 'object') return current;
+  const merged: WhatsAppAutomationSettings = {
+    ...current,
+    ...(typeof opts.includeTrackingLink === 'boolean'
+      ? { includeTrackingLink: opts.includeTrackingLink }
+      : {}),
+    ...(typeof opts.enableDynamicPixQrCode === 'boolean'
+      ? { enableDynamicPixQrCode: opts.enableDynamicPixQrCode }
+      : {}),
+    ...(opts.deliveryFeeMode === 'BAIRRO' || opts.deliveryFeeMode === 'DISTANCIA'
+      ? { deliveryFeeMode: opts.deliveryFeeMode }
+      : {}),
+    ...(typeof opts.defaultDeliveryFee === 'number'
+      ? { defaultDeliveryFee: opts.defaultDeliveryFee }
+      : {}),
+    ...(typeof opts.baseFeeMaxKm === 'number' ? { baseFeeMaxKm: opts.baseFeeMaxKm } : {}),
+    ...(typeof opts.baseFeeAmount === 'number' ? { baseFeeAmount: opts.baseFeeAmount } : {}),
+    ...(typeof opts.extraFeePerKm === 'number' ? { extraFeePerKm: opts.extraFeePerKm } : {}),
+    ...(typeof opts.maxDeliveryRadiusKm === 'number'
+      ? { maxDeliveryRadiusKm: opts.maxDeliveryRadiusKm }
+      : {}),
+  };
+  saveWhatsAppAutomationSettings(merged);
+  return merged;
 }
 
 export function normalizePhoneForWhatsApp(rawPhone: string): string {
@@ -136,6 +209,7 @@ export function formatUnitAddress(unit?: StoreUnit): string {
 
 export function isPixPaymentPending(order: Partial<Order>): boolean {
   if (order.status === 'CANCELADO' || order.status === 'ENTREGUE') return false;
+  if ((Number(order.valorTotal) || 0) <= 0.009) return false;
   const method = (order.formaPagamento || '').trim().toLowerCase();
   return method === 'pix' && getEffectivePaymentStatus(order) !== 'PAGO';
 }
@@ -155,8 +229,37 @@ export function resolveOrderPixKey(order: Partial<Order>, units: StoreUnit[]): s
   );
 }
 
-export function buildOrderPixBlock(order: Partial<Order>, units: StoreUnit[]): string {
+export function buildOrderTrackingUrl(trackingToken?: string): string {
+  const token = String(trackingToken || '').trim();
+  if (!token) return '';
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://juju-delivery-app.netlify.app';
+  return `${origin}/?pedido=${encodeURIComponent(token)}`;
+}
+
+export function buildOrderPixBrCode(order: Partial<Order>, units: StoreUnit[]): string {
   if (!isPixPaymentPending(order)) return '';
+  const resolvedPixKey = resolveOrderPixKey(order, units);
+  const pickupUnit = resolveOrderUnit(order, units);
+  const remainingAmt = getOrderRemainingAmount(order);
+  return generatePixBrCode({
+    pixKey: resolvedPixKey,
+    amount: remainingAmt > 0 ? remainingAmt : undefined,
+    merchantName: 'BEJU CARAMELOS',
+    merchantCity: pickupUnit?.cidade || 'SALVADOR',
+    txid: extractOrderTxid(order.numeroPedido),
+  });
+}
+
+export function buildOrderPixBlock(
+  order: Partial<Order>,
+  units: StoreUnit[],
+  customSettings?: WhatsAppAutomationSettings
+): string {
+  if (!isPixPaymentPending(order)) return '';
+  const settings = customSettings || getWhatsAppAutomationSettings();
   const resolvedPixKey = resolveOrderPixKey(order, units);
   const payStatus = getEffectivePaymentStatus(order);
   const remainingAmt = getOrderRemainingAmount(order);
@@ -164,7 +267,9 @@ export function buildOrderPixBlock(order: Partial<Order>, units: StoreUnit[]): s
     payStatus === 'SINAL' && remainingAmt > 0
       ? ` (Restante: R$ ${formatCurrencyBR(remainingAmt)})`
       : '';
-  return `*Chave PIX:* ${resolvedPixKey}${remainingNote}\n_Favor enviar o comprovante por aqui para agilizar o preparo!_`;
+  const brCode = settings.enableDynamicPixQrCode ? buildOrderPixBrCode(order, units) : '';
+  const copyPastePart = brCode ? `\n*PIX Copia e Cola:*\n${brCode}` : '';
+  return `*Chave PIX:* ${resolvedPixKey}${remainingNote}${copyPastePart}\n_Favor enviar o comprovante por aqui para agilizar o preparo!_`;
 }
 
 export function formatStatusNotificationMessage(
@@ -181,8 +286,16 @@ export function formatStatusNotificationMessage(
   const pickupUnit = resolveOrderUnit(order, units) || originUnit;
   const activeUnit = status === 'EM_ROTA' ? originUnit || pickupUnit : pickupUnit;
 
+  const isBonif = Boolean(order.bonificado);
+  const isPureBonif = isBonif && (Number(order.valorTotal) || 0) <= 0.009;
+
   const itensText = (order.itens || [])
-    .map(i => `• ${i.quantidade}x ${prodMap.get(i.produtoId)?.descricao || 'Produto'} (R$ ${formatCurrencyBR(i.subtotal)})`)
+    .map(i => {
+      const desc = prodMap.get(i.produtoId)?.descricao || 'Produto';
+      if (isPureBonif) return `• ${i.quantidade}x ${desc}`;
+      if (isBonif) return `• ${i.quantidade}x ${desc} (Cortesia)`;
+      return `• ${i.quantidade}x ${desc} (R$ ${formatCurrencyBR(i.subtotal)})`;
+    })
     .join('\n');
 
   const normalizedMethod = (order.formaPagamento || 'pix').trim().toLowerCase();
@@ -218,7 +331,9 @@ export function formatStatusNotificationMessage(
         }`;
 
   const pixInfo =
-    status === 'CANCELADO' || status === 'ENTREGUE' ? '' : buildOrderPixBlock(order, units);
+    status === 'CANCELADO' || status === 'ENTREGUE' || isPureBonif
+      ? ''
+      : buildOrderPixBlock(order, units, settings);
 
   const horarioText = formatDeliveryTimeRange(order.dataHoraEntrega, order.dataHoraEntregaFim, {
     tipoEntrega: order.tipoEntrega,
@@ -235,23 +350,38 @@ export function formatStatusNotificationMessage(
       ? `*Endereço de Coleta:* ${resolvedAddress}`
       : '';
 
+  const trackingUrl = settings.includeTrackingLink ? buildOrderTrackingUrl(order.trackingToken) : '';
+
   let message = template
     .replace(/\{cliente\}/g, order.clienteNome || 'Cliente')
     .replace(/\{pedido\}/g, order.numeroPedido || '')
     .replace(/\{itens\}/g, itensText || '—')
+    .replace(
+      /\*Total:\*\s*R\$\s*\{total\}\s*\(\{pagamento\}\)/gi,
+      isPureBonif
+        ? '🎁 *Cortesia / Bonificação*'
+        : isBonif
+        ? `*Taxa de Entrega:* R$ {total} ({pagamento})`
+        : '*Total:* R$ {total} ({pagamento})'
+    )
     .replace(/\{total\}/g, formatCurrencyBR(order.valorTotal))
     .replace(/\{modalidade\}/g, modalidadeText)
     .replace(/(^|\n)\{endereco\}(?=\n|$)/g, `$1${standaloneAddressLine}`)
     .replace(/\{endereco\}/g, resolvedAddress)
     .replace(/\{unidade\}/g, activeUnit?.nome || 'Beju Caramelos')
     .replace(/\{horario\}/g, horarioText)
-    .replace(/\{pagamento\}/g, paymentWithStatus)
+    .replace(/\{pagamento\}/g, isPureBonif ? 'Cortesia / Bonificação' : paymentWithStatus)
     .replace(/\{pix\}/g, pixInfo)
+    .replace(/\{rastreio\}/g, trackingUrl ? `*Acompanhe seu pedido:* ${trackingUrl}` : '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
   if (pixInfo && !message.includes('*Chave PIX:*')) {
     message = `${message}\n${pixInfo}`.replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  if (trackingUrl && status !== 'CANCELADO' && !message.includes(trackingUrl)) {
+    message = `${message}\n\n*Acompanhe seu pedido:* ${trackingUrl}`;
   }
 
   return message;
@@ -303,13 +433,15 @@ export async function dispatchWhatsAppMessage(
 export async function calculateNearestUnitAndDeliveryFee(
   customerAddress: string,
   customerCep: string | undefined,
-  units: StoreUnit[]
+  units: StoreUnit[],
+  deliveryFeeZones: DeliveryFeeZone[] = []
 ): Promise<{
   nearestUnit: StoreUnit;
   distanceKm: number;
   deliveryFee: number;
   baseFeeMaxKm: number;
   exceedsMaxRadius: boolean;
+  matchedZone?: DeliveryFeeZone | null;
 }> {
   const settings = getWhatsAppAutomationSettings();
   const baseLimitKm = settings.baseFeeMaxKm ?? 15;
@@ -317,6 +449,22 @@ export async function calculateNearestUnitAndDeliveryFee(
   const activeStores = units.filter(u => u.ativo && u.tipo === 'LOJA');
   const candidateUnits = activeStores.length > 0 ? activeStores : units.filter(u => u.ativo);
   const fallbackUnit = candidateUnits[0] || units[0];
+
+  if (settings.deliveryFeeMode === 'BAIRRO' && deliveryFeeZones.length > 0) {
+    const matchedZone = matchDeliveryFeeZone(customerAddress, customerCep, deliveryFeeZones);
+    if (matchedZone) {
+      const zoneUnit =
+        units.find(u => u.id === matchedZone.unidadeAtendimentoId && u.ativo) || fallbackUnit;
+      return {
+        nearestUnit: zoneUnit,
+        distanceKm: 0,
+        deliveryFee: Number(matchedZone.taxaEntrega || 0),
+        baseFeeMaxKm: baseLimitKm,
+        exceedsMaxRadius: false,
+        matchedZone,
+      };
+    }
+  }
 
   if (!customerAddress.trim() && !(customerCep || '').replace(/\D/g, '')) {
     return {
