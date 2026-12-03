@@ -50,7 +50,9 @@ import { FullBackupPayload } from './services/excelService';
 import { supabase } from './services/supabaseClient';
 import {
   applyPublicCheckoutOptionsToLocalSettings,
+  applyWhatsAppTemplatesConfigToLocalSettings,
   extractPublicCheckoutOptions,
+  extractWhatsAppTemplatesConfig,
   getWhatsAppAutomationSettings,
   formatStatusNotificationMessage,
   dispatchWhatsAppMessage,
@@ -58,6 +60,8 @@ import {
   isPixPaymentPending,
   PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY,
   PublicCheckoutOptions,
+  WHATSAPP_TEMPLATES_CONFIG_KEY,
+  WhatsAppTemplatesConfig,
   resolveOrderPixKey
 } from './services/whatsappAutomationService';
 import {
@@ -578,16 +582,20 @@ export const App: React.FC = () => {
       }
 
       // 10. Sync Shared App Configurations & Delivery Fee Zones
-      const [dbGoals, dbIntro, dbThankYou, dbEnv, dbCheckoutOpts, fetchedZones] = await Promise.all([
+      const [dbGoals, dbIntro, dbThankYou, dbEnv, dbCheckoutOpts, dbWaTemplates, fetchedZones] = await Promise.all([
         SupabaseService.getAppConfig<MonthlyRevenueGoals>('revenue_goals'),
         SupabaseService.getAppConfig<CardapioIntroConfig>('cardapio_intro_config'),
         SupabaseService.getAppConfig<CardapioThankYouConfig>('cardapio_thankyou_config'),
         SupabaseService.getAppConfig<DatabaseEnvironment>(DATABASE_ENV_CONFIG_KEY),
         SupabaseService.getAppConfig<PublicCheckoutOptions>(PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY).catch(() => null),
+        SupabaseService.getAppConfig<WhatsAppTemplatesConfig>(WHATSAPP_TEMPLATES_CONFIG_KEY).catch(() => null),
         SupabaseService.getTypedDeliveryFeeZones().catch(() => [] as DeliveryFeeZone[])
       ]);
       if (dbCheckoutOpts) {
         applyPublicCheckoutOptionsToLocalSettings(dbCheckoutOpts);
+      }
+      if (dbWaTemplates) {
+        applyWhatsAppTemplatesConfigToLocalSettings(dbWaTemplates);
       }
       setDeliveryFeeZones(fetchedZones);
 
@@ -1436,6 +1444,17 @@ export const App: React.FC = () => {
             PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY,
             extractPublicCheckoutOptions(mergedOpts)
           ).catch(err => console.warn('Falha ao restaurar opções públicas de checkout:', err));
+        }
+      }
+      if (data.appConfigs.whatsapp_templates && typeof data.appConfigs.whatsapp_templates === 'object') {
+        const mergedTpl = applyWhatsAppTemplatesConfigToLocalSettings(
+          data.appConfigs.whatsapp_templates as Partial<WhatsAppTemplatesConfig>
+        );
+        if (isSupabaseOnline) {
+          void SupabaseService.saveAppConfig(
+            WHATSAPP_TEMPLATES_CONFIG_KEY,
+            extractWhatsAppTemplatesConfig(mergedTpl)
+          ).catch(err => console.warn('Falha ao restaurar templates de WhatsApp:', err));
         }
       }
       if (data.appConfigs.database_environment !== undefined && databaseEnvironment !== 'PRODUCAO') {

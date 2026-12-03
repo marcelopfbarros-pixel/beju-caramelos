@@ -24,7 +24,18 @@ export interface WhatsAppAutomationSettings {
   baseFeeAmount: number;
   extraFeePerKm: number;
   maxDeliveryRadiusKm: number;
+  summaryTemplate: string;
+  pixInstructionText: string;
+  routeTemplate: string;
   templates: Record<OrderStatus, string>;
+}
+
+export interface WhatsAppTemplatesConfig {
+  autoPromptOnStatusChange?: boolean;
+  summaryTemplate?: string;
+  pixInstructionText?: string;
+  routeTemplate?: string;
+  templates?: Partial<Record<OrderStatus, string>>;
 }
 
 export interface PublicCheckoutOptions {
@@ -39,7 +50,16 @@ export interface PublicCheckoutOptions {
 }
 
 export const PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY = 'public_checkout_options';
+export const WHATSAPP_TEMPLATES_CONFIG_KEY = 'whatsapp_templates';
 export const WA_SETTINGS_UPDATED_EVENT = 'juju:wa-settings-updated';
+
+export const DEFAULT_PIX_INSTRUCTION_TEXT = 'Envie o comprovante por aqui para confirmação!';
+
+export const DEFAULT_ORDER_SUMMARY_TEMPLATE =
+  '🍰 *Beju Caramelos*\nOlá, *{cliente}*! Confirmamos o seu pedido:\n\n*Pedido:* {pedido}\n*Data/Horário:* {horario}\n{modalidade_linha}\n\n*Itens Solicitados:*\n{itens}\n\n{resumo_financeiro}\n{pix}\n{rastreio}\n{observacoes}\nObrigado por escolher a Beju Caramelos! ✨';
+
+export const DEFAULT_ROUTE_WHATSAPP_TEMPLATE =
+  '🚚 *ROTA DE ENTREGAS - BEJU CARAMELOS*\n📍 *Partida ({unidade}):* {partida}\n📦 *Paradas ({qtd_paradas}):*\n{paradas}\n\n🗺️ *Link da Rota Mais Rápida (Google Maps):*\n{link_rota}';
 
 const STORAGE_KEY = 'juju_whatsapp_automation_settings';
 
@@ -74,6 +94,9 @@ export const DEFAULT_AUTOMATION_SETTINGS: WhatsAppAutomationSettings = {
   baseFeeAmount: 18.0,
   extraFeePerKm: 2.0,
   maxDeliveryRadiusKm: 25,
+  summaryTemplate: DEFAULT_ORDER_SUMMARY_TEMPLATE,
+  pixInstructionText: DEFAULT_PIX_INSTRUCTION_TEXT,
+  routeTemplate: DEFAULT_ROUTE_WHATSAPP_TEMPLATE,
   templates: { ...DEFAULT_WHATSAPP_TEMPLATES }
 };
 
@@ -102,6 +125,14 @@ export function getWhatsAppAutomationSettings(): WhatsAppAutomationSettings {
         }
       }
     });
+    const rawSummary =
+      typeof parsed.summaryTemplate === 'string' && parsed.summaryTemplate.trim()
+        ? parsed.summaryTemplate
+        : DEFAULT_ORDER_SUMMARY_TEMPLATE;
+    const rawRoute =
+      typeof parsed.routeTemplate === 'string' && parsed.routeTemplate.trim()
+        ? parsed.routeTemplate
+        : DEFAULT_ROUTE_WHATSAPP_TEMPLATE;
     return {
       ...DEFAULT_AUTOMATION_SETTINGS,
       ...parsed,
@@ -114,6 +145,16 @@ export function getWhatsAppAutomationSettings(): WhatsAppAutomationSettings {
         typeof parsed.baseFeeMaxKm === 'number' && typeof parsed.defaultDeliveryFee === 'number'
           ? parsed.defaultDeliveryFee
           : 18.0,
+      summaryTemplate: rawSummary
+        .replace(/JuJu Delivery/gi, 'Beju Caramelos')
+        .replace(/JuJu/gi, 'Beju Caramelos'),
+      pixInstructionText:
+        typeof parsed.pixInstructionText === 'string'
+          ? parsed.pixInstructionText
+          : DEFAULT_PIX_INSTRUCTION_TEXT,
+      routeTemplate: rawRoute
+        .replace(/JuJu Delivery/gi, 'Beju Caramelos')
+        .replace(/JuJu/gi, 'Beju Caramelos'),
       templates: mergedTemplates
     };
   } catch {
@@ -171,6 +212,48 @@ export function applyPublicCheckoutOptionsToLocalSettings(
     ...(typeof opts.extraFeePerKm === 'number' ? { extraFeePerKm: opts.extraFeePerKm } : {}),
     ...(typeof opts.maxDeliveryRadiusKm === 'number'
       ? { maxDeliveryRadiusKm: opts.maxDeliveryRadiusKm }
+      : {}),
+  };
+  saveWhatsAppAutomationSettings(merged);
+  return merged;
+}
+
+export function extractWhatsAppTemplatesConfig(
+  settings: WhatsAppAutomationSettings
+): WhatsAppTemplatesConfig {
+  return {
+    autoPromptOnStatusChange: Boolean(settings.autoPromptOnStatusChange),
+    summaryTemplate: settings.summaryTemplate || DEFAULT_ORDER_SUMMARY_TEMPLATE,
+    pixInstructionText:
+      typeof settings.pixInstructionText === 'string'
+        ? settings.pixInstructionText
+        : DEFAULT_PIX_INSTRUCTION_TEXT,
+    routeTemplate: settings.routeTemplate || DEFAULT_ROUTE_WHATSAPP_TEMPLATE,
+    templates: { ...DEFAULT_WHATSAPP_TEMPLATES, ...(settings.templates || {}) },
+  };
+}
+
+export function applyWhatsAppTemplatesConfigToLocalSettings(
+  cfg?: Partial<WhatsAppTemplatesConfig> | null
+): WhatsAppAutomationSettings {
+  const current = getWhatsAppAutomationSettings();
+  if (!cfg || typeof cfg !== 'object') return current;
+  const merged: WhatsAppAutomationSettings = {
+    ...current,
+    ...(typeof cfg.autoPromptOnStatusChange === 'boolean'
+      ? { autoPromptOnStatusChange: cfg.autoPromptOnStatusChange }
+      : {}),
+    ...(typeof cfg.summaryTemplate === 'string' && cfg.summaryTemplate.trim()
+      ? { summaryTemplate: cfg.summaryTemplate }
+      : {}),
+    ...(typeof cfg.pixInstructionText === 'string'
+      ? { pixInstructionText: cfg.pixInstructionText }
+      : {}),
+    ...(typeof cfg.routeTemplate === 'string' && cfg.routeTemplate.trim()
+      ? { routeTemplate: cfg.routeTemplate }
+      : {}),
+    ...(cfg.templates && typeof cfg.templates === 'object'
+      ? { templates: { ...current.templates, ...cfg.templates } }
       : {}),
   };
   saveWhatsAppAutomationSettings(merged);
@@ -269,7 +352,158 @@ export function buildOrderPixBlock(
       : '';
   const brCode = settings.enableDynamicPixQrCode ? buildOrderPixBrCode(order, units) : '';
   const copyPastePart = brCode ? `\n*PIX Copia e Cola:*\n${brCode}` : '';
-  return `*Chave PIX:* ${resolvedPixKey}${remainingNote}${copyPastePart}\n_Favor enviar o comprovante por aqui para agilizar o preparo!_`;
+  const instruction = (settings.pixInstructionText ?? DEFAULT_PIX_INSTRUCTION_TEXT).trim();
+  return `*Chave PIX:* ${resolvedPixKey}${remainingNote}${copyPastePart}${instruction ? `\n_${instruction}_` : ''}`;
+}
+
+export function formatOrderSummaryMessage(
+  order: Partial<Order> | undefined,
+  products: Product[],
+  units: StoreUnit[],
+  customSettings?: WhatsAppAutomationSettings
+): string {
+  if (!order) return 'Nenhum pedido selecionado.';
+  const settings = customSettings || getWhatsAppAutomationSettings();
+  const template = (settings.summaryTemplate || DEFAULT_ORDER_SUMMARY_TEMPLATE).trim() || DEFAULT_ORDER_SUMMARY_TEMPLATE;
+
+  const prodMap = new Map(products.map(p => [p.id, p]));
+  const originUnit = units.find(u => u.id === order.unidadeOrigemId) || units[0];
+  const pickupUnit = resolveOrderUnit(order, units) || originUnit;
+  const pickupAddress = formatUnitAddress(pickupUnit);
+
+  const effectiveSubtotal =
+    (order.itens || []).reduce((acc, i) => acc + i.subtotal, 0) || order.valorSubtotal || 0;
+  const effectiveTaxa = order.tipoEntrega === 'RETIRADA' ? 0 : order.taxaEntrega || 0;
+  const effectiveDesconto = order.bonificado ? effectiveSubtotal : (order.desconto || 0);
+  const effectiveTotal = Math.max(0, effectiveSubtotal + effectiveTaxa - effectiveDesconto);
+  const normalizedOrder: Partial<Order> = {
+    ...order,
+    valorSubtotal: effectiveSubtotal,
+    taxaEntrega: effectiveTaxa,
+    desconto: effectiveDesconto,
+    valorTotal: effectiveTotal,
+  };
+  const isBonif = Boolean(order.bonificado);
+  const isPureBonif = isBonif && effectiveTotal <= 0.009;
+
+  const itensList = (order.itens || [])
+    .map(i => {
+      const desc = prodMap.get(i.produtoId)?.descricao || 'Produto';
+      if (isPureBonif) return `• ${i.quantidade}x ${desc}`;
+      if (isBonif) return `• ${i.quantidade}x ${desc} (Cortesia)`;
+      return `• ${i.quantidade}x ${desc} (R$ ${formatCurrencyBR(i.subtotal)})`;
+    })
+    .join('\n');
+
+  const normalizedMethod = (order.formaPagamento || 'pix').trim().toLowerCase();
+  const paymentLabel =
+    {
+      pix: 'PIX',
+      debito: 'Cartão de Débito',
+      credito: 'Cartão de Crédito',
+      dinheiro: 'Dinheiro',
+    }[normalizedMethod] ||
+    order.formaPagamento ||
+    'PIX';
+
+  const payStatus = getEffectivePaymentStatus(normalizedOrder);
+  const remainingAmt = getOrderRemainingAmount(normalizedOrder);
+  const paymentStatusNote =
+    payStatus === 'PAGO'
+      ? ' • [PAGO]'
+      : payStatus === 'SINAL'
+      ? ` • [Sinal pago: R$ ${formatCurrencyBR(getOrderPaidAmount(normalizedOrder))} | Restante: R$ ${formatCurrencyBR(remainingAmt)}]`
+      : '';
+
+  const deliveryAddress = `${order.enderecoEntrega || 'Endereço informado'}${
+    order.detalheEntrega ? ` • ${order.detalheEntrega}` : ''
+  }`;
+  const isDelivery = order.tipoEntrega === 'DELIVERY';
+  const modalidadeText = isDelivery
+    ? `Entrega (${deliveryAddress})`
+    : `Retirada no Balcão (${pickupUnit?.nome || 'Loja'})`;
+  const modalidadeLine = isDelivery
+    ? `*Modalidade:* ${modalidadeText}`
+    : `*Modalidade:* ${modalidadeText}${pickupAddress ? `\n*Endereço de Coleta:* ${pickupAddress}` : ''}`;
+
+  const pixBlock = isPureBonif
+    ? ''
+    : buildOrderPixBlock(
+        { ...normalizedOrder, formaPagamento: order.formaPagamento || 'pix' },
+        units,
+        settings
+      );
+  const trackingUrl =
+    settings.includeTrackingLink && order.status !== 'CANCELADO'
+      ? buildOrderTrackingUrl(order.trackingToken)
+      : '';
+
+  const totalsAndPaymentBlock = isPureBonif
+    ? `🎁 *Cortesia / Bonificação*`
+    : isBonif
+    ? `🎁 *Produtos:* Cortesia / Bonificação
+*Taxa de Entrega:* R$ ${formatCurrencyBR(effectiveTaxa)}
+*TOTAL A PAGAR:* R$ ${formatCurrencyBR(effectiveTotal)}
+
+*Forma de Pagamento (Frete):* ${paymentLabel}${paymentStatusNote}${order.trocoPara ? ` (Troco para R$ ${formatCurrencyBR(order.trocoPara)})` : ''}`
+    : `*Subtotal:* R$ ${formatCurrencyBR(effectiveSubtotal)}
+${isDelivery || effectiveTaxa > 0 ? `*Taxa de Entrega:* R$ ${formatCurrencyBR(effectiveTaxa)}\n` : ''}${effectiveDesconto > 0 ? `*Desconto:* -R$ ${formatCurrencyBR(effectiveDesconto)}\n` : ''}*TOTAL A PAGAR:* R$ ${formatCurrencyBR(effectiveTotal)}
+
+*Forma de Pagamento:* ${paymentLabel}${paymentStatusNote}${order.trocoPara ? ` (Troco para R$ ${formatCurrencyBR(order.trocoPara)})` : ''}`;
+
+  const horarioText = order.dataHoraEntrega
+    ? formatDeliveryTimeRange(order.dataHoraEntrega, order.dataHoraEntregaFim, {
+        tipoEntrega: order.tipoEntrega,
+        turnoEntrega: isDelivery ? order.turnoEntrega : undefined,
+      })
+    : 'A combinar';
+
+  const resolvedAddress = isDelivery ? deliveryAddress : pickupAddress;
+  const rastreioLine = trackingUrl ? `*Acompanhe seu pedido:* ${trackingUrl}` : '';
+  const obsLine = order.observacoes ? `*Obs:* ${order.observacoes}` : '';
+
+  return template
+    .replace(/\{cliente\}/g, order.clienteNome || 'Cliente')
+    .replace(/\{pedido\}/g, order.numeroPedido || '')
+    .replace(/\{horario\}/g, horarioText)
+    .replace(/\{modalidade_linha\}/g, modalidadeLine)
+    .replace(/\{modalidade\}/g, modalidadeText)
+    .replace(/\{endereco\}/g, resolvedAddress)
+    .replace(/\{unidade\}/g, pickupUnit?.nome || originUnit?.nome || 'Beju Caramelos')
+    .replace(/\{itens\}/g, itensList || '—')
+    .replace(/\{resumo_financeiro\}/g, totalsAndPaymentBlock)
+    .replace(/\{subtotal\}/g, formatCurrencyBR(effectiveSubtotal))
+    .replace(/\{taxa_entrega\}/g, formatCurrencyBR(effectiveTaxa))
+    .replace(/\{desconto\}/g, formatCurrencyBR(effectiveDesconto))
+    .replace(/\{total\}/g, formatCurrencyBR(effectiveTotal))
+    .replace(/\{pagamento\}/g, isPureBonif ? 'Cortesia / Bonificação' : `${paymentLabel}${paymentStatusNote}`)
+    .replace(/\{pix\}/g, pixBlock)
+    .replace(/\{rastreio\}/g, rastreioLine)
+    .replace(/\{observacoes\}/g, obsLine)
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function formatRouteWhatsAppMessage(
+  params: {
+    unitName: string;
+    originAddress: string;
+    stopsCount: number;
+    stopsText: string;
+    routeUrl: string;
+  },
+  customSettings?: WhatsAppAutomationSettings
+): string {
+  const settings = customSettings || getWhatsAppAutomationSettings();
+  const template = (settings.routeTemplate || DEFAULT_ROUTE_WHATSAPP_TEMPLATE).trim() || DEFAULT_ROUTE_WHATSAPP_TEMPLATE;
+  return template
+    .replace(/\{unidade\}/g, params.unitName || 'Unidade')
+    .replace(/\{partida\}/g, params.originAddress || '')
+    .replace(/\{qtd_paradas\}/g, String(params.stopsCount))
+    .replace(/\{paradas\}/g, params.stopsText || '')
+    .replace(/\{link_rota\}/g, params.routeUrl || '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 export function formatStatusNotificationMessage(

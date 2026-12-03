@@ -86,15 +86,12 @@ import {
   searchAddressSuggestions
 } from '../services/addressAutocompleteService';
 import {
-  buildOrderPixBlock,
-  buildOrderTrackingUrl,
+  formatOrderSummaryMessage,
   formatStatusNotificationMessage,
   dispatchWhatsAppMessage,
   getWhatsAppAutomationSettings,
   calculateNearestUnitAndDeliveryFee,
-  normalizePhoneForWhatsApp,
-  resolveOrderUnit,
-  formatUnitAddress
+  normalizePhoneForWhatsApp
 } from '../services/whatsappAutomationService';
 
 interface PedidosScreenProps {
@@ -929,90 +926,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   };
 
   const handleCopySummary = (order: Partial<Order>) => {
-    const prodMap = new Map(products.map(p => [p.id, p]));
-    const originUnit = units.find(u => u.id === order.unidadeOrigemId) || units[0];
-    const pickupUnit = resolveOrderUnit(order, units) || originUnit;
-    const pickupAddress = formatUnitAddress(pickupUnit);
-
-    const effectiveSubtotal =
-      (order.itens || []).reduce((acc, i) => acc + i.subtotal, 0) || order.valorSubtotal || 0;
-    const effectiveTaxa = order.tipoEntrega === 'RETIRADA' ? 0 : order.taxaEntrega || 0;
-    const effectiveDesconto = order.bonificado ? effectiveSubtotal : (order.desconto || 0);
-    const effectiveTotal = Math.max(0, effectiveSubtotal + effectiveTaxa - effectiveDesconto);
-    const normalizedOrder = { ...order, valorSubtotal: effectiveSubtotal, taxaEntrega: effectiveTaxa, desconto: effectiveDesconto, valorTotal: effectiveTotal };
-    const isBonif = Boolean(order.bonificado);
-    const isPureBonif = isBonif && effectiveTotal <= 0.009;
-
-    const itensText = (order.itens || [])
-      .map(i => {
-        const desc = prodMap.get(i.produtoId)?.descricao || 'Item';
-        return isBonif
-          ? `• ${i.quantidade}x ${desc}`
-          : `• ${i.quantidade}x ${desc} (R$ ${formatCurrencyBR(i.subtotal)})`;
-      })
-      .join('\n');
-
-    const paymentLabel = {
-      pix: 'PIX',
-      debito: 'Cartão de Débito',
-      credito: 'Cartão de Crédito',
-      dinheiro: 'Dinheiro'
-    }[order.formaPagamento || 'pix'];
-
-    const payStatus = getEffectivePaymentStatus(normalizedOrder);
-    const remainingAmt = getOrderRemainingAmount(normalizedOrder);
-    const paymentStatusNote =
-      payStatus === 'PAGO'
-        ? ' • [PAGO]'
-        : payStatus === 'SINAL'
-        ? ` • [Sinal pago: R$ ${formatCurrencyBR(getOrderPaidAmount(normalizedOrder))} | Restante: R$ ${formatCurrencyBR(remainingAmt)}]`
-        : '';
-
-    const modalidadeLine =
-      order.tipoEntrega === 'DELIVERY'
-        ? `*Modalidade:* Entrega (${order.enderecoEntrega || 'Endereço informado'}${order.detalheEntrega ? ` • ${order.detalheEntrega}` : ''})`
-        : `*Modalidade:* Retirada no Balcão (${pickupUnit?.nome || 'Loja'})${pickupAddress ? `\n*Endereço de Coleta:* ${pickupAddress}` : ''}`;
-
-    const waCfg = getWhatsAppAutomationSettings();
-    const pixBlock = isPureBonif
-      ? ''
-      : buildOrderPixBlock(
-          { ...normalizedOrder, formaPagamento: order.formaPagamento || 'pix' },
-          units,
-          waCfg
-        );
-    const trackingUrl =
-      waCfg.includeTrackingLink && order.status !== 'CANCELADO'
-        ? buildOrderTrackingUrl(order.trackingToken)
-        : '';
-
-    const totalsAndPaymentBlock = isPureBonif
-      ? `🎁 *Cortesia / Bonificação*`
-      : isBonif
-      ? `🎁 *Produtos:* Cortesia / Bonificação
-*Taxa de Entrega:* R$ ${formatCurrencyBR(effectiveTaxa)}
-*TOTAL:* R$ ${formatCurrencyBR(effectiveTotal)}
-
-*Pagamento (Frete):* ${paymentLabel}${paymentStatusNote}${order.trocoPara ? ` (Troco para R$ ${formatCurrencyBR(order.trocoPara)})` : ''}`
-      : `*Subtotal:* R$ ${formatCurrencyBR(effectiveSubtotal)}
-${order.tipoEntrega === 'DELIVERY' || effectiveTaxa > 0 ? `*Taxa de Entrega:* R$ ${formatCurrencyBR(effectiveTaxa)}\n` : ''}${effectiveDesconto > 0 ? `*Desconto:* -R$ ${formatCurrencyBR(effectiveDesconto)}\n` : ''}*TOTAL:* R$ ${formatCurrencyBR(effectiveTotal)}
-
-*Pagamento:* ${paymentLabel}${paymentStatusNote}${order.trocoPara ? ` (Troco para R$ ${formatCurrencyBR(order.trocoPara)})` : ''}`;
-
-    const summary = `🍰 *Beju Caramelos*
-Olá, *${order.clienteNome || 'Cliente'}*! Segue o resumo do seu pedido:
-
-*Pedido:* ${order.numeroPedido}
-*Data/Horário:* ${order.dataHoraEntrega ? formatDeliveryTimeRange(order.dataHoraEntrega, order.dataHoraEntregaFim, { tipoEntrega: order.tipoEntrega, turnoEntrega: order.tipoEntrega === 'DELIVERY' ? order.turnoEntrega : undefined }) : 'A combinar'}
-${modalidadeLine}
-
-*Itens Solicitados:*
-${itensText}
-
-${totalsAndPaymentBlock}
-${pixBlock}${trackingUrl ? `\n\n*Acompanhe seu pedido:* ${trackingUrl}` : ''}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
+    const summary = formatOrderSummaryMessage(order, products, units);
 
     navigator.clipboard.writeText(summary);
     setCopyFeedback(true);

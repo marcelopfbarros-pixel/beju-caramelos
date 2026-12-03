@@ -91,9 +91,10 @@ import {
   OptimizedRouteResult
 } from '../services/routeOptimizerService';
 import {
-  buildOrderPixBlock,
   buildOrderPixBrCode,
   buildOrderTrackingUrl,
+  formatOrderSummaryMessage,
+  formatRouteWhatsAppMessage,
   formatStatusNotificationMessage,
   dispatchWhatsAppMessage,
   getWhatsAppAutomationSettings,
@@ -598,85 +599,8 @@ export const RightBar: React.FC<RightBarProps> = ({
       : orders;
   const prodMap = new Map(products.map(p => [p.id, p]));
 
-  const generateWhatsAppText = (order?: Order): string => {
-    if (!order) return 'Nenhum pedido selecionado.';
-
-    const originUnit = units.find(u => u.id === order.unidadeOrigemId) || units[0];
-    const pickupUnit = resolveOrderUnit(order, units) || originUnit;
-    const pickupAddress = formatUnitAddress(pickupUnit);
-    const isBonif = Boolean(order.bonificado);
-    const isPureBonif = isBonif && (Number(order.valorTotal) || 0) <= 0.009;
-
-    const itensList = order.itens
-      .map(i => {
-        const prod = prodMap.get(i.produtoId);
-        const desc = prod?.descricao || 'Produto';
-        if (isPureBonif) return `• ${i.quantidade}x ${desc}`;
-        if (isBonif) return `• ${i.quantidade}x ${desc} (Cortesia)`;
-        return `• ${i.quantidade}x ${desc} (R$ ${formatCurrencyBR(i.subtotal)})`;
-      })
-      .join('\n');
-
-    const paymentLabel = {
-      pix: 'PIX',
-      debito: 'Cartão de Débito',
-      credito: 'Cartão de Crédito',
-      dinheiro: 'Dinheiro'
-    }[order.formaPagamento];
-
-    const payStatus = getEffectivePaymentStatus(order);
-    const remainingAmt = getOrderRemainingAmount(order);
-    const paymentStatusNote =
-      payStatus === 'PAGO'
-        ? ' • [PAGO]'
-        : payStatus === 'SINAL'
-        ? ` • [Sinal pago: R$ ${formatCurrencyBR(getOrderPaidAmount(order))} | Restante: R$ ${formatCurrencyBR(remainingAmt)}]`
-        : '';
-
-    const modalidadeLine =
-      order.tipoEntrega === 'DELIVERY'
-        ? `*Modalidade:* Entrega (${order.enderecoEntrega || 'Endereço informado'}${order.detalheEntrega ? ` • ${order.detalheEntrega}` : ''})`
-        : `*Modalidade:* Retirada no Balcão (${pickupUnit?.nome || 'Loja'})${pickupAddress ? `\n*Endereço de Coleta:* ${pickupAddress}` : ''}`;
-
-    const pixBlock = isPureBonif ? '' : buildOrderPixBlock(order, units, waSettings);
-    const trackingUrl =
-      waSettings.includeTrackingLink && order.status !== 'CANCELADO'
-        ? buildOrderTrackingUrl(order.trackingToken)
-        : '';
-
-    const totalsAndPaymentBlock = isPureBonif
-      ? `🎁 *Cortesia / Bonificação*`
-      : isBonif
-      ? `🎁 *Produtos:* Cortesia / Bonificação
-*Taxa de Entrega:* R$ ${formatCurrencyBR(order.taxaEntrega)}
-*TOTAL A PAGAR:* R$ ${formatCurrencyBR(order.valorTotal)}
-
-*Forma de Pagamento (Frete):* ${paymentLabel}${paymentStatusNote}${order.trocoPara ? ` (Troco para R$ ${formatCurrencyBR(order.trocoPara)})` : ''}`
-      : `*Subtotal:* R$ ${formatCurrencyBR(order.valorSubtotal)}
-${order.tipoEntrega === 'DELIVERY' || order.taxaEntrega > 0 ? `*Taxa de Entrega:* R$ ${formatCurrencyBR(order.taxaEntrega)}\n` : ''}${order.desconto > 0 ? `*Desconto:* -R$ ${formatCurrencyBR(order.desconto)}\n` : ''}*TOTAL A PAGAR:* R$ ${formatCurrencyBR(order.valorTotal)}
-
-*Forma de Pagamento:* ${paymentLabel}${paymentStatusNote}${order.trocoPara ? ` (Troco para R$ ${formatCurrencyBR(order.trocoPara)})` : ''}`;
-
-    return `🍰 *Beju Caramelos*
-Olá, *${order.clienteNome}*! Confirmamos o seu pedido:
-
-*Pedido:* ${order.numeroPedido}
-*Data/Horário:* ${formatDeliveryTimeRange(order.dataHoraEntrega, order.dataHoraEntregaFim, {
-  tipoEntrega: order.tipoEntrega,
-  turnoEntrega: order.tipoEntrega === 'DELIVERY' ? order.turnoEntrega : undefined
-})}
-${modalidadeLine}
-
-*Itens Solicitados:*
-${itensList}
-
-${totalsAndPaymentBlock}
-${pixBlock}${trackingUrl ? `\n\n*Acompanhe seu pedido:* ${trackingUrl}` : ''}
-${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}
-Obrigado por escolher a Beju Caramelos! ✨`
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
-  };
+  const generateWhatsAppText = (order?: Order): string =>
+    formatOrderSummaryMessage(order, products, units, waSettings);
 
   const whatsappMessage =
     targetOrder && waPreviewMode === 'STATUS'
@@ -3045,21 +2969,21 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
   }, [selectedDeliveries, originAddress, originUnit]);
 
   const buildWhatsappRouteMessage = (deliveriesList: Order[] = selectedDeliveries) => {
-    const lines = [
-      `🚚 *ROTA DE ENTREGAS - BEJU CARAMELOS*`,
-      `📍 *Partida (${originUnit?.nome || 'Unidade'}):* ${originAddress}`,
-      `📦 *Paradas (${deliveriesList.length}):*`,
-      ...deliveriesList.map((o, idx) => {
+    const stopsText = deliveriesList
+      .map((o, idx) => {
         const detail = getOrderDeliveryDetail(o);
         return `${idx + 1}. *${o.clienteNome}* (${o.clienteTelefone})\n   📌 ${o.enderecoEntrega || '-'}${
           detail !== '-' ? ` | Compl: ${detail}` : ''
         }`;
-      }),
-      ``,
-      `🗺️ *Link da Rota Mais Rápida (Google Maps):*`,
-      googleMapsRouteUrl
-    ];
-    return lines.join('\n');
+      })
+      .join('\n');
+    return formatRouteWhatsAppMessage({
+      unitName: originUnit?.nome || 'Unidade',
+      originAddress,
+      stopsCount: deliveriesList.length,
+      stopsText,
+      routeUrl: googleMapsRouteUrl,
+    });
   };
 
   const handleCopyRouteLink = () => {

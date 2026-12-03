@@ -48,8 +48,14 @@ import {
   getWhatsAppAutomationSettings,
   saveWhatsAppAutomationSettings,
   extractPublicCheckoutOptions,
+  extractWhatsAppTemplatesConfig,
   PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY,
-  DEFAULT_WHATSAPP_TEMPLATES
+  WHATSAPP_TEMPLATES_CONFIG_KEY,
+  DEFAULT_WHATSAPP_TEMPLATES,
+  DEFAULT_ORDER_SUMMARY_TEMPLATE,
+  DEFAULT_PIX_INSTRUCTION_TEXT,
+  DEFAULT_ROUTE_WHATSAPP_TEMPLATE,
+  WA_SETTINGS_UPDATED_EVENT
 } from '../services/whatsappAutomationService';
 
 interface ConfiguracoesScreenProps {
@@ -132,6 +138,15 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
   const [waSettings, setWaSettings] = useState<WhatsAppAutomationSettings>(() =>
     getWhatsAppAutomationSettings()
   );
+  useEffect(() => {
+    const syncWa = () => setWaSettings(getWhatsAppAutomationSettings());
+    window.addEventListener(WA_SETTINGS_UPDATED_EVENT, syncWa);
+    window.addEventListener('storage', syncWa);
+    return () => {
+      window.removeEventListener(WA_SETTINGS_UPDATED_EVENT, syncWa);
+      window.removeEventListener('storage', syncWa);
+    };
+  }, []);
   const [waSavedSuccess, setWaSavedSuccess] = useState(false);
   const [catalogLinkCopied, setCatalogLinkCopied] = useState(false);
   const [copiedSpecificMenuKey, setCopiedSpecificMenuKey] = useState<string | null>(null);
@@ -312,6 +327,10 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
         PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY,
         extractPublicCheckoutOptions(next)
       ).catch(err => console.warn('Falha ao salvar opções públicas de checkout:', err));
+      void SupabaseService.saveAppConfig(
+        WHATSAPP_TEMPLATES_CONFIG_KEY,
+        extractWhatsAppTemplatesConfig(next)
+      ).catch(err => console.warn('Falha ao salvar templates de WhatsApp na nuvem:', err));
     }
   };
 
@@ -452,6 +471,7 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
       cardapio_intro_config: cardapioIntroConfig,
       cardapio_thankyou_config: cardapioThankYouConfig,
       [PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY]: extractPublicCheckoutOptions(waSettings),
+      [WHATSAPP_TEMPLATES_CONFIG_KEY]: extractWhatsAppTemplatesConfig(waSettings),
       [DATABASE_ENV_CONFIG_KEY]: databaseEnvironment
     };
 
@@ -2870,16 +2890,16 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
               </div>
             </div>
 
-            {/* Card 2: Notificações de Mudança de Status & Templates */}
-            <div className="bg-white border border-[#e2e8f0] rounded-xl p-4 sm:p-6 shadow-xs space-y-4 w-full max-w-full min-w-0 overflow-hidden">
+            {/* Card 2: Templates e Mensagens de WhatsApp */}
+            <div className="bg-white border border-[#e2e8f0] rounded-xl p-4 sm:p-6 shadow-xs space-y-5 w-full max-w-full min-w-0 overflow-hidden">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                <div>
+                <div className="min-w-0">
                   <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <MessageSquare className="w-4 h-4 text-emerald-600" />
-                    <span>Notificações de Status no WhatsApp & Templates</span>
+                    <MessageSquare className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>Templates de Mensagens &amp; Notificações de Status</span>
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Variáveis disponíveis: <code className="bg-slate-100 px-1 rounded">{'{cliente}'}</code>,{' '}
+                    Variáveis de pedido/status: <code className="bg-slate-100 px-1 rounded">{'{cliente}'}</code>,{' '}
                     <code className="bg-slate-100 px-1 rounded">{'{pedido}'}</code>,{' '}
                     <code className="bg-slate-100 px-1 rounded">{'{itens}'}</code>,{' '}
                     <code className="bg-slate-100 px-1 rounded">{'{total}'}</code>,{' '}
@@ -2894,13 +2914,17 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                 </div>
                 <button
                   type="button"
+                  disabled={!isAdmin}
                   onClick={() =>
                     setWaSettings({
                       ...waSettings,
+                      summaryTemplate: DEFAULT_ORDER_SUMMARY_TEMPLATE,
+                      pixInstructionText: DEFAULT_PIX_INSTRUCTION_TEXT,
+                      routeTemplate: DEFAULT_ROUTE_WHATSAPP_TEMPLATE,
                       templates: { ...DEFAULT_WHATSAPP_TEMPLATES }
                     })
                   }
-                  className="text-xs font-semibold text-brand-700 hover:underline shrink-0 cursor-pointer"
+                  className="text-xs font-semibold text-brand-700 hover:underline shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed self-start sm:self-center"
                 >
                   Restaurar Templates Padrão
                 </button>
@@ -2909,39 +2933,135 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
               <label className="flex items-center gap-2.5 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 cursor-pointer text-xs font-semibold text-emerald-950">
                 <input
                   type="checkbox"
+                  disabled={!isAdmin}
                   checked={waSettings.autoPromptOnStatusChange}
                   onChange={e =>
                     setWaSettings({ ...waSettings, autoPromptOnStatusChange: e.target.checked })
                   }
-                  className="w-4 h-4 rounded border-emerald-400 text-emerald-600"
+                  className="w-4 h-4 rounded border-emerald-400 text-emerald-600 shrink-0"
                 />
                 <span>
-                  Exibir aviso rápido &ldquo;Notificar cliente no WhatsApp?&rdquo; sempre que o status de um pedido for alterado (Confirmado, Em Produção, Pronto, Em Rota, Entregue)
+                  Exibir aviso rápido &ldquo;Notificar cliente no WhatsApp?&rdquo; sempre que o status de um pedido for alterado (Confirmado, Em Produção, Pronto, Em Rota, Entregue, Cancelado)
                 </span>
               </label>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                {(['PENDENTE', 'CONFIRMADO', 'EM_PRODUCAO', 'PRONTO', 'EM_ROTA', 'ENTREGUE'] as const).map(st => (
-                  <div key={st} className="space-y-1">
-                    <label className="font-mono font-bold text-slate-700 block">
-                      Status: {st}
+              {/* Resumo do Pedido + Instrução do Comprovante PIX */}
+              <div className="grid grid-cols-1 gap-4 text-xs min-w-0">
+                <div className="p-3.5 sm:p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2 min-w-0">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                    <label className="font-mono font-bold text-slate-800 block">
+                      Resumo do Pedido (Ferramenta &ldquo;Resumo do Pedido&rdquo; e &ldquo;Copiar Resumo&rdquo;)
                     </label>
-                    <textarea
-                      rows={4}
-                      value={waSettings.templates[st] || ''}
-                      onChange={e =>
-                        setWaSettings({
-                          ...waSettings,
-                          templates: {
-                            ...waSettings.templates,
-                            [st]: e.target.value
-                          }
-                        })
-                      }
-                      className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 font-mono text-[11px]"
-                    />
+                    <span className="text-[11px] text-slate-500">
+                      Extras: <code className="bg-white px-1 rounded border border-slate-200">{'{modalidade_linha}'}</code>,{' '}
+                      <code className="bg-white px-1 rounded border border-slate-200">{'{resumo_financeiro}'}</code>,{' '}
+                      <code className="bg-white px-1 rounded border border-slate-200">{'{observacoes}'}</code>
+                    </span>
                   </div>
-                ))}
+                  <textarea
+                    rows={7}
+                    disabled={!isAdmin}
+                    value={waSettings.summaryTemplate ?? DEFAULT_ORDER_SUMMARY_TEMPLATE}
+                    onChange={e =>
+                      setWaSettings({
+                        ...waSettings,
+                        summaryTemplate: e.target.value,
+                      })
+                    }
+                    className="w-full bg-white border border-slate-300 rounded-lg p-2.5 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-500"
+                  />
+                </div>
+
+                <div className="p-3.5 sm:p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1.5 min-w-0">
+                  <label className="font-mono font-bold text-slate-800 block">
+                    Instrução de Comprovante PIX (inserida dentro de {'{pix}'})
+                  </label>
+                  <input
+                    type="text"
+                    disabled={!isAdmin}
+                    placeholder={DEFAULT_PIX_INSTRUCTION_TEXT}
+                    value={waSettings.pixInstructionText ?? DEFAULT_PIX_INSTRUCTION_TEXT}
+                    onChange={e =>
+                      setWaSettings({
+                        ...waSettings,
+                        pixInstructionText: e.target.value,
+                      })
+                    }
+                    className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-500"
+                  />
+                  <p className="text-[11px] text-slate-500">
+                    Exibida em itálico logo abaixo da Chave PIX / Copia e Cola. Deixe em branco para omitir a linha.
+                  </p>
+                </div>
+              </div>
+
+              {/* Templates por Status */}
+              <div className="space-y-2 min-w-0">
+                <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-600">
+                  Mensagens Automáticas por Status do Pedido (todos os 7 status)
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs min-w-0">
+                  {(
+                    [
+                      { key: 'PENDENTE', label: 'PENDENTE — Pendente' },
+                      { key: 'CONFIRMADO', label: 'CONFIRMADO — Confirmado' },
+                      { key: 'EM_PRODUCAO', label: 'EM_PRODUCAO — Em Produção' },
+                      { key: 'PRONTO', label: 'PRONTO — Pronto' },
+                      { key: 'EM_ROTA', label: 'EM_ROTA — Em Rota' },
+                      { key: 'ENTREGUE', label: 'ENTREGUE — Entregue' },
+                      { key: 'CANCELADO', label: 'CANCELADO — Cancelado' },
+                    ] as const
+                  ).map(({ key: st, label }) => (
+                    <div key={st} className="space-y-1 min-w-0">
+                      <label className="font-mono font-bold text-slate-700 block">
+                        Status: {label}
+                      </label>
+                      <textarea
+                        rows={4}
+                        disabled={!isAdmin}
+                        value={waSettings.templates[st] || ''}
+                        onChange={e =>
+                          setWaSettings({
+                            ...waSettings,
+                            templates: {
+                              ...waSettings.templates,
+                              [st]: e.target.value
+                            }
+                          })
+                        }
+                        className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-500"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Rota / Romaneio de Entregas */}
+              <div className="p-3.5 sm:p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2 text-xs min-w-0">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                  <label className="font-mono font-bold text-slate-800 block">
+                    Rota de Entregas — Entregador (Roteirizador no Painel)
+                  </label>
+                  <span className="text-[11px] text-slate-500">
+                    Variáveis: <code className="bg-white px-1 rounded border border-slate-200">{'{unidade}'}</code>,{' '}
+                    <code className="bg-white px-1 rounded border border-slate-200">{'{partida}'}</code>,{' '}
+                    <code className="bg-white px-1 rounded border border-slate-200">{'{qtd_paradas}'}</code>,{' '}
+                    <code className="bg-white px-1 rounded border border-slate-200">{'{paradas}'}</code>,{' '}
+                    <code className="bg-white px-1 rounded border border-slate-200">{'{link_rota}'}</code>
+                  </span>
+                </div>
+                <textarea
+                  rows={5}
+                  disabled={!isAdmin}
+                  value={waSettings.routeTemplate ?? DEFAULT_ROUTE_WHATSAPP_TEMPLATE}
+                  onChange={e =>
+                    setWaSettings({
+                      ...waSettings,
+                      routeTemplate: e.target.value,
+                    })
+                  }
+                  className="w-full bg-white border border-slate-300 rounded-lg p-2.5 font-mono text-[11px] disabled:bg-slate-100 disabled:text-slate-500"
+                />
               </div>
             </div>
 
@@ -3018,12 +3138,13 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                 )}
                 <button
                   type="button"
+                  disabled={!isAdmin}
                   onClick={() => {
                     persistWaSettings(waSettings);
                     setWaSavedSuccess(true);
                     setTimeout(() => setWaSavedSuccess(false), 3000);
                   }}
-                  className="flex items-center gap-2 px-5 py-2.5 bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold rounded-lg shadow-sm cursor-pointer"
+                  className="flex items-center gap-2 px-5 py-2.5 bg-brand-600 hover:bg-brand-700 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs font-bold rounded-lg shadow-sm cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
                   <span>Salvar Configurações de WhatsApp</span>
