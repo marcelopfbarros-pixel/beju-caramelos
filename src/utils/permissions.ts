@@ -45,3 +45,20 @@ export function canViewFinancials(role: UserRole): boolean {
 export function canEditRevenueGoals(role: UserRole): boolean {
   return role === 'ADMIN';
 }
+
+export function canAccessCrm(
+  user?: Pick<UserProfile, 'role' | 'crmHabilitado'> | null
+): boolean {
+  if (!user) return false;
+  if (user.role === 'CONFEITEIRO') return false;
+  if (user.role === 'ADMIN') return true;
+  return user.crmHabilitado !== false;
+}
+
+export function canConfigureCrm(role: UserRole): boolean {
+  return role === 'ADMIN';
+}
+
+export function canDeleteCrmRecords(role: UserRole): boolean {
+  return role === 'ADMIN';
+}

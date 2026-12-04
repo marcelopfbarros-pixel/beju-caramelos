@@ -34,7 +34,12 @@ import {
   DeliveryShift,
   PaymentMethod,
   PaymentStatus,
-  BonificadoMotivo
+  BonificadoMotivo,
+  CrmLead,
+  CrmLeadOrigin,
+  CrmLeadTemperature,
+  CrmInteraction,
+  CrmSpecialDate
 } from '../types';
 import { decodePaymentInstructions, encodePaymentInstructions } from '../utils/paymentStatus';
 import { extractLocalDateYyyyMmDd } from '../utils/deliveryTimeRange';
@@ -380,6 +385,7 @@ export class SupabaseService {
         observacoes: o.observacoes || '',
         detalheEntrega: o.detalhe_entrega || '',
         trackingToken: o.codigo_rastreio ? String(o.codigo_rastreio) : undefined,
+        campanhaCodigo: o.campanha_codigo ? String(o.campanha_codigo) : undefined,
         itens: (o.itens || []).map((i: any) => ({
           id: i.id,
           produtoId: i.produto_id,
@@ -439,6 +445,7 @@ export class SupabaseService {
       ),
       observacoes: order.observacoes || null,
       detalhe_entrega: order.detalheEntrega || null,
+      campanha_codigo: order.campanhaCodigo ? order.campanhaCodigo.trim().slice(0, 60) : null,
       updated_at: new Date().toISOString()
     };
 
@@ -698,7 +705,16 @@ export class SupabaseService {
       endereco: c.endereco || '',
       detalheEntrega: c.detalhe_entrega || undefined,
       observacoes: c.observacoes || undefined,
-      createdAt: c.created_at
+      createdAt: c.created_at,
+      dataNascimento: c.data_nascimento || undefined,
+      datasEspeciais: Array.isArray(c.datas_especiais) ? (c.datas_especiais as CrmSpecialDate[]) : undefined,
+      tags: Array.isArray(c.tags) ? c.tags : undefined,
+      preferencias: c.preferencias || undefined,
+      aceitaCampanhasWhatsapp: Boolean(c.aceita_campanhas_whatsapp),
+      optinMarketingEm: c.optin_marketing_em || undefined,
+      optinMarketingOrigem: c.optin_marketing_origem || undefined,
+      optoutMarketingEm: c.optout_marketing_em || undefined,
+      ultimoContatoCrmEm: c.ultimo_contato_crm_em || undefined
     }));
   }
 
@@ -706,7 +722,7 @@ export class SupabaseService {
     if (!this.isConfigured()) return customer;
 
     const isClientGenerated = customer.id.startsWith('cli-');
-    const payload = {
+    const payload: Record<string, any> = {
       id: isClientGenerated ? undefined : customer.id,
       nome: customer.nome,
       telefone: customer.telefone,
@@ -714,6 +730,15 @@ export class SupabaseService {
       endereco: customer.endereco || null,
       detalhe_entrega: customer.detalheEntrega || null,
       observacoes: customer.observacoes || null,
+      data_nascimento: customer.dataNascimento || null,
+      datas_especiais: Array.isArray(customer.datasEspeciais) ? customer.datasEspeciais : [],
+      tags: Array.isArray(customer.tags) ? customer.tags : [],
+      preferencias: customer.preferencias || null,
+      aceita_campanhas_whatsapp: Boolean(customer.aceitaCampanhasWhatsapp),
+      optin_marketing_em: customer.optinMarketingEm || null,
+      optin_marketing_origem: customer.optinMarketingOrigem || null,
+      optout_marketing_em: customer.optoutMarketingEm || null,
+      ultimo_contato_crm_em: customer.ultimoContatoCrmEm || null,
       updated_at: new Date().toISOString()
     };
 
@@ -732,7 +757,16 @@ export class SupabaseService {
       endereco: data.endereco || '',
       detalheEntrega: data.detalhe_entrega || undefined,
       observacoes: data.observacoes || undefined,
-      createdAt: data.created_at
+      createdAt: data.created_at,
+      dataNascimento: data.data_nascimento || undefined,
+      datasEspeciais: Array.isArray(data.datas_especiais) ? (data.datas_especiais as CrmSpecialDate[]) : undefined,
+      tags: Array.isArray(data.tags) ? data.tags : undefined,
+      preferencias: data.preferencias || undefined,
+      aceitaCampanhasWhatsapp: Boolean(data.aceita_campanhas_whatsapp),
+      optinMarketingEm: data.optin_marketing_em || undefined,
+      optinMarketingOrigem: data.optin_marketing_origem || undefined,
+      optoutMarketingEm: data.optout_marketing_em || undefined,
+      ultimoContatoCrmEm: data.ultimo_contato_crm_em || undefined
     };
   }
 
@@ -752,7 +786,7 @@ export class SupabaseService {
     if (!this.isConfigured()) return [];
     const { data, error } = await supabase!
       .from('usuarios_perfis')
-      .select('id, email, nome, avatar_url, role, unidade_padrao_id, ativo, unidades_permitidas')
+      .select('id, email, nome, avatar_url, role, unidade_padrao_id, ativo, crm_habilitado, unidades_permitidas')
       .order('nome');
 
     if (error) {
@@ -760,17 +794,21 @@ export class SupabaseService {
       throw error;
     }
 
-    return (data || []).map((u: any) => ({
-      id: u.id,
-      email: u.email,
-      nome: u.nome,
-      avatarUrl: u.avatar_url || '',
-      role: (u.role || 'ATENDIMENTO') as UserProfile['role'],
-      unidadePadraoId: u.unidade_padrao_id || '',
-      autenticadoGoogle: false,
-      ativo: u.ativo !== false,
-      unidadesPermitidas: Array.isArray(u.unidades_permitidas) ? u.unidades_permitidas : []
-    }));
+    return (data || []).map((u: any) => {
+      const role = (u.role || 'ATENDIMENTO') as UserProfile['role'];
+      return {
+        id: u.id,
+        email: u.email,
+        nome: u.nome,
+        avatarUrl: u.avatar_url || '',
+        role,
+        unidadePadraoId: u.unidade_padrao_id || '',
+        autenticadoGoogle: false,
+        ativo: u.ativo !== false,
+        crmHabilitado: role === 'CONFEITEIRO' ? false : role === 'ADMIN' ? true : u.crm_habilitado !== false,
+        unidadesPermitidas: Array.isArray(u.unidades_permitidas) ? u.unidades_permitidas : []
+      };
+    });
   }
 
   static async saveUser(user: UserProfile): Promise<UserProfile> {
@@ -778,6 +816,8 @@ export class SupabaseService {
 
     const pinTrimmed = user.senha?.trim();
     const hasValidPin = Boolean(pinTrimmed && /^\d{8}$/.test(pinTrimmed));
+    const resolvedCrmHabilitado =
+      user.role === 'ADMIN' ? true : user.role === 'CONFEITEIRO' ? false : user.crmHabilitado !== false;
 
     // Prefer Edge Function when deployed (updates Auth + bcrypt credentials + profile atomically)
     try {
@@ -786,6 +826,7 @@ export class SupabaseService {
           action: 'manage_user',
           user: {
             ...user,
+            crmHabilitado: resolvedCrmHabilitado,
             senha: hasValidPin ? pinTrimmed : undefined
           }
         }
@@ -793,15 +834,32 @@ export class SupabaseService {
 
       if (!fnErr && fnData?.ok && fnData?.user) {
         const saved = fnData.user;
+        // Also ensure crm_habilitado is persisted directly if deployed Edge Function is older
+        if (saved.id && saved.crm_habilitado === undefined) {
+          await supabase!
+            .from('usuarios_perfis')
+            .update({ crm_habilitado: resolvedCrmHabilitado })
+            .eq('id', saved.id)
+            .then(() => undefined, () => undefined);
+        }
+        const savedRole = (saved.role || 'ATENDIMENTO') as UserProfile['role'];
         return {
           id: saved.id,
           email: saved.email,
           nome: saved.nome,
           avatarUrl: saved.avatar_url || '',
-          role: (saved.role || 'ATENDIMENTO') as UserProfile['role'],
+          role: savedRole,
           unidadePadraoId: saved.unidade_padrao_id || '',
           autenticadoGoogle: user.autenticadoGoogle,
           ativo: saved.ativo !== false,
+          crmHabilitado:
+            savedRole === 'CONFEITEIRO'
+              ? false
+              : savedRole === 'ADMIN'
+              ? true
+              : saved.crm_habilitado !== undefined
+              ? Boolean(saved.crm_habilitado)
+              : resolvedCrmHabilitado,
           unidadesPermitidas: Array.isArray(saved.unidades_permitidas) ? saved.unidades_permitidas : []
         };
       }
@@ -830,6 +888,7 @@ export class SupabaseService {
       role: user.role,
       unidade_padrao_id: isUuid(user.unidadePadraoId) ? user.unidadePadraoId : null,
       ativo: user.ativo !== false,
+      crm_habilitado: resolvedCrmHabilitado,
       unidades_permitidas: Array.isArray(user.unidadesPermitidas) ? user.unidadesPermitidas : []
     };
     if (!isClientGenerated && isUuid(user.id)) {
@@ -839,7 +898,7 @@ export class SupabaseService {
     const { data, error } = await supabase!
       .from('usuarios_perfis')
       .upsert(payload, { onConflict: 'email' })
-      .select('id, email, nome, avatar_url, role, unidade_padrao_id, ativo, unidades_permitidas')
+      .select('id, email, nome, avatar_url, role, unidade_padrao_id, ativo, crm_habilitado, unidades_permitidas')
       .single();
 
     if (error) throw error;
@@ -867,8 +926,28 @@ export class SupabaseService {
       unidadePadraoId: data.unidade_padrao_id || '',
       autenticadoGoogle: user.autenticadoGoogle,
       ativo: data.ativo !== false,
+      crmHabilitado:
+        data.role === 'CONFEITEIRO' ? false : data.role === 'ADMIN' ? true : data.crm_habilitado !== false,
       unidadesPermitidas: Array.isArray(data.unidades_permitidas) ? data.unidades_permitidas : []
     };
+  }
+
+  static async toggleUserCrm(userId: string, crmHabilitado: boolean): Promise<void> {
+    if (!this.isConfigured() || userId.startsWith('usr-')) return;
+    try {
+      const { data: fnData, error: fnErr } = await supabase!.functions.invoke('operator-auth', {
+        body: { action: 'toggle_crm', userId, crmHabilitado }
+      });
+      if (!fnErr && fnData?.ok) return;
+    } catch {
+      // Fallback directly to usuarios_perfis (requires ADMIN RLS)
+    }
+
+    const { error } = await supabase!
+      .from('usuarios_perfis')
+      .update({ crm_habilitado: crmHabilitado })
+      .eq('id', userId);
+    if (error) throw error;
   }
 
   static async toggleUserActive(userId: string, ativo: boolean): Promise<void> {
@@ -1739,7 +1818,10 @@ export class SupabaseService {
         produtoId: item.produtoId,
         quantidade: item.quantidade,
         observacoes: item.observacoes || null
-      }))
+      })),
+      p_campanha_codigo: order.campanhaCodigo?.trim() || null,
+      p_data_nascimento: customer.dataNascimento?.trim() || null,
+      p_aceita_campanhas: Boolean(customer.aceitaCampanhasWhatsapp)
     });
 
     if (error) throw error;
@@ -2610,5 +2692,176 @@ export class SupabaseService {
       console.warn('Erro ao gravar aviso de atividade:', err);
       return null;
     }
+  }
+
+  // ==========================================
+  // CRM (OPORTUNIDADES / FUNIL E INTERAÇÕES)
+  // ==========================================
+  static async getCrmLeads(): Promise<CrmLead[]> {
+    if (!this.isConfigured()) return [];
+    const { data, error } = await supabase!
+      .from('crm_leads')
+      .select('*')
+      .order('ultimo_contato_em', { ascending: false });
+
+    if (error) {
+      console.warn('Falha ao buscar crm_leads:', error);
+      return [];
+    }
+
+    return (data || []).map((l: any) => ({
+      id: String(l.id),
+      clienteId: l.cliente_id ? String(l.cliente_id) : undefined,
+      unidadeId: String(l.unidade_id),
+      titulo: String(l.titulo || ''),
+      clienteNome: String(l.cliente_nome || ''),
+      clienteTelefone: String(l.cliente_telefone || ''),
+      origem: (l.origem || 'WHATSAPP') as CrmLeadOrigin,
+      etapa: String(l.etapa || 'NOVO_CONTATO'),
+      valorEstimado: Number(l.valor_estimado || 0),
+      dataEvento: l.data_evento || undefined,
+      temperatura: (l.temperatura || 'MORNO') as CrmLeadTemperature,
+      motivoPerda: l.motivo_perda || undefined,
+      pedidoConvertidoId: l.pedido_convertido_id ? String(l.pedido_convertido_id) : undefined,
+      ultimoContatoEm: String(l.ultimo_contato_em || l.created_at || new Date().toISOString()),
+      responsavelNome: l.responsavel_nome || undefined,
+      observacoes: l.observacoes || undefined,
+      createdAt: String(l.created_at || new Date().toISOString()),
+      updatedAt: l.updated_at ? String(l.updated_at) : undefined,
+    }));
+  }
+
+  static async saveCrmLead(lead: CrmLead): Promise<CrmLead> {
+    if (!this.isConfigured()) return lead;
+    const isUuid = (v?: string) =>
+      Boolean(v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v));
+
+    const payload: Record<string, any> = {
+      ...(isUuid(lead.id) ? { id: lead.id } : {}),
+      cliente_id: isUuid(lead.clienteId) ? lead.clienteId : null,
+      unidade_id: lead.unidadeId,
+      titulo: lead.titulo.trim(),
+      cliente_nome: lead.clienteNome.trim(),
+      cliente_telefone: lead.clienteTelefone.trim(),
+      origem: lead.origem || 'WHATSAPP',
+      etapa: lead.etapa || 'NOVO_CONTATO',
+      valor_estimado: Math.max(0, Number(lead.valorEstimado) || 0),
+      data_evento: lead.dataEvento || null,
+      temperatura: lead.temperatura || 'MORNO',
+      motivo_perda: lead.motivoPerda || null,
+      pedido_convertido_id: isUuid(lead.pedidoConvertidoId) ? lead.pedidoConvertidoId : null,
+      ultimo_contato_em: lead.ultimoContatoEm || new Date().toISOString(),
+      responsavel_nome: lead.responsavelNome || null,
+      observacoes: lead.observacoes || null,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data, error } = await supabase!
+      .from('crm_leads')
+      .upsert(payload)
+      .select()
+      .single();
+
+    if (error) throw error;
+    return {
+      id: String(data.id),
+      clienteId: data.cliente_id ? String(data.cliente_id) : undefined,
+      unidadeId: String(data.unidade_id),
+      titulo: String(data.titulo),
+      clienteNome: String(data.cliente_nome),
+      clienteTelefone: String(data.cliente_telefone),
+      origem: (data.origem || 'WHATSAPP') as CrmLeadOrigin,
+      etapa: String(data.etapa),
+      valorEstimado: Number(data.valor_estimado || 0),
+      dataEvento: data.data_evento || undefined,
+      temperatura: (data.temperatura || 'MORNO') as CrmLeadTemperature,
+      motivoPerda: data.motivo_perda || undefined,
+      pedidoConvertidoId: data.pedido_convertido_id ? String(data.pedido_convertido_id) : undefined,
+      ultimoContatoEm: String(data.ultimo_contato_em || data.created_at),
+      responsavelNome: data.responsavel_nome || undefined,
+      observacoes: data.observacoes || undefined,
+      createdAt: String(data.created_at),
+      updatedAt: data.updated_at ? String(data.updated_at) : undefined,
+    };
+  }
+
+  static async deleteCrmLead(leadId: string): Promise<void> {
+    if (!this.isConfigured() || leadId.startsWith('lead-')) return;
+    const { error } = await supabase!.from('crm_leads').delete().eq('id', leadId);
+    if (error) throw error;
+  }
+
+  static async getCrmInteractions(): Promise<CrmInteraction[]> {
+    if (!this.isConfigured()) return [];
+    const { data, error } = await supabase!
+      .from('crm_interacoes')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.warn('Falha ao buscar crm_interacoes:', error);
+      return [];
+    }
+
+    return (data || []).map((i: any) => ({
+      id: String(i.id),
+      clienteId: String(i.cliente_id),
+      leadId: i.lead_id ? String(i.lead_id) : undefined,
+      tipo: String(i.tipo),
+      canal: String(i.canal || 'WHATSAPP'),
+      campanhaCodigo: i.campanha_codigo || undefined,
+      mensagemResumo: i.mensagem_resumo || undefined,
+      csatNota: i.csat_nota !== null && i.csat_nota !== undefined ? Number(i.csat_nota) : undefined,
+      operadorNome: String(i.operador_nome || 'Equipe'),
+      createdAt: String(i.created_at || new Date().toISOString()),
+    }));
+  }
+
+  static async saveCrmInteraction(interaction: CrmInteraction): Promise<CrmInteraction> {
+    if (!this.isConfigured()) return interaction;
+    const isUuid = (v?: string) =>
+      Boolean(v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v));
+
+    const payload: Record<string, any> = {
+      ...(isUuid(interaction.id) ? { id: interaction.id } : {}),
+      cliente_id: interaction.clienteId,
+      lead_id: isUuid(interaction.leadId) ? interaction.leadId : null,
+      tipo: interaction.tipo,
+      canal: interaction.canal || 'WHATSAPP',
+      campanha_codigo: interaction.campanhaCodigo || null,
+      mensagem_resumo: interaction.mensagemResumo || null,
+      csat_nota:
+        typeof interaction.csatNota === 'number' && interaction.csatNota >= 1 && interaction.csatNota <= 5
+          ? interaction.csatNota
+          : null,
+      operador_nome: interaction.operadorNome || 'Equipe',
+    };
+
+    const { data, error } = await supabase!
+      .from('crm_interacoes')
+      .upsert(payload)
+      .select()
+      .single();
+
+    if (error) throw error;
+    return {
+      id: String(data.id),
+      clienteId: String(data.cliente_id),
+      leadId: data.lead_id ? String(data.lead_id) : undefined,
+      tipo: String(data.tipo),
+      canal: String(data.canal || 'WHATSAPP'),
+      campanhaCodigo: data.campanha_codigo || undefined,
+      mensagemResumo: data.mensagem_resumo || undefined,
+      csatNota:
+        data.csat_nota !== null && data.csat_nota !== undefined ? Number(data.csat_nota) : undefined,
+      operadorNome: String(data.operador_nome || 'Equipe'),
+      createdAt: String(data.created_at),
+    };
+  }
+
+  static async deleteCrmInteraction(interactionId: string): Promise<void> {
+    if (!this.isConfigured() || interactionId.startsWith('crm-int-')) return;
+    const { error } = await supabase!.from('crm_interacoes').delete().eq('id', interactionId);
+    if (error) throw error;
   }
 }

@@ -1,4 +1,4 @@
-import { StoreUnit, Category, Product, Order, StockItem, StockMovement, ProductionOrder, UserProfile, Customer, FinancialPaymentChannel, OrderFinancialRecord, DigitalMenu } from '../types';
+import { StoreUnit, Category, Product, Order, StockItem, StockMovement, ProductionOrder, UserProfile, Customer, FinancialPaymentChannel, OrderFinancialRecord, DigitalMenu, CrmLead, CrmInteraction } from '../types';
 import { DEFAULT_FINANCIAL_PAYMENT_CHANNELS } from '../utils/financialReconciliation';
 
 const INITIAL_UNITS: StoreUnit[] = [
@@ -236,6 +236,8 @@ export class AppStorage {
       'juju_stock_movements',
       'juju_user',
       'juju_revenue_goals',
+      'juju_crm_leads',
+      'juju_crm_interacoes',
     ];
     for (const key of keys) {
       try {
@@ -309,5 +311,21 @@ export class AppStorage {
 
   static saveDigitalMenus(menus: DigitalMenu[]): void {
     this.save('digital_menus', menus);
+  }
+
+  static getCrmLeads(): CrmLead[] {
+    return this.load('crm_leads', []);
+  }
+
+  static saveCrmLeads(leads: CrmLead[]): void {
+    this.save('crm_leads', leads);
+  }
+
+  static getCrmInteractions(): CrmInteraction[] {
+    return this.load('crm_interacoes', []);
+  }
+
+  static saveCrmInteractions(interactions: CrmInteraction[]): void {
+    this.save('crm_interacoes', interactions);
   }
 }

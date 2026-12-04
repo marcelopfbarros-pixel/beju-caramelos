@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { Order, Product, Category, DigitalMenu, StoreUnit, StockItem, StockMovement, Customer, ProductionOrder, UserProfile, OrderFinancialRecord, FinancialPaymentChannel } from '../types';
+import { Order, Product, Category, DigitalMenu, StoreUnit, StockItem, StockMovement, Customer, ProductionOrder, UserProfile, OrderFinancialRecord, FinancialPaymentChannel, CrmLead, CrmInteraction } from '../types';
 import { formatDeliveryTimeRange } from '../utils/deliveryTimeRange';
 import { formatCurrencyBR } from '../components/CurrencyInput';
 import { isLowStockItem } from '../utils/stockAvailability';
@@ -19,6 +19,8 @@ export interface FullBackupPayload {
   financialRecords?: OrderFinancialRecord[];
   appConfigs?: Record<string, unknown>;
   deliveryFeeZones?: Array<Record<string, unknown>>;
+  crmLeads?: CrmLead[];
+  crmInteractions?: CrmInteraction[];
 }
 
 export interface LastBackupMeta {
@@ -57,7 +59,9 @@ function countBackupRecords(payload: FullBackupPayload): number {
     (payload.financialChannels?.length || 0) +
     (payload.financialRecords?.length || 0) +
     Object.keys(payload.appConfigs || {}).length +
-    (payload.deliveryFeeZones?.length || 0)
+    (payload.deliveryFeeZones?.length || 0) +
+    (payload.crmLeads?.length || 0) +
+    (payload.crmInteractions?.length || 0)
   );
 }
 
@@ -203,7 +207,9 @@ export class ExcelService {
     stockMovements: StockMovement[] = [],
     appConfigs: Record<string, unknown> = {},
     deliveryFeeZones: Array<Record<string, unknown>> = [],
-    digitalMenus: DigitalMenu[] = []
+    digitalMenus: DigitalMenu[] = [],
+    crmLeads: CrmLead[] = [],
+    crmInteractions: CrmInteraction[] = []
   ): void {
     const wb = XLSX.utils.book_new();
 
@@ -273,6 +279,7 @@ export class ExcelService {
       'Bonificado': o.bonificado ? 'Sim' : 'Não',
       'Motivo Bonificação': o.bonificadoMotivo || '',
       'Observações': o.observacoes || '',
+      'Campanha Código': o.campanhaCodigo || '',
       'Itens JSON': JSON.stringify(o.itens)
     })));
     XLSX.utils.book_append_sheet(wb, wsOrders, 'Pedidos');
@@ -297,6 +304,15 @@ export class ExcelService {
       'Endereço': c.endereco,
       'Detalhe Entrega': c.detalheEntrega || '',
       'Observações': c.observacoes || '',
+      'Data Nascimento': c.dataNascimento || '',
+      'Datas Especiais JSON': JSON.stringify(c.datasEspeciais || []),
+      'Tags JSON': JSON.stringify(c.tags || []),
+      'Preferências': c.preferencias || '',
+      'Aceita Campanhas': c.aceitaCampanhasWhatsapp ? 'SIM' : 'NÃO',
+      'Opt-In Em': c.optinMarketingEm || '',
+      'Opt-In Origem': c.optinMarketingOrigem || '',
+      'Opt-Out Em': c.optoutMarketingEm || '',
+      'Último Contato CRM': c.ultimoContatoCrmEm || '',
       'Criado Em': c.createdAt || ''
     })));
     XLSX.utils.book_append_sheet(wb, wsCustomers, 'Clientes');
@@ -324,6 +340,7 @@ export class ExcelService {
       'Unidade Padrão ID': u.unidadePadraoId || '',
       'Unidades Permitidas JSON': JSON.stringify(u.unidadesPermitidas || []),
       'Ativo': u.ativo !== false ? 'SIM' : 'NÃO',
+      'CRM Habilitado': u.crmHabilitado !== false ? 'SIM' : 'NÃO',
       'Avatar URL': u.avatarUrl || ''
     })));
     XLSX.utils.book_append_sheet(wb, wsUsers, 'Usuarios');
@@ -409,6 +426,47 @@ export class ExcelService {
       }))
     );
     XLSX.utils.book_append_sheet(wb, wsMenus, 'Cardapios_Digitais');
+
+    // 15. Aba CRM Leads
+    const wsCrmLeads = XLSX.utils.json_to_sheet(
+      crmLeads.map(l => ({
+        'ID': l.id,
+        'Cliente ID': l.clienteId || '',
+        'Unidade ID': l.unidadeId,
+        'Título': l.titulo,
+        'Cliente Nome': l.clienteNome,
+        'Cliente Telefone': l.clienteTelefone,
+        'Origem': l.origem,
+        'Etapa': l.etapa,
+        'Valor Estimado': l.valorEstimado,
+        'Data Evento': l.dataEvento || '',
+        'Temperatura': l.temperatura,
+        'Motivo Perda': l.motivoPerda || '',
+        'Pedido Convertido ID': l.pedidoConvertidoId || '',
+        'Último Contato Em': l.ultimoContatoEm,
+        'Responsável': l.responsavelNome || '',
+        'Observações': l.observacoes || '',
+        'Criado Em': l.createdAt,
+      }))
+    );
+    XLSX.utils.book_append_sheet(wb, wsCrmLeads, 'Crm_Leads');
+
+    // 16. Aba CRM Interações
+    const wsCrmInteractions = XLSX.utils.json_to_sheet(
+      crmInteractions.map(i => ({
+        'ID': i.id,
+        'Cliente ID': i.clienteId,
+        'Lead ID': i.leadId || '',
+        'Tipo': i.tipo,
+        'Canal': i.canal,
+        'Campanha Código': i.campanhaCodigo || '',
+        'Resumo': i.mensagemResumo || '',
+        'CSAT Nota': i.csatNota ?? '',
+        'Operador': i.operadorNome,
+        'Criado Em': i.createdAt,
+      }))
+    );
+    XLSX.utils.book_append_sheet(wb, wsCrmInteractions, 'Crm_Interacoes');
 
     XLSX.writeFile(wb, `Beju_Caramelos_Backup_Completo_${new Date().toISOString().slice(0, 10)}.xlsx`);
   }
@@ -607,6 +665,7 @@ export class ExcelService {
           trocoPara: r['Troco'] ? Number(r['Troco']) : undefined,
           bonificado: r['Bonificado'] === 'Sim' || r['Bonificado'] === true,
           bonificadoMotivo: r['Motivo Bonificação'] ? (String(r['Motivo Bonificação']) as any) : undefined,
+          campanhaCodigo: r['Campanha Código'] ? String(r['Campanha Código']) : undefined,
           observacoes: String(r['Observações'] || ''),
           itens
         };
@@ -627,16 +686,31 @@ export class ExcelService {
 
     if (wb.SheetNames.includes('Clientes')) {
       const raw = XLSX.utils.sheet_to_json(wb.Sheets['Clientes']) as any[];
-      result.customers = raw.map(r => ({
-        id: String(r['ID'] || `cli-${Date.now()}`),
-        nome: String(r['Nome'] || ''),
-        telefone: String(r['Telefone'] || ''),
-        cep: String(r['CEP'] || '') || undefined,
-        endereco: String(r['Endereço'] || ''),
-        detalheEntrega: String(r['Detalhe Entrega'] || '') || undefined,
-        observacoes: String(r['Observações'] || '') || undefined,
-        createdAt: String(r['Criado Em'] || '') || undefined
-      }));
+      result.customers = raw.map(r => {
+        let datasEspeciais: any[] | undefined;
+        let tags: string[] | undefined;
+        try { datasEspeciais = r['Datas Especiais JSON'] ? JSON.parse(String(r['Datas Especiais JSON'])) : undefined; } catch { datasEspeciais = undefined; }
+        try { tags = r['Tags JSON'] ? JSON.parse(String(r['Tags JSON'])) : undefined; } catch { tags = undefined; }
+        return {
+          id: String(r['ID'] || `cli-${Date.now()}`),
+          nome: String(r['Nome'] || ''),
+          telefone: String(r['Telefone'] || ''),
+          cep: String(r['CEP'] || '') || undefined,
+          endereco: String(r['Endereço'] || ''),
+          detalheEntrega: String(r['Detalhe Entrega'] || '') || undefined,
+          observacoes: String(r['Observações'] || '') || undefined,
+          dataNascimento: String(r['Data Nascimento'] || '') || undefined,
+          datasEspeciais: Array.isArray(datasEspeciais) ? datasEspeciais : undefined,
+          tags: Array.isArray(tags) ? tags : undefined,
+          preferencias: String(r['Preferências'] || '') || undefined,
+          aceitaCampanhasWhatsapp: String(r['Aceita Campanhas'] || 'NÃO').toUpperCase() === 'SIM',
+          optinMarketingEm: String(r['Opt-In Em'] || '') || undefined,
+          optinMarketingOrigem: String(r['Opt-In Origem'] || '') || undefined,
+          optoutMarketingEm: String(r['Opt-Out Em'] || '') || undefined,
+          ultimoContatoCrmEm: String(r['Último Contato CRM'] || '') || undefined,
+          createdAt: String(r['Criado Em'] || '') || undefined
+        };
+      });
     }
 
     if (wb.SheetNames.includes('Ordens_Producao')) {
@@ -673,6 +747,7 @@ export class ExcelService {
           unidadePadraoId: String(r['Unidade Padrão ID'] || ''),
           unidadesPermitidas,
           ativo: String(r['Ativo'] || 'SIM').toUpperCase() === 'SIM',
+          crmHabilitado: r['CRM Habilitado'] !== undefined ? String(r['CRM Habilitado']).toUpperCase() === 'SIM' : true,
           avatarUrl: String(r['Avatar URL'] || ''),
           autenticadoGoogle: false
         };
