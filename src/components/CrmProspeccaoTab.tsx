@@ -1,0 +1,3301 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CrmProspect,
+  CrmProspectAttachment,
+  CrmProspectQueueItem,
+  CrmProspectQueueStatus,
+  CrmProspectStatus,
+  CrmProspectTemplate,
+  CrmProspeccaoConfig,
+  UserProfile,
+} from '../types';
+import {
+  buildTrackedCardapioUrl,
+  renderCrmTemplate,
+} from '../services/crmWhatsAppAdapter';
+import { SupabaseService } from '../services/supabaseService';
+import { normalizePhoneForWhatsApp, openWhatsAppUrl } from '../services/whatsappAutomationService';
+import { canDeleteCrmRecords } from '../utils/permissions';
+import { getTodayLocalYyyyMmDd } from '../utils/crmEngine';
+import { formatPhoneBR } from '../utils/phoneFormat';
+import {
+  ACCEPTED_PROSPECT_ATTACHMENT_ATTR,
+  applyAttachmentToMessage,
+  copyAttachmentImageToClipboard,
+  isImageAttachment,
+  triggerAttachmentDownload,
+} from '../utils/prospectAttachment';
+import { buildProspectSchedule, ProspectScheduleMode, ScheduledProspectDraft } from '../utils/prospectScheduler';
+import { SearchInput } from './SearchInput';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Bell,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  FileText,
+  Loader2,
+  MessageCircle,
+  Paperclip,
+  Pause,
+  Play,
+  RotateCcw,
+  Trash2,
+  UserPlus,
+  X,
+} from 'lucide-react';
+
+interface CrmProspeccaoTabProps {
+  prospects: CrmProspect[];
+  queueItems: CrmProspectQueueItem[];
+  config: CrmProspeccaoConfig;
+  userProfile: UserProfile;
+  viewMode: 'BOARD' | 'CARDS' | 'TABLE';
+  onOpenImportModal: () => void;
+  onSaveProspect: (prospect: CrmProspect) => Promise<CrmProspect | void> | CrmProspect | void;
+  onDeleteProspect: (prospectId: string) => Promise<void> | void;
+  onBulkDeleteProspects?: (prospectIds: string[]) => Promise<void> | void;
+  onEnqueueBatch: (
+    items: Array<Omit<CrmProspectQueueItem, 'id' | 'createdAt'>>,
+    updatedProspects: CrmProspect[]
+  ) => Promise<void>;
+  onUpdateQueueItem: (item: CrmProspectQueueItem) => Promise<CrmProspectQueueItem | void> | CrmProspectQueueItem | void;
+  onBulkUpdateQueueStatus: (ids: string[], status: CrmProspectQueueStatus) => Promise<void>;
+  onDeleteQueueItems?: (ids: string[]) => Promise<void>;
+  onPromoteToFunnel: (prospect: CrmProspect) => Promise<void>;
+}
+
+type KanbanStage = 'AGUARDANDO' | 'FILA' | 'CONTACTADOS';
+type ContactedStatusKey = 'CONTATADO' | 'RESPONDEU' | 'PROMOVIDO' | 'NAO_CONTATAR';
+
+const STATUS_META: Record<CrmProspectStatus, { label: string; cls: string }> = {
+  NAO_CONTATADO: { label: 'Não Contatado', cls: 'bg-slate-100 text-slate-700 border-slate-300' },
+  AGENDADO: { label: 'Agendado', cls: 'bg-sky-100 text-sky-800 border-sky-200' },
+  CONTATADO: { label: 'Contatado', cls: 'bg-amber-100 text-amber-800 border-amber-200' },
+  RESPONDEU: { label: 'Respondeu', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
+  PROMOVIDO: { label: 'No Funil', cls: 'bg-purple-100 text-purple-800 border-purple-200' },
+  NAO_CONTATAR: { label: 'Não Contatar', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
+};
+
+const CONTACTED_STATUS_META: Record<
+  ContactedStatusKey,
+  { label: string; badgeCls: string; dotCls: string; borderCls: string }
+> = {
+  CONTATADO: {
+    label: 'Contatado',
+    badgeCls: 'bg-amber-500 text-white',
+    dotCls: 'bg-amber-500',
+    borderCls: 'border-l-amber-500',
+  },
+  RESPONDEU: {
+    label: 'Respondeu',
+    badgeCls: 'bg-emerald-600 text-white',
+    dotCls: 'bg-emerald-600',
+    borderCls: 'border-l-emerald-500',
+  },
+  PROMOVIDO: {
+    label: 'No Funil',
+    badgeCls: 'bg-purple-600 text-white',
+    dotCls: 'bg-purple-600',
+    borderCls: 'border-l-purple-500',
+  },
+  NAO_CONTATAR: {
+    label: 'Não Contatar',
+    badgeCls: 'bg-rose-600 text-white',
+    dotCls: 'bg-rose-600',
+    borderCls: 'border-l-rose-500',
+  },
+};
+
+const PAGE_SIZE = 50;
+
+function formatDateTimeShortBR(iso?: string): string {
+  if (!iso) return '—';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '—';
+  return dt.toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function isContactedStatusKey(status: CrmProspectStatus): status is ContactedStatusKey {
+  return (
+    status === 'CONTATADO' ||
+    status === 'RESPONDEU' ||
+    status === 'PROMOVIDO' ||
+    status === 'NAO_CONTATAR'
+  );
+}
+
+export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
+  prospects,
+  queueItems,
+  config,
+  userProfile,
+  viewMode,
+  onOpenImportModal,
+  onSaveProspect,
+  onDeleteProspect,
+  onBulkDeleteProspects,
+  onEnqueueBatch,
+  onUpdateQueueItem,
+  onBulkUpdateQueueStatus,
+  onDeleteQueueItems,
+  onPromoteToFunnel,
+}) => {
+  const [loteFilter, setLoteFilter] = useState<string>('TODOS');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [batchTemplateChoice, setBatchTemplateChoice] = useState<string>('ROTATE');
+  const [contactedStatusFilter, setContactedStatusFilter] = useState<'TODOS' | ContactedStatusKey>('TODOS');
+
+  // Independent selections per Kanban column
+  const [selectedAguardandoIds, setSelectedAguardandoIds] = useState<Set<string>>(() => new Set());
+  const [selectedFilaIds, setSelectedFilaIds] = useState<Set<string>>(() => new Set());
+  const [selectedContactadosIds, setSelectedContactadosIds] = useState<Set<string>>(() => new Set());
+
+  // Pagination per large list
+  const [aguardandoPage, setAguardandoPage] = useState(1);
+  const [contactadosPage, setContactadosPage] = useState(1);
+  const [flatPage, setFlatPage] = useState(1);
+
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // Clickable status popover & drag-and-drop states
+  const [openStatusMenuId, setOpenStatusMenuId] = useState<string | null>(null);
+  const [dragPayload, setDragPayload] = useState<{ stage: KanbanStage; id: string } | null>(null);
+  const [dragOverStage, setDragOverStage] = useState<KanbanStage | null>(null);
+
+  // Confirmation modals
+  const [returnConfirmState, setReturnConfirmState] = useState<{
+    prospects: CrmProspect[];
+    explicitTarget?: 'AGUARDANDO' | 'FILA';
+  } | null>(null);
+  const [leaveFunilConfirmState, setLeaveFunilConfirmState] = useState<{
+    prospect: CrmProspect;
+    nextStatus: 'CONTATADO' | 'RESPONDEU' | 'NAO_CONTATAR';
+    pendingEdits?: Partial<CrmProspect>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  // Edit Prospect Modal
+  const [editingProspect, setEditingProspect] = useState<CrmProspect | null>(null);
+  const [editNome, setEditNome] = useState('');
+  const [editTelefone, setEditTelefone] = useState('');
+  const [editLote, setEditLote] = useState('');
+  const [editStatus, setEditStatus] = useState<CrmProspectStatus>('NAO_CONTATADO');
+  const [editObservacoes, setEditObservacoes] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // Edit Queue Item Modal
+  const [editingQueueItem, setEditingQueueItem] = useState<CrmProspectQueueItem | null>(null);
+  const [editQueueDate, setEditQueueDate] = useState('');
+  const [editQueueTime, setEditQueueTime] = useState('');
+  const [editQueueTemplateId, setEditQueueTemplateId] = useState('');
+  const [editQueueCampanha, setEditQueueCampanha] = useState('');
+  const [editQueueMessage, setEditQueueMessage] = useState('');
+  const [editQueueStatus, setEditQueueStatus] = useState<CrmProspectQueueStatus>('PENDENTE');
+  const [editQueueAttachment, setEditQueueAttachment] = useState<CrmProspectAttachment | null>(null);
+  const [uploadingEditQueueFile, setUploadingEditQueueFile] = useState(false);
+  const [editQueueError, setEditQueueError] = useState<string | null>(null);
+  const [savingEditQueue, setSavingEditQueue] = useState(false);
+  const editQueueFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Single / Guided Step-by-Step Sender Modal
+  const [guidedQueue, setGuidedQueue] = useState<CrmProspect[] | null>(null);
+  const [guidedIdx, setGuidedIdx] = useState(0);
+  const [guidedTemplateId, setGuidedTemplateId] = useState<string>('');
+  const [guidedDraft, setGuidedDraft] = useState('');
+  const [guidedAttachment, setGuidedAttachment] = useState<CrmProspectAttachment | null>(null);
+  const [guidedLocalFile, setGuidedLocalFile] = useState<File | null>(null);
+  const [uploadingGuidedFile, setUploadingGuidedFile] = useState(false);
+  const [guidedFileError, setGuidedFileError] = useState<string | null>(null);
+  const [clipboardHint, setClipboardHint] = useState<string | null>(null);
+  const guidedFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Schedule Cadence Modal
+  const [isScheduleOpen, setIsScheduleOpen] = useState(false);
+  const [scheduleTargets, setScheduleTargets] = useState<CrmProspect[]>([]);
+  const [scheduleMode, setScheduleMode] = useState<ProspectScheduleMode>('WINDOW');
+  const [scheduleDate, setScheduleDate] = useState(() => getTodayLocalYyyyMmDd());
+  const [windowStart, setWindowStart] = useState(config.windowStartHHmm);
+  const [windowEnd, setWindowEnd] = useState(config.windowEndHHmm);
+  const [minInterval, setMinInterval] = useState(config.minIntervalMin);
+  const [maxInterval, setMaxInterval] = useState(config.maxIntervalMin);
+  const [dailyCap, setDailyCap] = useState(config.dailyCap);
+  const [skipSundays, setSkipSundays] = useState(true);
+  const [scheduleTemplateIds, setScheduleTemplateIds] = useState<string[]>([]);
+  const [scheduleAttachment, setScheduleAttachment] = useState<CrmProspectAttachment | null>(null);
+  const [uploadingScheduleFile, setUploadingScheduleFile] = useState(false);
+  const [scheduleFileError, setScheduleFileError] = useState<string | null>(null);
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const scheduleFileInputRef = useRef<HTMLInputElement>(null);
+
+  const activeTemplates = useMemo(
+    () => config.templates.filter(t => t.active),
+    [config.templates]
+  );
+  const usableTemplates = activeTemplates.length > 0 ? activeTemplates : config.templates;
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!openStatusMenuId) return;
+    const closeMenu = () => setOpenStatusMenuId(null);
+    document.addEventListener('click', closeMenu);
+    return () => document.removeEventListener('click', closeMenu);
+  }, [openStatusMenuId]);
+
+  useEffect(() => {
+    setWindowStart(config.windowStartHHmm);
+    setWindowEnd(config.windowEndHHmm);
+    setMinInterval(config.minIntervalMin);
+    setMaxInterval(config.maxIntervalMin);
+    setDailyCap(config.dailyCap);
+  }, [config]);
+
+  const prospectById = useMemo(
+    () => new Map(prospects.map(p => [p.id, p])),
+    [prospects]
+  );
+
+  const lotes = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of prospects) {
+      if (p.loteOrigem) set.add(p.loteOrigem);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [prospects]);
+
+  const todayKey = getTodayLocalYyyyMmDd(nowMs);
+
+  const sentTodayCount = useMemo(() => {
+    let count = 0;
+    for (const p of prospects) {
+      if (p.ultimoContatoEm) {
+        const d = new Date(p.ultimoContatoEm);
+        if (!Number.isNaN(d.getTime())) {
+          const y = d.getFullYear();
+          const m = String(d.getMonth() + 1).padStart(2, '0');
+          const day = String(d.getDate()).padStart(2, '0');
+          if (`${y}-${m}-${day}` === todayKey) {
+            count += 1;
+          }
+        }
+      }
+    }
+    return count;
+  }, [prospects, todayKey]);
+
+  const visibleQueueItems = useMemo(
+    () => queueItems.filter(q => q.status !== 'CANCELADO'),
+    [queueItems]
+  );
+
+  const dueQueueItems = useMemo(() => {
+    return visibleQueueItems
+      .filter(q => {
+        if (q.modoEnvio !== 'ASSISTIDO') return false;
+        if (q.status !== 'PENDENTE' && q.status !== 'PRONTO') return false;
+        const ts = new Date(q.agendadoPara).getTime();
+        return !Number.isNaN(ts) && ts <= nowMs;
+      })
+      .sort((a, b) => new Date(a.agendadoPara).getTime() - new Date(b.agendadoPara).getTime());
+  }, [visibleQueueItems, nowMs]);
+
+  const matchesSearchAndLote = (p?: CrmProspect): boolean => {
+    if (!p) return false;
+    if (loteFilter !== 'TODOS' && p.loteOrigem !== loteFilter) return false;
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      p.nome.toLowerCase().includes(q) ||
+      p.telefone.toLowerCase().includes(q) ||
+      p.loteOrigem.toLowerCase().includes(q) ||
+      (p.observacoes || '').toLowerCase().includes(q)
+    );
+  };
+
+  // Column 1: Contatos Aguardando
+  const aguardandoProspects = useMemo(() => {
+    return prospects
+      .filter(p => p.status === 'NAO_CONTATADO' && matchesSearchAndLote(p))
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { sensitivity: 'base' }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prospects, loteFilter, searchTerm]);
+
+  // Column 2: Fila (PENDENTE / PRONTO / PAUSADO)
+  const activeFilaItems = useMemo(() => {
+    return visibleQueueItems
+      .filter(item => {
+        if (item.status !== 'PENDENTE' && item.status !== 'PRONTO' && item.status !== 'PAUSADO') {
+          return false;
+        }
+        const prospect = prospectById.get(item.prospectId);
+        return matchesSearchAndLote(prospect);
+      })
+      .sort((a, b) => new Date(a.agendadoPara).getTime() - new Date(b.agendadoPara).getTime());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleQueueItems, prospectById, loteFilter, searchTerm]);
+
+  const pendingFilaIds = useMemo(
+    () =>
+      activeFilaItems
+        .filter(q => q.status === 'PENDENTE' || q.status === 'PRONTO')
+        .map(q => q.id),
+    [activeFilaItems]
+  );
+
+  const pausedFilaIds = useMemo(
+    () => activeFilaItems.filter(q => q.status === 'PAUSADO').map(q => q.id),
+    [activeFilaItems]
+  );
+
+  const allFilaPaused = activeFilaItems.length > 0 && pendingFilaIds.length === 0 && pausedFilaIds.length > 0;
+
+  // Column 3: Contactados
+  const allContactedProspects = useMemo(() => {
+    return prospects
+      .filter(p => isContactedStatusKey(p.status) && matchesSearchAndLote(p))
+      .sort((a, b) => {
+        const ta = new Date(a.ultimoContatoEm || a.updatedAt).getTime();
+        const tb = new Date(b.ultimoContatoEm || b.updatedAt).getTime();
+        return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prospects, loteFilter, searchTerm]);
+
+  const filteredContactedProspects = useMemo(() => {
+    if (contactedStatusFilter === 'TODOS') return allContactedProspects;
+    return allContactedProspects.filter(p => p.status === contactedStatusFilter);
+  }, [allContactedProspects, contactedStatusFilter]);
+
+  // Unified filtered list for CARDS / TABLE views
+  const unifiedFilteredProspects = useMemo(() => {
+    return prospects.filter(p => matchesSearchAndLote(p));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prospects, loteFilter, searchTerm]);
+
+  useEffect(() => {
+    setAguardandoPage(1);
+    setContactadosPage(1);
+    setFlatPage(1);
+  }, [loteFilter, searchTerm, contactedStatusFilter]);
+
+  const aguardandoTotalPages = Math.max(1, Math.ceil(aguardandoProspects.length / PAGE_SIZE));
+  const safeAguardandoPage = Math.min(aguardandoPage, aguardandoTotalPages);
+  const pagedAguardando = useMemo(() => {
+    const start = (safeAguardandoPage - 1) * PAGE_SIZE;
+    return aguardandoProspects.slice(start, start + PAGE_SIZE);
+  }, [aguardandoProspects, safeAguardandoPage]);
+
+  const contactadosTotalPages = Math.max(1, Math.ceil(filteredContactedProspects.length / PAGE_SIZE));
+  const safeContactadosPage = Math.min(contactadosPage, contactadosTotalPages);
+  const pagedContactados = useMemo(() => {
+    const start = (safeContactadosPage - 1) * PAGE_SIZE;
+    return filteredContactedProspects.slice(start, start + PAGE_SIZE);
+  }, [filteredContactedProspects, safeContactadosPage]);
+
+  const flatTotalPages = Math.max(1, Math.ceil(unifiedFilteredProspects.length / PAGE_SIZE));
+  const safeFlatPage = Math.min(flatPage, flatTotalPages);
+  const pagedUnified = useMemo(() => {
+    const start = (safeFlatPage - 1) * PAGE_SIZE;
+    return unifiedFilteredProspects.slice(start, start + PAGE_SIZE);
+  }, [unifiedFilteredProspects, safeFlatPage]);
+
+  const queueItemByProspectId = useMemo(() => {
+    const map = new Map<string, CrmProspectQueueItem>();
+    for (const q of activeFilaItems) {
+      if (!map.has(q.prospectId)) {
+        map.set(q.prospectId, q);
+      }
+    }
+    return map;
+  }, [activeFilaItems]);
+
+  const renderMessageForTemplate = (prospect: CrmProspect, tpl: CrmProspectTemplate) => {
+    const linkCardapio = buildTrackedCardapioUrl(tpl.campanhaCodigo);
+    return renderCrmTemplate(tpl.mensagem, {
+      cliente: prospect.nome,
+      linkCardapio,
+    });
+  };
+
+  const openGuidedSender = (list: CrmProspect[]) => {
+    if (list.length === 0 || usableTemplates.length === 0) return;
+    const firstTpl =
+      batchTemplateChoice !== 'ROTATE'
+        ? usableTemplates.find(t => t.id === batchTemplateChoice) || usableTemplates[0]
+        : usableTemplates[0];
+    setGuidedQueue(list);
+    setGuidedIdx(0);
+    setGuidedTemplateId(firstTpl.id);
+    setGuidedDraft(renderMessageForTemplate(list[0], firstTpl));
+    setGuidedAttachment(firstTpl.anexo ? { ...firstTpl.anexo } : null);
+    setGuidedLocalFile(null);
+    setGuidedFileError(null);
+    setClipboardHint(null);
+  };
+
+  const handleGuidedTemplateChange = (nextTplId: string) => {
+    if (!guidedQueue) return;
+    const prospect = guidedQueue[guidedIdx];
+    const tpl = usableTemplates.find(t => t.id === nextTplId) || usableTemplates[0];
+    setGuidedTemplateId(tpl.id);
+    if (prospect && tpl) {
+      setGuidedDraft(renderMessageForTemplate(prospect, tpl));
+    }
+    if (!guidedLocalFile) {
+      setGuidedAttachment(tpl.anexo ? { ...tpl.anexo } : null);
+    }
+  };
+
+  const advanceGuided = (nextIdx: number) => {
+    if (!guidedQueue || nextIdx >= guidedQueue.length) {
+      setGuidedQueue(null);
+      setGuidedAttachment(null);
+      setGuidedLocalFile(null);
+      setSelectedAguardandoIds(new Set());
+      return;
+    }
+    const nextProspect = guidedQueue[nextIdx];
+    const nextTpl =
+      batchTemplateChoice === 'ROTATE'
+        ? usableTemplates[nextIdx % usableTemplates.length]
+        : usableTemplates.find(t => t.id === guidedTemplateId) || usableTemplates[0];
+    setGuidedIdx(nextIdx);
+    setGuidedTemplateId(nextTpl.id);
+    setGuidedDraft(renderMessageForTemplate(nextProspect, nextTpl));
+    if (!guidedLocalFile) {
+      setGuidedAttachment(nextTpl.anexo ? { ...nextTpl.anexo } : null);
+    }
+  };
+
+  const handleUploadGuidedAttachment = async (file?: File | null) => {
+    if (!file) return;
+    setGuidedFileError(null);
+    setUploadingGuidedFile(true);
+    try {
+      const uploaded = await SupabaseService.uploadCrmProspectAttachment(file);
+      setGuidedAttachment(uploaded);
+      setGuidedLocalFile(file);
+    } catch (err: any) {
+      setGuidedFileError(err?.message || 'Falha ao enviar arquivo.');
+    } finally {
+      setUploadingGuidedFile(false);
+      if (guidedFileInputRef.current) guidedFileInputRef.current.value = '';
+    }
+  };
+
+  const handleGuidedSendAndNext = async () => {
+    if (!guidedQueue) return;
+    const prospect = guidedQueue[guidedIdx];
+    if (!prospect) return;
+    let finalMessage = guidedDraft;
+    if (guidedAttachment) {
+      finalMessage = applyAttachmentToMessage(guidedDraft, guidedAttachment);
+      if (isImageAttachment(guidedAttachment.mime, guidedAttachment.nome)) {
+        const copied = await copyAttachmentImageToClipboard(
+          guidedAttachment.url,
+          guidedAttachment.mime,
+          guidedLocalFile
+        );
+        if (copied) {
+          setClipboardHint('Imagem copiada! Cole com Ctrl+V no WhatsApp.');
+          window.setTimeout(() => setClipboardHint(null), 5000);
+        }
+      }
+    }
+    openWhatsAppUrl(prospect.telefone, finalMessage);
+    await onSaveProspect({
+      ...prospect,
+      status: prospect.status === 'PROMOVIDO' ? 'PROMOVIDO' : 'CONTATADO',
+      templateId: guidedTemplateId,
+      ultimoContatoEm: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    advanceGuided(guidedIdx + 1);
+  };
+
+  const toggleIdInSet = (
+    setter: React.Dispatch<React.SetStateAction<Set<string>>>,
+    id: string
+  ) => {
+    setter(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleSelectNextAguardando = (n: number) => {
+    const next = new Set<string>();
+    for (const p of aguardandoProspects.slice(0, n)) {
+      next.add(p.id);
+    }
+    setSelectedAguardandoIds(next);
+  };
+
+  const handleQuickEnqueueProspects = async (targetProspects: CrmProspect[]) => {
+    if (targetProspects.length === 0 || usableTemplates.length === 0) return;
+    const chosenTemplates =
+      batchTemplateChoice === 'ROTATE'
+        ? usableTemplates
+        : usableTemplates.filter(t => t.id === batchTemplateChoice);
+    const tpls = chosenTemplates.length > 0 ? chosenTemplates : usableTemplates.slice(0, 1);
+
+    const draft = buildProspectSchedule(targetProspects, tpls, {
+      mode: 'WINDOW',
+      startDateYyyyMmDd: getTodayLocalYyyyMmDd(),
+      windowStartHHmm: config.windowStartHHmm,
+      windowEndHHmm: config.windowEndHHmm,
+      minIntervalMin: config.minIntervalMin,
+      maxIntervalMin: config.maxIntervalMin,
+      dailyCap: config.dailyCap,
+      alreadySentTodayCount: sentTodayCount,
+      skipSundays: true,
+    });
+    if (draft.length === 0) return;
+
+    const loteEnvioId = `lote-${Date.now()}`;
+    const nowIso = new Date().toISOString();
+    const queuePayload: Array<Omit<CrmProspectQueueItem, 'id' | 'createdAt'>> = draft.map(d => ({
+      prospectId: d.prospect.id,
+      loteEnvioId,
+      templateId: d.template.id,
+      campanhaCodigo: d.campanhaCodigo,
+      mensagemRenderizada: d.mensagemRenderizada,
+      modoEnvio: 'ASSISTIDO',
+      status: 'PENDENTE',
+      agendadoPara: d.agendadoParaIso,
+      tentativas: 0,
+      operadorNome: userProfile.nome || 'Equipe',
+      ...(d.anexo
+        ? {
+            anexoUrl: d.anexo.url,
+            anexoNome: d.anexo.nome,
+            anexoMime: d.anexo.mime,
+          }
+        : {}),
+    }));
+
+    const updatedProspects: CrmProspect[] = draft.map(d => ({
+      ...d.prospect,
+      status: 'AGENDADO',
+      templateId: d.template.id,
+      updatedAt: nowIso,
+    }));
+
+    await onEnqueueBatch(queuePayload, updatedProspects);
+    const movedIds = new Set(targetProspects.map(p => p.id));
+    setSelectedAguardandoIds(prev => {
+      const next = new Set(prev);
+      movedIds.forEach(id => next.delete(id));
+      return next;
+    });
+    setSelectedContactadosIds(prev => {
+      const next = new Set(prev);
+      movedIds.forEach(id => next.delete(id));
+      return next;
+    });
+  };
+
+  const handleOpenScheduleModalFor = (list: CrmProspect[]) => {
+    if (list.length === 0) return;
+    setScheduleTargets(list);
+    setScheduleDate(getTodayLocalYyyyMmDd());
+    if (batchTemplateChoice === 'ROTATE') {
+      setScheduleTemplateIds(usableTemplates.map(t => t.id));
+    } else {
+      setScheduleTemplateIds([batchTemplateChoice]);
+    }
+    setScheduleAttachment(null);
+    setScheduleFileError(null);
+    setIsScheduleOpen(true);
+  };
+
+  const handleUploadScheduleAttachment = async (file?: File | null) => {
+    if (!file) return;
+    setScheduleFileError(null);
+    setUploadingScheduleFile(true);
+    try {
+      const uploaded = await SupabaseService.uploadCrmProspectAttachment(file);
+      setScheduleAttachment(uploaded);
+    } catch (err: any) {
+      setScheduleFileError(err?.message || 'Falha ao enviar arquivo.');
+    } finally {
+      setUploadingScheduleFile(false);
+      if (scheduleFileInputRef.current) scheduleFileInputRef.current.value = '';
+    }
+  };
+
+  const schedulePreview: ScheduledProspectDraft[] = useMemo(() => {
+    if (!isScheduleOpen || scheduleTargets.length === 0) return [];
+    const chosenTemplates = usableTemplates.filter(t => scheduleTemplateIds.includes(t.id));
+    const tpls = chosenTemplates.length > 0 ? chosenTemplates : usableTemplates.slice(0, 1);
+    return buildProspectSchedule(scheduleTargets, tpls, {
+      mode: scheduleMode,
+      startDateYyyyMmDd: scheduleDate,
+      windowStartHHmm: windowStart,
+      windowEndHHmm: windowEnd,
+      minIntervalMin: minInterval,
+      maxIntervalMin: maxInterval,
+      dailyCap,
+      alreadySentTodayCount: sentTodayCount,
+      skipSundays,
+      attachmentOverride: scheduleAttachment,
+    });
+  }, [
+    isScheduleOpen,
+    scheduleTargets,
+    usableTemplates,
+    scheduleTemplateIds,
+    scheduleMode,
+    scheduleDate,
+    windowStart,
+    windowEnd,
+    minInterval,
+    maxInterval,
+    dailyCap,
+    sentTodayCount,
+    skipSundays,
+    scheduleAttachment,
+  ]);
+
+  const handleConfirmSchedule = async () => {
+    if (schedulePreview.length === 0) return;
+    setSavingSchedule(true);
+    try {
+      const loteEnvioId = `lote-${Date.now()}`;
+      const nowIso = new Date().toISOString();
+      const queuePayload: Array<Omit<CrmProspectQueueItem, 'id' | 'createdAt'>> =
+        schedulePreview.map(d => ({
+          prospectId: d.prospect.id,
+          loteEnvioId,
+          templateId: d.template.id,
+          campanhaCodigo: d.campanhaCodigo,
+          mensagemRenderizada: d.mensagemRenderizada,
+          modoEnvio: 'ASSISTIDO',
+          status: 'PENDENTE',
+          agendadoPara: d.agendadoParaIso,
+          tentativas: 0,
+          operadorNome: userProfile.nome || 'Equipe',
+          ...(d.anexo
+            ? {
+                anexoUrl: d.anexo.url,
+                anexoNome: d.anexo.nome,
+                anexoMime: d.anexo.mime,
+              }
+            : {}),
+        }));
+
+      const updatedProspects: CrmProspect[] = schedulePreview.map(d => ({
+        ...d.prospect,
+        status: 'AGENDADO',
+        templateId: d.template.id,
+        updatedAt: nowIso,
+      }));
+
+      await onEnqueueBatch(queuePayload, updatedProspects);
+      setIsScheduleOpen(false);
+      setScheduleTargets([]);
+      setSelectedAguardandoIds(new Set());
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
+  const handleDispatchQueueItem = async (item: CrmProspectQueueItem) => {
+    const prospect = prospectById.get(item.prospectId);
+    if (!prospect) return;
+    if (item.anexoUrl && isImageAttachment(item.anexoMime, item.anexoNome)) {
+      const copied = await copyAttachmentImageToClipboard(item.anexoUrl, item.anexoMime);
+      if (copied) {
+        setClipboardHint('Imagem copiada! Cole com Ctrl+V no WhatsApp.');
+        window.setTimeout(() => setClipboardHint(null), 5000);
+      }
+    }
+    openWhatsAppUrl(prospect.telefone, item.mensagemRenderizada);
+    const nowIso = new Date().toISOString();
+    await onUpdateQueueItem({
+      ...item,
+      status: 'ENVIADO',
+      enviadoEm: nowIso,
+      tentativas: item.tentativas + 1,
+    });
+    await onSaveProspect({
+      ...prospect,
+      status: prospect.status === 'PROMOVIDO' ? 'PROMOVIDO' : 'CONTATADO',
+      templateId: item.templateId,
+      ultimoContatoEm: nowIso,
+      updatedAt: nowIso,
+    });
+    setSelectedFilaIds(prev => {
+      const next = new Set(prev);
+      next.delete(item.id);
+      return next;
+    });
+  };
+
+  const handleConfirmPromoteToFunnel = async (prospect: CrmProspect) => {
+    if (!confirm(`Confirmar envio de "${prospect.nome}" para o Funil?`)) {
+      return;
+    }
+    const activeForProspect = visibleQueueItems
+      .filter(
+        q =>
+          q.prospectId === prospect.id &&
+          (q.status === 'PENDENTE' || q.status === 'PRONTO' || q.status === 'PAUSADO')
+      )
+      .map(q => q.id);
+    if (activeForProspect.length > 0 && onDeleteQueueItems) {
+      await onDeleteQueueItems(activeForProspect);
+    }
+    await onPromoteToFunnel(prospect);
+  };
+
+  const handleBulkPromoteToFunnel = async (list: CrmProspect[]) => {
+    const eligible = list.filter(p => p.status !== 'PROMOVIDO');
+    if (eligible.length === 0) return;
+    if (!confirm(`Confirmar envio de ${eligible.length} contato(s) para o Funil?`)) {
+      return;
+    }
+    for (const p of eligible) {
+      const activeForProspect = visibleQueueItems
+        .filter(
+          q =>
+            q.prospectId === p.id &&
+            (q.status === 'PENDENTE' || q.status === 'PRONTO' || q.status === 'PAUSADO')
+        )
+        .map(q => q.id);
+      if (activeForProspect.length > 0 && onDeleteQueueItems) {
+        await onDeleteQueueItems(activeForProspect);
+      }
+      await onPromoteToFunnel(p);
+    }
+    setSelectedContactadosIds(new Set());
+  };
+
+  const handleRemoveQueueItems = async (itemsToRemove: CrmProspectQueueItem[]) => {
+    if (itemsToRemove.length === 0) return;
+    const removeIdSet = new Set(itemsToRemove.map(q => q.id));
+
+    if (onDeleteQueueItems) {
+      await onDeleteQueueItems(Array.from(removeIdSet));
+    } else if (itemsToRemove.length === 1) {
+      await onUpdateQueueItem({ ...itemsToRemove[0], status: 'CANCELADO' });
+    } else {
+      await onBulkUpdateQueueStatus(Array.from(removeIdSet), 'CANCELADO');
+    }
+
+    const nowIso = new Date().toISOString();
+    const touchedProspectIds = new Set(itemsToRemove.map(q => q.prospectId));
+    for (const prospectId of touchedProspectIds) {
+      const prospect = prospectById.get(prospectId);
+      if (!prospect || prospect.status !== 'AGENDADO') continue;
+      const hasOtherActive = visibleQueueItems.some(
+        q =>
+          q.prospectId === prospectId &&
+          !removeIdSet.has(q.id) &&
+          (q.status === 'PENDENTE' || q.status === 'PRONTO' || q.status === 'PAUSADO')
+      );
+      if (!hasOtherActive) {
+        await onSaveProspect({
+          ...prospect,
+          status: 'NAO_CONTATADO',
+          updatedAt: nowIso,
+        });
+      }
+    }
+    setSelectedFilaIds(prev => {
+      const next = new Set(prev);
+      removeIdSet.forEach(id => next.delete(id));
+      return next;
+    });
+  };
+
+  const handleReturnProspectsToAguardando = async (targetProspects: CrmProspect[]) => {
+    if (targetProspects.length === 0) return;
+    const idSet = new Set(targetProspects.map(p => p.id));
+    const activeQueueIds = visibleQueueItems
+      .filter(
+        q =>
+          idSet.has(q.prospectId) &&
+          (q.status === 'PENDENTE' || q.status === 'PRONTO' || q.status === 'PAUSADO')
+      )
+      .map(q => q.id);
+    if (activeQueueIds.length > 0 && onDeleteQueueItems) {
+      await onDeleteQueueItems(activeQueueIds);
+    }
+    const nowIso = new Date().toISOString();
+    for (const p of targetProspects) {
+      await onSaveProspect({
+        ...p,
+        status: 'NAO_CONTATADO',
+        updatedAt: nowIso,
+      });
+    }
+    setSelectedContactadosIds(prev => {
+      const next = new Set(prev);
+      idSet.forEach(id => next.delete(id));
+      return next;
+    });
+  };
+
+  const handleChangeContactedStatus = async (
+    prospect: CrmProspect,
+    nextStatus: ContactedStatusKey
+  ) => {
+    setOpenStatusMenuId(null);
+    if (prospect.status === nextStatus) return;
+
+    if (nextStatus === 'PROMOVIDO') {
+      await handleConfirmPromoteToFunnel(prospect);
+      return;
+    }
+
+    if (prospect.status === 'PROMOVIDO') {
+      setLeaveFunilConfirmState({ prospect, nextStatus });
+      return;
+    }
+
+    await onSaveProspect({
+      ...prospect,
+      status: nextStatus,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleBulkDeleteIds = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    if (
+      !confirm(
+        `Excluir permanentemente ${ids.length} contato(s) selecionado(s)? Esta ação não pode ser desfeita.`
+      )
+    ) {
+      return;
+    }
+    setBulkDeleting(true);
+    try {
+      const idSet = new Set(ids);
+      const activeQueueIds = visibleQueueItems
+        .filter(
+          q =>
+            idSet.has(q.prospectId) &&
+            (q.status === 'PENDENTE' || q.status === 'PRONTO' || q.status === 'PAUSADO')
+        )
+        .map(q => q.id);
+      if (activeQueueIds.length > 0 && onDeleteQueueItems) {
+        await onDeleteQueueItems(activeQueueIds);
+      }
+      if (onBulkDeleteProspects) {
+        await onBulkDeleteProspects(ids);
+      } else {
+        for (const id of ids) {
+          await onDeleteProspect(id);
+        }
+      }
+      setSelectedAguardandoIds(prev => {
+        const next = new Set(prev);
+        ids.forEach(id => next.delete(id));
+        return next;
+      });
+      setSelectedFilaIds(prev => {
+        const next = new Set(prev);
+        activeQueueIds.forEach(id => next.delete(id));
+        return next;
+      });
+      setSelectedContactadosIds(prev => {
+        const next = new Set(prev);
+        ids.forEach(id => next.delete(id));
+        return next;
+      });
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
+  const openEditProspect = (p: CrmProspect) => {
+    setOpenStatusMenuId(null);
+    setEditingProspect(p);
+    setEditNome(p.nome);
+    setEditTelefone(p.telefone);
+    setEditLote(p.loteOrigem);
+    setEditStatus(p.status);
+    setEditObservacoes(p.observacoes || '');
+    setEditError(null);
+  };
+
+  const handleSaveEditedProspect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProspect) return;
+    const trimmedName = editNome.trim();
+    const normPhone = normalizePhoneForWhatsApp(editTelefone);
+    const localLen = normPhone.startsWith('55') ? normPhone.slice(2).length : normPhone.length;
+    if (!trimmedName) {
+      setEditError('Informe o nome do contato.');
+      return;
+    }
+    if (!normPhone || localLen < 10) {
+      setEditError('Informe um WhatsApp válido com DDD (mínimo 10 dígitos).');
+      return;
+    }
+    const duplicate = prospects.find(
+      other => other.id !== editingProspect.id && other.telefoneNormalizado === normPhone
+    );
+    if (duplicate) {
+      setEditError(`Já existe outro contato com este WhatsApp (${duplicate.nome}).`);
+      return;
+    }
+
+    const baseEdits: Partial<CrmProspect> = {
+      nome: trimmedName,
+      telefone: formatPhoneBR(normPhone) || editTelefone.trim(),
+      telefoneNormalizado: normPhone,
+      loteOrigem: editLote.trim() || 'Manual',
+      observacoes: editObservacoes.trim() || undefined,
+    };
+
+    if (
+      editingProspect.status === 'PROMOVIDO' &&
+      editStatus !== 'PROMOVIDO' &&
+      (editStatus === 'CONTATADO' || editStatus === 'RESPONDEU' || editStatus === 'NAO_CONTATAR')
+    ) {
+      setEditingProspect(null);
+      setLeaveFunilConfirmState({
+        prospect: editingProspect,
+        nextStatus: editStatus,
+        pendingEdits: baseEdits,
+      });
+      return;
+    }
+
+    if (editingProspect.status !== 'PROMOVIDO' && editStatus === 'PROMOVIDO') {
+      const target: CrmProspect = {
+        ...editingProspect,
+        ...baseEdits,
+        updatedAt: new Date().toISOString(),
+      };
+      setEditingProspect(null);
+      await handleConfirmPromoteToFunnel(target);
+      return;
+    }
+
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      await onSaveProspect({
+        ...editingProspect,
+        ...baseEdits,
+        status: editStatus,
+        updatedAt: new Date().toISOString(),
+      });
+      setEditingProspect(null);
+    } catch (err: any) {
+      setEditError(err?.message || 'Erro ao salvar alterações do contato.');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const openEditQueueItem = (item: CrmProspectQueueItem) => {
+    const dt = new Date(item.agendadoPara);
+    const validDt = Number.isNaN(dt.getTime()) ? new Date() : dt;
+    const yyyy = validDt.getFullYear();
+    const mm = String(validDt.getMonth() + 1).padStart(2, '0');
+    const dd = String(validDt.getDate()).padStart(2, '0');
+    const hh = String(validDt.getHours()).padStart(2, '0');
+    const min = String(validDt.getMinutes()).padStart(2, '0');
+
+    setEditingQueueItem(item);
+    setEditQueueDate(`${yyyy}-${mm}-${dd}`);
+    setEditQueueTime(`${hh}:${min}`);
+    setEditQueueTemplateId(item.templateId || '');
+    setEditQueueCampanha(item.campanhaCodigo || '');
+    setEditQueueMessage(item.mensagemRenderizada || '');
+    setEditQueueStatus(item.status);
+    setEditQueueAttachment(
+      item.anexoUrl && item.anexoNome
+        ? {
+            url: item.anexoUrl,
+            nome: item.anexoNome,
+            mime: item.anexoMime || 'application/octet-stream',
+            incluirLinkNaMensagem: item.mensagemRenderizada.includes(item.anexoUrl),
+          }
+        : null
+    );
+    setEditQueueError(null);
+  };
+
+  const handleApplyTemplateToEditQueue = (tplId: string) => {
+    setEditQueueTemplateId(tplId);
+    if (!editingQueueItem) return;
+    const tpl = usableTemplates.find(t => t.id === tplId);
+    const prospect = prospectById.get(editingQueueItem.prospectId);
+    if (!tpl || !prospect) return;
+    setEditQueueCampanha(tpl.campanhaCodigo);
+    setEditQueueMessage(renderMessageForTemplate(prospect, tpl));
+    setEditQueueAttachment(tpl.anexo ? { ...tpl.anexo } : null);
+  };
+
+  const handleUploadEditQueueAttachment = async (file?: File | null) => {
+    if (!file) return;
+    setEditQueueError(null);
+    setUploadingEditQueueFile(true);
+    try {
+      const uploaded = await SupabaseService.uploadCrmProspectAttachment(file);
+      setEditQueueAttachment(uploaded);
+    } catch (err: any) {
+      setEditQueueError(err?.message || 'Falha ao enviar arquivo.');
+    } finally {
+      setUploadingEditQueueFile(false);
+      if (editQueueFileInputRef.current) editQueueFileInputRef.current.value = '';
+    }
+  };
+
+  const handleSaveEditedQueueItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingQueueItem) return;
+    const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(editQueueDate.trim());
+    const timeMatch = /^(\d{2}):(\d{2})$/.exec(editQueueTime.trim());
+    if (!dateMatch || !timeMatch) {
+      setEditQueueError('Informe uma data e horário válidos.');
+      return;
+    }
+    const localDt = new Date(
+      Number(dateMatch[1]),
+      Number(dateMatch[2]) - 1,
+      Number(dateMatch[3]),
+      Number(timeMatch[1]),
+      Number(timeMatch[2]),
+      0,
+      0
+    );
+    if (Number.isNaN(localDt.getTime())) {
+      setEditQueueError('Data ou horário inválido.');
+      return;
+    }
+    const trimmedMsg = editQueueMessage.trim();
+    if (!trimmedMsg) {
+      setEditQueueError('A mensagem não pode ficar vazia.');
+      return;
+    }
+
+    const finalMessage = editQueueAttachment
+      ? applyAttachmentToMessage(trimmedMsg, editQueueAttachment)
+      : trimmedMsg;
+
+    setSavingEditQueue(true);
+    setEditQueueError(null);
+    try {
+      const nowIso = new Date().toISOString();
+      const updatedItem: CrmProspectQueueItem = {
+        ...editingQueueItem,
+        agendadoPara: localDt.toISOString(),
+        templateId: editQueueTemplateId || editingQueueItem.templateId,
+        campanhaCodigo: editQueueCampanha.trim().toUpperCase() || editingQueueItem.campanhaCodigo,
+        mensagemRenderizada: finalMessage,
+        status: editQueueStatus,
+        enviadoEm:
+          editQueueStatus === 'ENVIADO'
+            ? editingQueueItem.enviadoEm || nowIso
+            : undefined,
+        anexoUrl: editQueueAttachment?.url,
+        anexoNome: editQueueAttachment?.nome,
+        anexoMime: editQueueAttachment?.mime,
+      };
+      await onUpdateQueueItem(updatedItem);
+
+      const prospect = prospectById.get(editingQueueItem.prospectId);
+      if (prospect) {
+        if (
+          (editQueueStatus === 'PENDENTE' || editQueueStatus === 'PRONTO' || editQueueStatus === 'PAUSADO') &&
+          prospect.status === 'NAO_CONTATADO'
+        ) {
+          await onSaveProspect({ ...prospect, status: 'AGENDADO', updatedAt: nowIso });
+        } else if (editQueueStatus === 'ENVIADO' && prospect.status !== 'PROMOVIDO') {
+          await onSaveProspect({
+            ...prospect,
+            status: 'CONTATADO',
+            ultimoContatoEm: updatedItem.enviadoEm || nowIso,
+            updatedAt: nowIso,
+          });
+        }
+      }
+
+      setEditingQueueItem(null);
+    } catch (err: any) {
+      setEditQueueError(err?.message || 'Erro ao salvar alterações do agendamento.');
+    } finally {
+      setSavingEditQueue(false);
+    }
+  };
+
+  const handleDropOnStage = async (targetStage: KanbanStage) => {
+    setDragOverStage(null);
+    if (!dragPayload) return;
+    const { stage: sourceStage, id } = dragPayload;
+    setDragPayload(null);
+    if (sourceStage === targetStage) return;
+
+    if (sourceStage === 'AGUARDANDO' && targetStage === 'FILA') {
+      const prospect = prospectById.get(id);
+      if (prospect) await handleQuickEnqueueProspects([prospect]);
+      return;
+    }
+
+    if (sourceStage === 'FILA' && targetStage === 'AGUARDANDO') {
+      const item = activeFilaItems.find(q => q.id === id);
+      if (item) await handleRemoveQueueItems([item]);
+      return;
+    }
+
+    if (sourceStage === 'AGUARDANDO' && targetStage === 'CONTACTADOS') {
+      const prospect = prospectById.get(id);
+      if (prospect) openGuidedSender([prospect]);
+      return;
+    }
+
+    if (sourceStage === 'FILA' && targetStage === 'CONTACTADOS') {
+      const item = activeFilaItems.find(q => q.id === id);
+      if (item) await handleDispatchQueueItem(item);
+      return;
+    }
+
+    if (sourceStage === 'CONTACTADOS' && (targetStage === 'AGUARDANDO' || targetStage === 'FILA')) {
+      const prospect = prospectById.get(id);
+      if (prospect) {
+        setReturnConfirmState({ prospects: [prospect], explicitTarget: targetStage });
+      }
+    }
+  };
+
+  const renderClickableStatusBadge = (p: CrmProspect) => {
+    const key: ContactedStatusKey = isContactedStatusKey(p.status) ? p.status : 'CONTATADO';
+    const meta = CONTACTED_STATUS_META[key];
+    const isOpen = openStatusMenuId === p.id;
+    return (
+      <div className="relative shrink-0" onClick={e => e.stopPropagation()}>
+        <button
+          type="button"
+          onClick={() => setOpenStatusMenuId(prev => (prev === p.id ? null : p.id))}
+          title="Clique para alterar status"
+          className={`px-2 py-0.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:opacity-90 transition-opacity ${meta.badgeCls}`}
+        >
+          <span>{meta.label}</span>
+          <ChevronDown className="w-3 h-3 opacity-85" />
+        </button>
+        {isOpen && (
+          <div className="absolute right-0 mt-1 w-40 rounded-lg border border-slate-200 bg-white shadow-xl py-1 z-30">
+            {(Object.entries(CONTACTED_STATUS_META) as Array<
+              [ContactedStatusKey, (typeof CONTACTED_STATUS_META)[ContactedStatusKey]]
+            >).map(([optKey, optMeta]) => (
+              <button
+                key={optKey}
+                type="button"
+                onClick={() => void handleChangeContactedStatus(p, optKey)}
+                className={`w-full px-2.5 py-1.5 text-left text-xs flex items-center justify-between gap-2 hover:bg-slate-50 cursor-pointer ${
+                  p.status === optKey ? 'font-bold text-slate-900' : 'text-slate-700'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${optMeta.dotCls}`} />
+                  <span>{optMeta.label}</span>
+                </span>
+                {p.status === optKey && <span className="text-emerald-600 font-bold">✓</span>}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderUnifiedStatusBadge = (p: CrmProspect) => {
+    if (p.status === 'NAO_CONTATADO') {
+      return (
+        <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[11px] font-bold shrink-0">
+          Aguardando
+        </span>
+      );
+    }
+    if (p.status === 'AGENDADO') {
+      const qItem = queueItemByProspectId.get(p.id);
+      return (
+        <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[11px] font-bold shrink-0">
+          {qItem ? `Fila · ${formatDateTimeShortBR(qItem.agendadoPara)}` : 'Na Fila'}
+        </span>
+      );
+    }
+    return renderClickableStatusBadge(p);
+  };
+
+  const renderProspectArrows = (p: CrmProspect) => {
+    const qItem = queueItemByProspectId.get(p.id);
+    const isAguardando = p.status === 'NAO_CONTATADO';
+    const isFila = p.status === 'AGENDADO';
+    const isContacted = isContactedStatusKey(p.status);
+
+    const canLeft = isFila || isContacted;
+    const canRight = isAguardando || isFila || (isContacted && p.status !== 'PROMOVIDO');
+
+    const leftTitle = isFila
+      ? 'Voltar para Contatos Aguardando'
+      : isContacted
+        ? 'Retornar para Fila ou Contatos Aguardando'
+        : '';
+    const rightTitle = isAguardando
+      ? 'Mover para Fila'
+      : isFila
+        ? 'Enviar e mover para Contactados'
+        : isContacted && p.status !== 'PROMOVIDO'
+          ? 'Enviar para o Funil'
+          : 'Já está no Funil';
+
+    return (
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          disabled={!canLeft}
+          onClick={() => {
+            if (isFila && qItem) {
+              void handleRemoveQueueItems([qItem]);
+            } else if (isFila) {
+              void handleReturnProspectsToAguardando([p]);
+            } else if (isContacted) {
+              setReturnConfirmState({ prospects: [p] });
+            }
+          }}
+          title={leftTitle}
+          aria-label={leftTitle || 'Etapa anterior'}
+          className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-30 disabled:cursor-default cursor-pointer text-slate-700 transition-colors"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          disabled={!canRight}
+          onClick={() => {
+            if (isAguardando) {
+              void handleQuickEnqueueProspects([p]);
+            } else if (isFila && qItem) {
+              void handleDispatchQueueItem(qItem);
+            } else if (isFila) {
+              openGuidedSender([p]);
+            } else if (isContacted && p.status !== 'PROMOVIDO') {
+              void handleConfirmPromoteToFunnel(p);
+            }
+          }}
+          title={rightTitle}
+          aria-label={rightTitle || 'Próxima etapa'}
+          className={`p-1 rounded border disabled:opacity-30 disabled:cursor-default cursor-pointer transition-colors ${
+            isContacted && canRight
+              ? 'border-purple-300 bg-purple-50 hover:bg-purple-100 text-purple-700'
+              : 'border-slate-200 bg-white hover:bg-slate-100 text-slate-700'
+          }`}
+        >
+          <ArrowRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    );
+  };
+
+  const canDelete = canDeleteCrmRecords(userProfile.role);
+  const nextDueItem = dueQueueItems[0];
+  const nextDueProspect = nextDueItem ? prospectById.get(nextDueItem.prospectId) : undefined;
+
+  const selectedAguardandoList = useMemo(
+    () => aguardandoProspects.filter(p => selectedAguardandoIds.has(p.id)),
+    [aguardandoProspects, selectedAguardandoIds]
+  );
+  const selectedFilaList = useMemo(
+    () => activeFilaItems.filter(q => selectedFilaIds.has(q.id)),
+    [activeFilaItems, selectedFilaIds]
+  );
+  const selectedContactadosList = useMemo(
+    () => allContactedProspects.filter(p => selectedContactadosIds.has(p.id)),
+    [allContactedProspects, selectedContactadosIds]
+  );
+
+  return (
+    <div className="flex-1 min-h-0 min-w-0 w-full max-w-full flex flex-col overflow-hidden">
+      {/* Clipboard Toast Banner */}
+      {clipboardHint && (
+        <div className="px-3 py-1.5 sm:px-6 bg-amber-500 text-slate-950 text-xs font-bold flex items-center justify-between gap-2 shrink-0">
+          <span>📋 {clipboardHint}</span>
+          <button
+            type="button"
+            onClick={() => setClipboardHint(null)}
+            className="p-0.5 rounded hover:bg-amber-400 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Live Due-Slot Alert Banner */}
+      {nextDueItem && nextDueProspect && (
+        <div className="px-3 py-2 sm:px-6 bg-emerald-600 text-white flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0 text-xs">
+            <Bell className="w-4 h-4 shrink-0 animate-bounce" />
+            <span className="font-bold truncate">
+              {dueQueueItems.length} envio(s) agendado(s) pronto(s) agora — Próximo:{' '}
+              <span className="underline">{nextDueProspect.nome}</span> ({formatDateTimeShortBR(nextDueItem.agendadoPara)})
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleDispatchQueueItem(nextDueItem)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white text-emerald-800 hover:bg-emerald-50 text-xs font-bold shadow-xs cursor-pointer shrink-0"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            <span>Abrir WhatsApp &amp; Marcar Enviado</span>
+          </button>
+        </div>
+      )}
+
+      {/* Compact Top Filter & Template Toolbar */}
+      <div className="px-3 py-2 sm:px-6 bg-white/80 border-b border-[#e2e8f0] flex flex-col lg:flex-row lg:items-center justify-between gap-2 shrink-0 min-w-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+          <div className="flex-1 min-w-[180px] max-w-xs">
+            <SearchInput
+              value={searchTerm}
+              onChange={setSearchTerm}
+              placeholder="Buscar nome, telefone ou lote..."
+            />
+          </div>
+
+          {lotes.length > 0 && (
+            <div className="relative inline-flex items-center h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs shrink-0">
+              <span className="text-slate-500 font-medium mr-1">Lote:</span>
+              <select
+                value={loteFilter}
+                onChange={e => setLoteFilter(e.target.value)}
+                className="h-9 appearance-none bg-transparent pr-5 font-semibold text-slate-800 cursor-pointer focus:outline-none max-w-[150px]"
+              >
+                <option value="TODOS">Todos os lotes</option>
+                {lotes.map(l => (
+                  <option key={l} value={l}>
+                    {l}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="relative inline-flex items-center h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs shrink-0">
+            <span className="text-slate-500 font-medium mr-1">Template:</span>
+            <select
+              value={batchTemplateChoice}
+              onChange={e => setBatchTemplateChoice(e.target.value)}
+              className="h-9 appearance-none bg-transparent pr-5 font-semibold text-slate-800 cursor-pointer focus:outline-none max-w-[220px]"
+            >
+              <option value="ROTATE">Rodízio ({usableTemplates.length} modelos)</option>
+              {usableTemplates.map(t => (
+                <option key={t.id} value={t.id}>
+                  {t.nome}
+                  {t.anexo ? ' (📎)' : ''}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenImportModal}
+            title="Importar planilha .xlsx com Nome e WhatsApp"
+            aria-label="Importar planilha .xlsx"
+            className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer shrink-0"
+          >
+            <FileSpreadsheet className="w-4 h-4 shrink-0" />
+            <span className="hidden md:inline">Importar .xlsx</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main Content: BOARD (3 side-by-side Kanban columns) | CARDS | TABLE */}
+      {viewMode === 'BOARD' ? (
+        <div className="flex-1 min-h-0 min-w-0 w-full max-w-full overflow-x-auto overflow-y-hidden p-2.5 sm:p-3">
+          <div className="grid grid-cols-3 gap-2.5 min-w-[780px] h-full">
+            {/* COLUNA 1: Contatos Aguardando */}
+            <section
+              onDragOver={e => {
+                e.preventDefault();
+                setDragOverStage('AGUARDANDO');
+              }}
+              onDragLeave={() => setDragOverStage(prev => (prev === 'AGUARDANDO' ? null : prev))}
+              onDrop={() => void handleDropOnStage('AGUARDANDO')}
+              className={`bg-white border border-blue-200 rounded-xl flex flex-col h-full min-h-[420px] overflow-hidden shadow-2xs transition-shadow ${
+                dragOverStage === 'AGUARDANDO' ? 'ring-2 ring-blue-400' : ''
+              }`}
+            >
+              <div className="bg-blue-50/90 px-3 py-2 border-b border-blue-200 space-y-1.5 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="w-5 h-5 rounded-full bg-blue-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                      1
+                    </span>
+                    <h3 className="text-xs font-bold text-slate-900 truncate">Contatos Aguardando</h3>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-white border border-blue-200 text-blue-800 shrink-0">
+                    {aguardandoProspects.length.toLocaleString('pt-BR')}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1 text-[11px] min-h-[2rem]">
+                  <span className="text-slate-500 font-medium">Selecionar:</span>
+                  {[5, 10, 15, 20].map(n => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => handleSelectNextAguardando(n)}
+                      className="px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-blue-100 hover:border-blue-300 text-slate-700 font-mono font-bold cursor-pointer"
+                    >
+                      {n}
+                    </button>
+                  ))}
+                  {selectedAguardandoIds.size > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAguardandoIds(new Set())}
+                      className="px-1.5 py-0.5 rounded text-rose-600 hover:bg-rose-50 font-semibold cursor-pointer"
+                    >
+                      Limpar ({selectedAguardandoIds.size})
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {selectedAguardandoList.length > 0 && (
+                <div className="bg-blue-100/70 border-b border-blue-200 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5 shrink-0">
+                  <span className="text-[11px] font-bold text-blue-900">
+                    {selectedAguardandoList.length} sel.
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => openGuidedSender(selectedAguardandoList)}
+                      className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Enviar 1-a-1
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenScheduleModalFor(selectedAguardandoList)}
+                      className="px-2 py-1 rounded-md bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Agendar
+                    </button>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        disabled={bulkDeleting}
+                        onClick={() => void handleBulkDeleteIds(selectedAguardandoList.map(p => p.id))}
+                        title="Excluir selecionados"
+                        aria-label="Excluir selecionados"
+                        className="p-1.5 rounded-md bg-rose-100 hover:bg-rose-200 text-rose-700 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="p-2 space-y-2 flex-1 min-h-0 overflow-y-auto bg-blue-50/25">
+                {pagedAguardando.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-slate-400 italic space-y-2">
+                    <p>
+                      {prospects.length === 0
+                        ? 'Nenhum contato importado ainda.'
+                        : 'Nenhum contato aguardando.'}
+                    </p>
+                    {prospects.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={onOpenImportModal}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold not-italic cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        <span>Importar .xlsx</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  pagedAguardando.map(p => {
+                    const isChecked = selectedAguardandoIds.has(p.id);
+                    const isEditing = editingProspect?.id === p.id;
+                    return (
+                      <div
+                        key={p.id}
+                        draggable
+                        onDragStart={() => setDragPayload({ stage: 'AGUARDANDO', id: p.id })}
+                        onClick={() => openEditProspect(p)}
+                        className={`rounded-xl border border-l-4 border-l-blue-500 p-2.5 space-y-2 cursor-pointer transition-colors ${
+                          isEditing
+                            ? 'border-brand-500 ring-2 ring-brand-500 bg-blue-50/60'
+                            : isChecked
+                              ? 'border-blue-500 bg-blue-50/50'
+                              : 'border-slate-200 bg-white hover:border-blue-300'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onClick={e => e.stopPropagation()}
+                            onChange={() => toggleIdInSet(setSelectedAguardandoIds, p.id)}
+                            aria-label={`Selecionar ${p.nome}`}
+                            className="mt-0.5 rounded border-slate-300 text-blue-600 shrink-0 cursor-pointer"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-1.5 min-w-0">
+                              <h4 title={p.nome} className="text-xs font-bold text-slate-900 truncate">
+                                {p.nome}
+                              </h4>
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] text-slate-600 shrink-0 truncate max-w-[100px]">
+                                {p.loteOrigem}
+                              </span>
+                            </div>
+                            <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                              {p.telefone}
+                              {p.observacoes ? ` · ${p.observacoes}` : ''}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div
+                          onClick={e => e.stopPropagation()}
+                          className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1"
+                        >
+                          {renderProspectArrows(p)}
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openGuidedSender([p])}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold cursor-pointer"
+                            >
+                              <MessageCircle className="w-3 h-3" />
+                              <span>Enviar</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleConfirmPromoteToFunnel(p)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-100 hover:bg-purple-100 text-slate-700 hover:text-purple-800 border border-slate-200 text-[11px] font-bold cursor-pointer"
+                            >
+                              <span>Funil →</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {aguardandoTotalPages > 1 && (
+                <div className="px-2.5 py-1.5 border-t border-blue-200 bg-white flex items-center justify-between gap-2 text-[11px] shrink-0">
+                  <span className="text-slate-500 font-mono">
+                    Pág. {safeAguardandoPage}/{aguardandoTotalPages}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={safeAguardandoPage <= 1}
+                      onClick={() => setAguardandoPage(p => Math.max(1, p - 1))}
+                      aria-label="Página anterior Aguardando"
+                      className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safeAguardandoPage >= aguardandoTotalPages}
+                      onClick={() => setAguardandoPage(p => Math.min(aguardandoTotalPages, p + 1))}
+                      aria-label="Próxima página Aguardando"
+                      className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* COLUNA 2: Fila */}
+            <section
+              onDragOver={e => {
+                e.preventDefault();
+                setDragOverStage('FILA');
+              }}
+              onDragLeave={() => setDragOverStage(prev => (prev === 'FILA' ? null : prev))}
+              onDrop={() => void handleDropOnStage('FILA')}
+              className={`bg-white border border-amber-200 rounded-xl flex flex-col h-full min-h-[420px] overflow-hidden shadow-2xs transition-shadow ${
+                dragOverStage === 'FILA' ? 'ring-2 ring-amber-400' : ''
+              }`}
+            >
+              <div className="bg-amber-50/90 px-3 py-2 border-b border-amber-200 space-y-1.5 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="w-5 h-5 rounded-full bg-amber-500 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                      2
+                    </span>
+                    <h3 className="text-xs font-bold text-slate-900 truncate">Fila</h3>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-white border border-amber-200 text-amber-800 shrink-0">
+                    {activeFilaItems.length}
+                  </span>
+                </div>
+
+                {/* Natural-width Pausar Fila / Retomar Fila button in place of Selecionar */}
+                <div className="flex items-center min-h-[2rem]">
+                  {allFilaPaused ? (
+                    <button
+                      type="button"
+                      onClick={() => void onBulkUpdateQueueStatus(pausedFilaIds, 'PENDENTE')}
+                      className="w-auto inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-800 text-xs font-bold cursor-pointer transition-colors"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      <span>Retomar Fila</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={pendingFilaIds.length === 0}
+                      onClick={() => void onBulkUpdateQueueStatus(pendingFilaIds, 'PAUSADO')}
+                      className="w-auto inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-amber-300 bg-white hover:bg-amber-50 disabled:opacity-45 text-amber-900 text-xs font-bold cursor-pointer transition-colors"
+                    >
+                      <Pause className="w-3.5 h-3.5" />
+                      <span>Pausar Fila</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {selectedFilaList.length > 0 && (
+                <div className="bg-amber-100/70 border-b border-amber-200 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-amber-900">
+                      {selectedFilaList.length} sel.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFilaIds(new Set())}
+                      className="text-[11px] text-rose-600 hover:underline font-semibold cursor-pointer"
+                    >
+                      Limpar
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ids = selectedFilaList.map(q => q.id);
+                        setSelectedFilaIds(new Set());
+                        void onBulkUpdateQueueStatus(ids, 'PAUSADO');
+                      }}
+                      className="px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Pausar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ids = selectedFilaList.map(q => q.id);
+                        setSelectedFilaIds(new Set());
+                        void onBulkUpdateQueueStatus(ids, 'PENDENTE');
+                      }}
+                      className="px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Retomar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRemoveQueueItems(selectedFilaList)}
+                      className="px-2 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      ← Aguardando
+                    </button>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        disabled={bulkDeleting}
+                        onClick={() =>
+                          void handleBulkDeleteIds(
+                            Array.from(new Set(selectedFilaList.map(q => q.prospectId)))
+                          )
+                        }
+                        title="Excluir selecionados"
+                        aria-label="Excluir selecionados"
+                        className="p-1.5 rounded-md bg-rose-100 hover:bg-rose-200 text-rose-700 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="p-2 space-y-2 flex-1 min-h-0 overflow-y-auto bg-amber-50/25">
+                {activeFilaItems.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-slate-400 italic">
+                    Fila vazia. Use → ou arraste contatos da Coluna 1.
+                  </div>
+                ) : (
+                  activeFilaItems.map(item => {
+                    const prospect = prospectById.get(item.prospectId);
+                    const isDue =
+                      (item.status === 'PENDENTE' || item.status === 'PRONTO') &&
+                      new Date(item.agendadoPara).getTime() <= nowMs;
+                    const isPaused = item.status === 'PAUSADO';
+                    const isChecked = selectedFilaIds.has(item.id);
+                    const isEditingQueue = editingQueueItem?.id === item.id;
+
+                    return (
+                      <div
+                        key={item.id}
+                        draggable
+                        onDragStart={() => setDragPayload({ stage: 'FILA', id: item.id })}
+                        onClick={() => openEditQueueItem(item)}
+                        className={`rounded-xl border border-l-4 p-2.5 space-y-2 cursor-pointer transition-colors ${
+                          isEditingQueue
+                            ? 'border-brand-500 ring-2 ring-brand-500 bg-amber-50/60 border-l-amber-500'
+                            : isChecked
+                              ? 'border-amber-500 bg-amber-50/40 border-l-amber-500'
+                              : isPaused
+                                ? 'border-slate-200 border-l-slate-400 bg-slate-50/80 opacity-80'
+                                : isDue
+                                  ? 'border-emerald-300 border-l-emerald-500 bg-emerald-50/40'
+                                  : 'border-slate-200 border-l-amber-500 bg-white hover:border-amber-300'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onClick={e => e.stopPropagation()}
+                            onChange={() => toggleIdInSet(setSelectedFilaIds, item.id)}
+                            aria-label={`Selecionar ${prospect?.nome || 'item da fila'}`}
+                            className="mt-0.5 rounded border-slate-300 text-amber-600 shrink-0 cursor-pointer"
+                          />
+                          <div className="flex-1 min-w-0 flex items-start justify-between gap-1.5">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                {isDue && (
+                                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                                )}
+                                <h4
+                                  title={prospect?.nome || 'Contato'}
+                                  className="text-xs font-bold text-slate-900 truncate"
+                                >
+                                  {prospect?.nome || 'Contato'}
+                                </h4>
+                              </div>
+                              <p className="text-[11px] font-mono text-slate-500 truncate">
+                                {prospect?.telefone || '—'}
+                              </p>
+                            </div>
+                            {isPaused ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700 shrink-0">
+                                Pausado · {formatDateTimeShortBR(item.agendadoPara)}
+                              </span>
+                            ) : isDue ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white shrink-0">
+                                Agora · {formatDateTimeShortBR(item.agendadoPara)}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200 shrink-0">
+                                {formatDateTimeShortBR(item.agendadoPara)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-slate-600 truncate max-w-[160px]">
+                            {item.campanhaCodigo}
+                          </span>
+                          {item.anexoNome && (
+                            <a
+                              href={item.anexoUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={e => e.stopPropagation()}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-700 font-semibold hover:underline max-w-[140px] truncate"
+                            >
+                              <Paperclip className="w-2.5 h-2.5 shrink-0" />
+                              <span className="truncate">{item.anexoNome}</span>
+                            </a>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-600 line-clamp-1" title={item.mensagemRenderizada}>
+                          {item.mensagemRenderizada}
+                        </p>
+
+                        <div
+                          onClick={e => e.stopPropagation()}
+                          className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1"
+                        >
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleRemoveQueueItems([item])}
+                              title="Voltar para Contatos Aguardando"
+                              aria-label="Voltar para Contatos Aguardando"
+                              className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                            >
+                              <ArrowLeft className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDispatchQueueItem(item)}
+                              title="Enviar e mover para Contactados"
+                              aria-label="Enviar e mover para Contactados"
+                              className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                            >
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onUpdateQueueItem({
+                                  ...item,
+                                  status: isPaused ? 'PENDENTE' : 'PAUSADO',
+                                })
+                              }
+                              title={isPaused ? 'Retomar envio' : 'Pausar envio'}
+                              aria-label={isPaused ? 'Retomar envio' : 'Pausar envio'}
+                              className="p-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                            >
+                              {isPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDispatchQueueItem(item)}
+                              className={`px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
+                                isDue
+                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
+                              }`}
+                            >
+                              Enviar
+                            </button>
+                            {prospect && prospect.status !== 'PROMOVIDO' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleConfirmPromoteToFunnel(prospect)}
+                                className="px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-purple-50 text-slate-700 hover:text-purple-800 text-[11px] font-bold cursor-pointer"
+                              >
+                                Funil →
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </section>
+
+            {/* COLUNA 3: Contactados */}
+            <section
+              onDragOver={e => {
+                e.preventDefault();
+                setDragOverStage('CONTACTADOS');
+              }}
+              onDragLeave={() => setDragOverStage(prev => (prev === 'CONTACTADOS' ? null : prev))}
+              onDrop={() => void handleDropOnStage('CONTACTADOS')}
+              className={`bg-white border border-emerald-200 rounded-xl flex flex-col h-full min-h-[420px] overflow-hidden shadow-2xs transition-shadow ${
+                dragOverStage === 'CONTACTADOS' ? 'ring-2 ring-emerald-400' : ''
+              }`}
+            >
+              <div className="bg-emerald-50/90 px-3 py-2 border-b border-emerald-200 space-y-1.5 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                      3
+                    </span>
+                    <h3 className="text-xs font-bold text-slate-900 truncate">Contactados</h3>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-white border border-emerald-200 text-emerald-800 shrink-0">
+                    {allContactedProspects.length}
+                  </span>
+                </div>
+
+                {/* Status do Contato dropdown filter */}
+                <div className="flex items-center gap-2 min-h-[2rem]">
+                  <label htmlFor="prospeccao-contacted-status-filter" className="text-[11px] font-semibold text-slate-600 shrink-0">
+                    Status:
+                  </label>
+                  <div className="relative flex-1 min-w-0">
+                    <select
+                      id="prospeccao-contacted-status-filter"
+                      value={contactedStatusFilter}
+                      onChange={e =>
+                        setContactedStatusFilter(e.target.value as 'TODOS' | ContactedStatusKey)
+                      }
+                      className="w-full h-8 appearance-none bg-white border border-slate-300 rounded-lg pl-2.5 pr-7 text-xs font-semibold text-slate-800 cursor-pointer focus:outline-none"
+                    >
+                      <option value="TODOS">Todos os status</option>
+                      <option value="CONTATADO">Contatado</option>
+                      <option value="RESPONDEU">Respondeu</option>
+                      <option value="PROMOVIDO">No Funil</option>
+                      <option value="NAO_CONTATAR">Não Contatar</option>
+                    </select>
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+                  </div>
+                </div>
+              </div>
+
+              {selectedContactadosList.length > 0 && (
+                <div className="bg-emerald-100/70 border-b border-emerald-200 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-emerald-900">
+                      {selectedContactadosList.length} sel.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedContactadosIds(new Set())}
+                      className="text-[11px] text-rose-600 hover:underline font-semibold cursor-pointer"
+                    >
+                      Limpar
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setReturnConfirmState({ prospects: selectedContactadosList })}
+                      className="px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                    >
+                      ← Retornar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBulkPromoteToFunnel(selectedContactadosList)}
+                      className="px-2 py-1 rounded-md bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      → Funil
+                    </button>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        disabled={bulkDeleting}
+                        onClick={() => void handleBulkDeleteIds(selectedContactadosList.map(p => p.id))}
+                        title="Excluir selecionados"
+                        aria-label="Excluir selecionados"
+                        className="p-1.5 rounded-md bg-rose-100 hover:bg-rose-200 text-rose-700 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="p-2 space-y-2 flex-1 min-h-0 overflow-y-auto bg-emerald-50/25">
+                {pagedContactados.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-slate-400 italic">
+                    Nenhum contato neste status.
+                  </div>
+                ) : (
+                  pagedContactados.map(p => {
+                    const key: ContactedStatusKey = isContactedStatusKey(p.status)
+                      ? p.status
+                      : 'CONTATADO';
+                    const meta = CONTACTED_STATUS_META[key];
+                    const isChecked = selectedContactadosIds.has(p.id);
+                    const isEditing = editingProspect?.id === p.id;
+                    return (
+                      <div
+                        key={p.id}
+                        draggable
+                        onDragStart={() => setDragPayload({ stage: 'CONTACTADOS', id: p.id })}
+                        onClick={() => openEditProspect(p)}
+                        className={`rounded-xl border border-l-4 ${meta.borderCls} p-2.5 space-y-2 cursor-pointer transition-colors ${
+                          isEditing
+                            ? 'border-brand-500 ring-2 ring-brand-500 bg-emerald-50/60'
+                            : isChecked
+                              ? 'border-emerald-500 bg-emerald-50/40'
+                              : 'border-slate-200 bg-white hover:border-emerald-300'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onClick={e => e.stopPropagation()}
+                            onChange={() => toggleIdInSet(setSelectedContactadosIds, p.id)}
+                            aria-label={`Selecionar ${p.nome}`}
+                            className="mt-0.5 rounded border-slate-300 text-emerald-600 shrink-0 cursor-pointer"
+                          />
+                          <div className="flex-1 min-w-0 flex items-start justify-between gap-1.5">
+                            <div className="min-w-0">
+                              <h4 title={p.nome} className="text-xs font-bold text-slate-900 truncate">
+                                {p.nome}
+                              </h4>
+                              <p className="text-[11px] font-mono text-slate-500 truncate">
+                                {p.telefone}
+                              </p>
+                            </div>
+                            {renderClickableStatusBadge(p)}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500">
+                          <span className="truncate max-w-[150px]">{p.loteOrigem}</span>
+                          {p.ultimoContatoEm && (
+                            <span className="font-mono shrink-0">
+                              {formatDateTimeShortBR(p.ultimoContatoEm)}
+                            </span>
+                          )}
+                        </div>
+                        {p.observacoes && (
+                          <p className="text-[11px] text-slate-600 truncate" title={p.observacoes}>
+                            {p.observacoes}
+                          </p>
+                        )}
+
+                        <div
+                          onClick={e => e.stopPropagation()}
+                          className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1"
+                        >
+                          {renderProspectArrows(p)}
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openGuidedSender([p])}
+                              className="px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                            >
+                              Reenviar
+                            </button>
+                            {p.status === 'PROMOVIDO' && (
+                              <span className="text-[11px] font-bold text-purple-700 px-1">
+                                ✓ No Funil
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {contactadosTotalPages > 1 && (
+                <div className="px-2.5 py-1.5 border-t border-emerald-200 bg-white flex items-center justify-between gap-2 text-[11px] shrink-0">
+                  <span className="text-slate-500 font-mono">
+                    Pág. {safeContactadosPage}/{contactadosTotalPages}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={safeContactadosPage <= 1}
+                      onClick={() => setContactadosPage(p => Math.max(1, p - 1))}
+                      aria-label="Página anterior Contactados"
+                      className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safeContactadosPage >= contactadosTotalPages}
+                      onClick={() => setContactadosPage(p => Math.min(contactadosTotalPages, p + 1))}
+                      aria-label="Próxima página Contactados"
+                      className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+          </div>
+        </div>
+      ) : (
+        /* CARDS or TABLE unified views */
+        <div className="flex-1 min-h-0 min-w-0 overflow-y-auto p-3 sm:p-5">
+          {unifiedFilteredProspects.length === 0 ? (
+            <div className="py-12 text-center bg-white border border-[#e2e8f0] rounded-xl text-slate-400 space-y-2">
+              <FileSpreadsheet className="w-8 h-8 mx-auto text-emerald-500" />
+              <p className="text-xs font-semibold text-slate-600">
+                {prospects.length === 0
+                  ? 'Nenhum contato de prospecção importado ainda.'
+                  : 'Nenhum contato encontrado com este filtro.'}
+              </p>
+              {prospects.length === 0 && (
+                <button
+                  type="button"
+                  onClick={onOpenImportModal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Importar Planilha (.xlsx)</span>
+                </button>
+              )}
+            </div>
+          ) : viewMode === 'CARDS' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-2.5">
+              {pagedUnified.map(p => {
+                const isEditingRow = editingProspect?.id === p.id;
+                return (
+                  <div
+                    key={p.id}
+                    onClick={() => openEditProspect(p)}
+                    className={`bg-white border rounded-xl p-2.5 space-y-2 shadow-2xs transition-colors min-w-0 cursor-pointer ${
+                      isEditingRow
+                        ? 'border-brand-500 ring-2 ring-brand-500 bg-emerald-50/40'
+                        : 'border-[#e2e8f0] hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <div className="min-w-0">
+                        <h4 title={p.nome} className="text-xs font-bold text-slate-900 truncate">
+                          {p.nome}
+                        </h4>
+                        <p className="text-[11px] font-mono text-emerald-700 truncate">{p.telefone}</p>
+                      </div>
+                      {renderUnifiedStatusBadge(p)}
+                    </div>
+
+                    <div className="flex items-center justify-between text-[10px] text-slate-500">
+                      <span className="truncate">Lote: {p.loteOrigem}</span>
+                      {p.ultimoContatoEm && (
+                        <span className="font-mono shrink-0">{formatDateTimeShortBR(p.ultimoContatoEm)}</span>
+                      )}
+                    </div>
+
+                    <div
+                      onClick={e => e.stopPropagation()}
+                      className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1"
+                    >
+                      {renderProspectArrows(p)}
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openGuidedSender([p])}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold cursor-pointer"
+                        >
+                          <MessageCircle className="w-3 h-3" />
+                          <span>Enviar</span>
+                        </button>
+                        {p.status !== 'PROMOVIDO' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleConfirmPromoteToFunnel(p)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 text-[11px] font-bold cursor-pointer"
+                          >
+                            <UserPlus className="w-3 h-3" />
+                            <span>Funil</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="bg-white border border-[#e2e8f0] rounded-xl overflow-auto max-h-full max-w-full shadow-2xs">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="sticky top-0 z-10 bg-emerald-50 border-b border-emerald-200 text-[11px] font-mono uppercase text-emerald-950">
+                  <tr>
+                    <th className="py-2 px-3 font-bold">Contato</th>
+                    <th className="py-2 px-3 font-bold">WhatsApp</th>
+                    <th className="py-2 px-3 font-bold">Lote</th>
+                    <th className="py-2 px-3 font-bold text-center">Status</th>
+                    <th className="py-2 px-3 font-bold">Último Contato</th>
+                    <th className="py-2 px-3 font-bold text-right">Mover / Ação</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {pagedUnified.map(p => {
+                    const isEditingRow = editingProspect?.id === p.id;
+                    return (
+                      <tr
+                        key={p.id}
+                        onClick={() => openEditProspect(p)}
+                        className={`cursor-pointer transition-colors ${
+                          isEditingRow ? 'bg-emerald-100/70' : 'hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <td className="py-2 px-3 font-bold text-slate-900">{p.nome}</td>
+                        <td className="py-2 px-3 font-mono text-emerald-700 whitespace-nowrap">{p.telefone}</td>
+                        <td className="py-2 px-3 text-slate-600">{p.loteOrigem}</td>
+                        <td className="py-2 px-3 text-center">{renderUnifiedStatusBadge(p)}</td>
+                        <td className="py-2 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                          {formatDateTimeShortBR(p.ultimoContatoEm)}
+                        </td>
+                        <td className="py-2 px-3 text-right whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                          <div className="inline-flex items-center gap-1.5">
+                            {renderProspectArrows(p)}
+                            <button
+                              type="button"
+                              onClick={() => openGuidedSender([p])}
+                              className="px-2 py-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold cursor-pointer"
+                            >
+                              Enviar
+                            </button>
+                            {p.status !== 'PROMOVIDO' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleConfirmPromoteToFunnel(p)}
+                                className="px-2 py-1 rounded bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                Funil
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {unifiedFilteredProspects.length > PAGE_SIZE && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <span>
+                Mostrando {(safeFlatPage - 1) * PAGE_SIZE + 1}–
+                {Math.min(safeFlatPage * PAGE_SIZE, unifiedFilteredProspects.length)} de{' '}
+                {unifiedFilteredProspects.length}
+              </span>
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={safeFlatPage <= 1}
+                  onClick={() => setFlatPage(p => Math.max(1, p - 1))}
+                  aria-label="Página anterior"
+                  className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <span className="px-2 font-mono font-semibold">
+                  {safeFlatPage} / {flatTotalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeFlatPage >= flatTotalPages}
+                  onClick={() => setFlatPage(p => Math.min(flatTotalPages, p + 1))}
+                  aria-label="Próxima página"
+                  className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Confirmation Modal: Return from Contactados to 1st or 2nd column */}
+      {returnConfirmState && (
+        <div className="fixed inset-0 z-[80] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-md p-4 space-y-3">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                <RotateCcw className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <h3 className="text-sm font-bold text-slate-900">
+                  {returnConfirmState.explicitTarget === 'FILA'
+                    ? 'Mover para a Fila?'
+                    : returnConfirmState.explicitTarget === 'AGUARDANDO'
+                      ? 'Mover para Contatos Aguardando?'
+                      : `Retornar ${returnConfirmState.prospects.length > 1 ? `${returnConfirmState.prospects.length} contatos` : 'contato'} de Contactados?`}
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {returnConfirmState.prospects.length === 1
+                    ? `Confirma mover "${returnConfirmState.prospects[0].nome}" para uma etapa anterior?`
+                    : `Confirma mover os ${returnConfirmState.prospects.length} contatos selecionados para uma etapa anterior?`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => setReturnConfirmState(null)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              {(!returnConfirmState.explicitTarget ||
+                returnConfirmState.explicitTarget === 'AGUARDANDO') && (
+                <button
+                  type="button"
+                  disabled={confirmBusy}
+                  onClick={async () => {
+                    setConfirmBusy(true);
+                    try {
+                      await handleReturnProspectsToAguardando(returnConfirmState.prospects);
+                      setReturnConfirmState(null);
+                    } finally {
+                      setConfirmBusy(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                >
+                  Mover p/ Aguardando (1ª)
+                </button>
+              )}
+              {(!returnConfirmState.explicitTarget || returnConfirmState.explicitTarget === 'FILA') && (
+                <button
+                  type="button"
+                  disabled={confirmBusy}
+                  onClick={async () => {
+                    setConfirmBusy(true);
+                    try {
+                      await handleQuickEnqueueProspects(returnConfirmState.prospects);
+                      setReturnConfirmState(null);
+                    } finally {
+                      setConfirmBusy(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                >
+                  Mover p/ Fila (2ª)
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Modal: Changing status FROM "No Funil" (PROMOVIDO) */}
+      {leaveFunilConfirmState && (
+        <div className="fixed inset-0 z-[80] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-md p-4 space-y-3">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-purple-100 text-purple-700 flex items-center justify-center shrink-0">
+                <RotateCcw className="w-5 h-5" />
+              </div>
+              <div className="space-y-1.5 min-w-0">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Alterar status de &ldquo;No Funil&rdquo;?
+                </h3>
+                <div className="flex items-center gap-1.5 text-xs">
+                  <span className="px-2 py-0.5 rounded-full font-bold bg-purple-600 text-white">
+                    No Funil
+                  </span>
+                  <span className="text-slate-400">→</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full font-bold ${
+                      CONTACTED_STATUS_META[leaveFunilConfirmState.nextStatus].badgeCls
+                    }`}
+                  >
+                    {CONTACTED_STATUS_META[leaveFunilConfirmState.nextStatus].label}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Este contato já está marcado como <strong>No Funil</strong>. Confirma alterar o status de &ldquo;
+                  {leaveFunilConfirmState.prospect.nome}&rdquo; para{' '}
+                  <strong>{CONTACTED_STATUS_META[leaveFunilConfirmState.nextStatus].label}</strong>?
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => setLeaveFunilConfirmState(null)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={async () => {
+                  setConfirmBusy(true);
+                  try {
+                    await onSaveProspect({
+                      ...leaveFunilConfirmState.prospect,
+                      ...(leaveFunilConfirmState.pendingEdits || {}),
+                      status: leaveFunilConfirmState.nextStatus,
+                      updatedAt: new Date().toISOString(),
+                    });
+                    setLeaveFunilConfirmState(null);
+                  } finally {
+                    setConfirmBusy(false);
+                  }
+                }}
+                className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+              >
+                Confirmar Alteração
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Guided 1-by-1 Sender Modal */}
+      {guidedQueue && guidedQueue[guidedIdx] && (
+        <div className="fixed inset-0 z-[70] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-lg max-h-[92dvh] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 bg-[#f8f9ff] border-b border-slate-200 flex items-center justify-between shrink-0">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Enviar 1º Contato ({guidedIdx + 1} de {guidedQueue.length})
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {guidedQueue[guidedIdx].nome} • {guidedQueue[guidedIdx].telefone}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGuidedQueue(null)}
+                aria-label="Fechar envio"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs overflow-y-auto">
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">Modelo de Mensagem</label>
+                <div className="relative">
+                  <select
+                    value={guidedTemplateId}
+                    onChange={e => handleGuidedTemplateChange(e.target.value)}
+                    className="w-full h-9 appearance-none bg-white border border-slate-300 rounded-lg pl-3 pr-8 text-xs font-semibold cursor-pointer"
+                  >
+                    {usableTemplates.map(t => (
+                      <option key={t.id} value={t.id}>
+                        {t.nome} ({t.campanhaCodigo})
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                </div>
+              </div>
+
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">Prévia da Mensagem</label>
+                <textarea
+                  rows={5}
+                  value={guidedDraft}
+                  onChange={e => setGuidedDraft(e.target.value)}
+                  className="w-full p-3 bg-white border border-slate-300 rounded-lg leading-relaxed focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              {/* Guided Modal File Attachment */}
+              <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/80 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                    <Paperclip className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Anexar Arquivo (PDF, Imagem ou Vídeo — máx. 15 MB)</span>
+                  </span>
+                  <div>
+                    <input
+                      ref={guidedFileInputRef}
+                      type="file"
+                      accept={ACCEPTED_PROSPECT_ATTACHMENT_ATTR}
+                      className="hidden"
+                      onChange={e => void handleUploadGuidedAttachment(e.target.files?.[0])}
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingGuidedFile}
+                      onClick={() => guidedFileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-emerald-50 hover:border-emerald-300 text-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      {uploadingGuidedFile ? (
+                        <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />
+                      ) : (
+                        <Paperclip className="w-3 h-3 text-emerald-600" />
+                      )}
+                      <span>
+                        {uploadingGuidedFile
+                          ? 'Enviando...'
+                          : guidedAttachment
+                            ? 'Trocar Arquivo'
+                            : 'Anexar Arquivo'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {guidedFileError && (
+                  <p className="text-[11px] font-semibold text-rose-700">{guidedFileError}</p>
+                )}
+
+                {guidedAttachment ? (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-white border border-slate-200">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {isImageAttachment(guidedAttachment.mime, guidedAttachment.nome) ? (
+                          <img
+                            src={guidedAttachment.url}
+                            alt={guidedAttachment.nome}
+                            className="w-10 h-10 rounded object-cover border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 rounded bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
+                            <FileText className="w-4 h-4 text-emerald-700" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 truncate max-w-[200px]">
+                            {guidedAttachment.nome}
+                          </p>
+                          <a
+                            href={guidedAttachment.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[10px] text-sky-700 hover:underline"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>Abrir</span>
+                          </a>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        {isImageAttachment(guidedAttachment.mime, guidedAttachment.nome) ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void copyAttachmentImageToClipboard(
+                                guidedAttachment.url,
+                                guidedAttachment.mime,
+                                guidedLocalFile
+                              ).then(ok => {
+                                if (ok) setClipboardHint('Imagem copiada! Cole com Ctrl+V no WhatsApp.');
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-[10px] font-bold cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3" />
+                            <span>Copiar Imagem</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              triggerAttachmentDownload(guidedAttachment.url, guidedAttachment.nome)
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-[10px] font-bold cursor-pointer"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Baixar</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGuidedAttachment(null);
+                            setGuidedLocalFile(null);
+                          }}
+                          className="p-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
+                          title="Remover anexo"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={guidedAttachment.incluirLinkNaMensagem !== false}
+                          onChange={e =>
+                            setGuidedAttachment(prev =>
+                              prev ? { ...prev, incluirLinkNaMensagem: e.target.checked } : prev
+                            )
+                          }
+                          className="rounded border-slate-300 text-emerald-600"
+                        />
+                        <span>Incluir link do arquivo na mensagem</span>
+                      </label>
+                    </div>
+                    <p className="text-[10px] text-slate-500">
+                      Imagens são copiadas automaticamente ao abrir o WhatsApp — basta colar com <strong>Ctrl+V</strong>; PDFs/vídeos seguem como link clicável na mensagem.
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-[10px] text-slate-500">
+                    Nenhum arquivo anexado. Opcionalmente anexe um catálogo PDF, cardápio em imagem ou vídeo.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => advanceGuided(guidedIdx + 1)}
+                className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                {guidedIdx + 1 < guidedQueue.length ? 'Pular este' : 'Fechar'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleGuidedSendAndNext()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>
+                  {guidedIdx + 1 < guidedQueue.length
+                    ? 'Abrir WhatsApp & Próximo'
+                    : 'Abrir WhatsApp & Concluir'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Schedule Cadence Modal */}
+      {isScheduleOpen && (
+        <div className="fixed inset-0 z-[70] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-2xl max-h-[92dvh] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 bg-[#f8f9ff] border-b border-slate-200 flex items-center justify-between shrink-0">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Agendar Cadência ({scheduleTargets.length} contatos)
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Distribui os envios com variação aleatória de minutos; quando der a hora, o painel alerta para envio em 1 clique.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsScheduleOpen(false)}
+                aria-label="Fechar agendamento"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setScheduleMode('WINDOW')}
+                  className={`p-2.5 rounded-xl border text-left cursor-pointer ${
+                    scheduleMode === 'WINDOW'
+                      ? 'border-sky-500 bg-sky-50 text-sky-900'
+                      : 'border-slate-200 bg-white text-slate-700'
+                  }`}
+                >
+                  <div className="font-bold">Distribuir na Janela</div>
+                  <div className="text-[11px] opacity-80">Espalha o lote entre hora início e fim</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScheduleMode('INTERVAL')}
+                  className={`p-2.5 rounded-xl border text-left cursor-pointer ${
+                    scheduleMode === 'INTERVAL'
+                      ? 'border-sky-500 bg-sky-50 text-sky-900'
+                      : 'border-slate-200 bg-white text-slate-700'
+                  }`}
+                >
+                  <div className="font-bold">Intervalo Aleatório</div>
+                  <div className="text-[11px] opacity-80">Espaço de X a Y minutos entre envios</div>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-700 block mb-1">Data Início</label>
+                  <input
+                    type="date"
+                    value={scheduleDate}
+                    onChange={e => setScheduleDate(e.target.value)}
+                    className="w-full h-9 px-2 bg-white border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-700 block mb-1">Início</label>
+                  <input
+                    type="time"
+                    value={windowStart}
+                    onChange={e => setWindowStart(e.target.value)}
+                    className="w-full h-9 px-2 bg-white border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-700 block mb-1">Fim</label>
+                  <input
+                    type="time"
+                    value={windowEnd}
+                    onChange={e => setWindowEnd(e.target.value)}
+                    className="w-full h-9 px-2 bg-white border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-700 block mb-1">
+                    {scheduleMode === 'INTERVAL' ? 'Mín. (min)' : 'Cap / Dia'}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={scheduleMode === 'INTERVAL' ? minInterval : dailyCap}
+                    onChange={e =>
+                      scheduleMode === 'INTERVAL'
+                        ? setMinInterval(Math.max(1, Number(e.target.value) || 5))
+                        : setDailyCap(Math.max(1, Number(e.target.value) || 20))
+                    }
+                    className="w-full h-9 px-2 bg-white border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-700 block mb-1">
+                    {scheduleMode === 'INTERVAL' ? 'Máx. (min)' : 'Cap / Dia'}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={scheduleMode === 'INTERVAL' ? maxInterval : dailyCap}
+                    onChange={e =>
+                      scheduleMode === 'INTERVAL'
+                        ? setMaxInterval(Math.max(minInterval, Number(e.target.value) || 15))
+                        : setDailyCap(Math.max(1, Number(e.target.value) || 20))
+                    }
+                    disabled={scheduleMode === 'WINDOW'}
+                    className="w-full h-9 px-2 bg-white border border-slate-300 rounded-lg font-mono disabled:opacity-50"
+                  />
+                </div>
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={skipSundays}
+                  onChange={e => setSkipSundays(e.target.checked)}
+                  className="rounded border-slate-300 text-sky-600"
+                />
+                <span>Pular domingos se o lote passar para os próximos dias</span>
+              </label>
+
+              <div className="space-y-1.5">
+                <label className="font-semibold text-slate-700 block">
+                  Modelos para usar / rotacionar neste lote:
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {usableTemplates.map(t => {
+                    const checked = scheduleTemplateIds.includes(t.id);
+                    return (
+                      <label
+                        key={t.id}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                          checked
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                            : 'bg-white border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setScheduleTemplateIds(prev =>
+                              prev.includes(t.id)
+                                ? prev.length > 1
+                                  ? prev.filter(x => x !== t.id)
+                                  : prev
+                                : [...prev, t.id]
+                            )
+                          }
+                          className="rounded border-slate-300 text-emerald-600"
+                        />
+                        <span>{t.nome}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/80 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-800 flex items-center gap-1.5">
+                    <Paperclip className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Anexo para este Lote (opcional — sobrepõe anexo do modelo)</span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      ref={scheduleFileInputRef}
+                      type="file"
+                      accept={ACCEPTED_PROSPECT_ATTACHMENT_ATTR}
+                      className="hidden"
+                      onChange={e => void handleUploadScheduleAttachment(e.target.files?.[0])}
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingScheduleFile}
+                      onClick={() => scheduleFileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-emerald-50 text-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      {uploadingScheduleFile ? (
+                        <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />
+                      ) : (
+                        <Paperclip className="w-3 h-3 text-emerald-600" />
+                      )}
+                      <span>
+                        {uploadingScheduleFile
+                          ? 'Enviando...'
+                          : scheduleAttachment
+                            ? 'Trocar'
+                            : 'Anexar Arquivo'}
+                      </span>
+                    </button>
+                    {scheduleAttachment && (
+                      <button
+                        type="button"
+                        onClick={() => setScheduleAttachment(null)}
+                        className="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                      >
+                        Remover
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {scheduleFileError && (
+                  <p className="text-[11px] text-rose-700 font-semibold">{scheduleFileError}</p>
+                )}
+                {scheduleAttachment && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+                    <span className="font-semibold text-slate-800 truncate">{scheduleAttachment.nome}</span>
+                    <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={scheduleAttachment.incluirLinkNaMensagem !== false}
+                        onChange={e =>
+                          setScheduleAttachment(prev =>
+                            prev ? { ...prev, incluirLinkNaMensagem: e.target.checked } : prev
+                          )
+                        }
+                        className="rounded border-slate-300 text-emerald-600"
+                      />
+                      <span>Incluir link na mensagem</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-700">
+                  Prévia dos Horários Agendados ({schedulePreview.length})
+                </div>
+                <div className="max-h-48 overflow-y-auto divide-y divide-slate-100">
+                  {schedulePreview.map(d => (
+                    <div key={d.prospect.id} className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-mono font-bold text-sky-800 shrink-0">
+                        {formatDateTimeShortBR(d.agendadoParaIso)}
+                      </span>
+                      <span className="font-semibold text-slate-900 truncate flex-1">{d.prospect.nome}</span>
+                      {d.anexo && (
+                        <span
+                          title={d.anexo.nome}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] shrink-0"
+                        >
+                          <Paperclip className="w-2.5 h-2.5" />
+                        </span>
+                      )}
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] shrink-0">
+                        {d.template.nome}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsScheduleOpen(false)}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={savingSchedule || schedulePreview.length === 0}
+                onClick={() => void handleConfirmSchedule()}
+                className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+              >
+                {savingSchedule
+                  ? 'Agendando...'
+                  : `Confirmar Agendamento (${schedulePreview.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Prospect Modal */}
+      {editingProspect && (
+        <div className="fixed inset-0 z-[70] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-md max-h-[92dvh] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 bg-[#f8f9ff] border-b border-slate-200 flex items-center justify-between shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 truncate">
+                  Editar Contato (Prospecção)
+                </h3>
+                <p className="text-[11px] text-slate-500 truncate">{editingProspect.telefone}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingProspect(null)}
+                aria-label="Fechar edição"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={e => void handleSaveEditedProspect(e)} className="p-4 space-y-3 text-xs overflow-y-auto">
+              {editError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 font-semibold">
+                  {editError}
+                </div>
+              )}
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Nome</label>
+                <input
+                  type="text"
+                  required
+                  value={editNome}
+                  onChange={e => setEditNome(e.target.value)}
+                  className="w-full h-9 px-3 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">WhatsApp</label>
+                  <input
+                    type="text"
+                    required
+                    value={editTelefone}
+                    onChange={e => setEditTelefone(e.target.value)}
+                    className="w-full h-9 px-3 bg-white border border-slate-300 rounded-lg font-mono focus:outline-none focus:border-brand-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Status</label>
+                  <div className="relative">
+                    <select
+                      value={editStatus}
+                      onChange={e => setEditStatus(e.target.value as CrmProspectStatus)}
+                      className="w-full h-9 appearance-none bg-white border border-slate-300 rounded-lg pl-2.5 pr-7 text-xs font-semibold cursor-pointer"
+                    >
+                      <option value="NAO_CONTATADO">Não Contatado</option>
+                      <option value="AGENDADO">Agendado</option>
+                      <option value="CONTATADO">Contatado</option>
+                      <option value="RESPONDEU">Respondeu</option>
+                      <option value="PROMOVIDO">No Funil</option>
+                      <option value="NAO_CONTATAR">Não Contatar</option>
+                    </select>
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Lote de Origem</label>
+                <input
+                  type="text"
+                  value={editLote}
+                  onChange={e => setEditLote(e.target.value)}
+                  className="w-full h-9 px-3 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-500"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Observações</label>
+                <textarea
+                  rows={3}
+                  value={editObservacoes}
+                  onChange={e => setEditObservacoes(e.target.value)}
+                  placeholder="Anotações sobre este contato..."
+                  className="w-full p-2.5 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-500"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                {canDelete ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = editingProspect;
+                      if (confirm(`Excluir o prospect "${target.nome}"?`)) {
+                        setEditingProspect(null);
+                        void onDeleteProspect(target.id);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Excluir</span>
+                  </button>
+                ) : (
+                  <div />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingProspect(null)}
+                    className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingEdit}
+                    className="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white font-bold cursor-pointer"
+                  >
+                    {savingEdit ? 'Salvando...' : 'Salvar Alterações'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Queue Item Modal */}
+      {editingQueueItem && (
+        <div className="fixed inset-0 z-[70] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-lg max-h-[92dvh] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 bg-[#f8f9ff] border-b border-slate-200 flex items-center justify-between shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 truncate">
+                  Editar Envio Agendado
+                </h3>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {prospectById.get(editingQueueItem.prospectId)?.nome || 'Contato'} •{' '}
+                  {prospectById.get(editingQueueItem.prospectId)?.telefone || '—'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingQueueItem(null)}
+                aria-label="Fechar edição de agendamento"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={e => void handleSaveEditedQueueItem(e)} className="p-4 space-y-3 text-xs overflow-y-auto">
+              {editQueueError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 font-semibold">
+                  {editQueueError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Data</label>
+                  <input
+                    type="date"
+                    required
+                    value={editQueueDate}
+                    onChange={e => setEditQueueDate(e.target.value)}
+                    className="w-full h-9 px-2.5 bg-white border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Horário</label>
+                  <input
+                    type="time"
+                    required
+                    value={editQueueTime}
+                    onChange={e => setEditQueueTime(e.target.value)}
+                    className="w-full h-9 px-2.5 bg-white border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div className="col-span-2 sm:col-span-1">
+                  <label className="block font-semibold text-slate-700 mb-1">Status</label>
+                  <div className="relative">
+                    <select
+                      value={editQueueStatus}
+                      onChange={e => setEditQueueStatus(e.target.value as CrmProspectQueueStatus)}
+                      className="w-full h-9 appearance-none bg-white border border-slate-300 rounded-lg pl-2.5 pr-7 text-xs font-semibold cursor-pointer"
+                    >
+                      <option value="PENDENTE">Aguardando</option>
+                      <option value="PAUSADO">Pausado</option>
+                      <option value="ENVIADO">Enviado</option>
+                    </select>
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Aplicar Modelo de Mensagem (opcional)
+                </label>
+                <div className="relative">
+                  <select
+                    value={editQueueTemplateId}
+                    onChange={e => handleApplyTemplateToEditQueue(e.target.value)}
+                    className="w-full h-9 appearance-none bg-white border border-slate-300 rounded-lg pl-2.5 pr-7 text-xs font-semibold cursor-pointer"
+                  >
+                    {usableTemplates.map(t => (
+                      <option key={t.id} value={t.id}>
+                        {t.nome} ({t.campanhaCodigo})
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Mensagem a Enviar</label>
+                <textarea
+                  rows={6}
+                  required
+                  value={editQueueMessage}
+                  onChange={e => setEditQueueMessage(e.target.value)}
+                  className="w-full p-2.5 bg-white border border-slate-300 rounded-lg leading-relaxed focus:outline-none focus:border-brand-500"
+                />
+              </div>
+
+              {/* Attachment editor */}
+              <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/80 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-800 flex items-center gap-1.5">
+                    <Paperclip className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Arquivo Anexo</span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      ref={editQueueFileInputRef}
+                      type="file"
+                      accept={ACCEPTED_PROSPECT_ATTACHMENT_ATTR}
+                      className="hidden"
+                      onChange={e => void handleUploadEditQueueAttachment(e.target.files?.[0])}
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingEditQueueFile}
+                      onClick={() => editQueueFileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-emerald-50 text-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      {uploadingEditQueueFile ? (
+                        <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />
+                      ) : (
+                        <Paperclip className="w-3 h-3 text-emerald-600" />
+                      )}
+                      <span>
+                        {uploadingEditQueueFile
+                          ? 'Enviando...'
+                          : editQueueAttachment
+                            ? 'Trocar'
+                            : 'Anexar'}
+                      </span>
+                    </button>
+                    {editQueueAttachment && (
+                      <button
+                        type="button"
+                        onClick={() => setEditQueueAttachment(null)}
+                        className="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                      >
+                        Remover
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {editQueueAttachment && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+                    <a
+                      href={editQueueAttachment.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold text-sky-700 hover:underline truncate max-w-[220px]"
+                    >
+                      {editQueueAttachment.nome}
+                    </a>
+                    <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editQueueAttachment.incluirLinkNaMensagem !== false}
+                        onChange={e =>
+                          setEditQueueAttachment(prev =>
+                            prev ? { ...prev, incluirLinkNaMensagem: e.target.checked } : prev
+                          )
+                        }
+                        className="rounded border-slate-300 text-emerald-600"
+                      />
+                      <span>Incluir link na mensagem</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = editingQueueItem;
+                    const prospectName = prospectById.get(target.prospectId)?.nome || 'este contato';
+                    if (confirm(`Retirar "${prospectName}" da fila agendada?`)) {
+                      setEditingQueueItem(null);
+                      void handleRemoveQueueItems([target]);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Retirar da Fila</span>
+                </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingQueueItem(null)}
+                    className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingEditQueue}
+                    className="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white font-bold cursor-pointer"
+                  >
+                    {savingEditQueue ? 'Salvando...' : 'Salvar Alterações'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

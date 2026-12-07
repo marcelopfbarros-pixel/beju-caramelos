@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { HybridFilterSort } from '../components/HybridFilterSort';
+import { ColumnFilterSortHeader } from '../components/ColumnFilterSortHeader';
 import { CurrencyInput, formatCurrencyBR } from '../components/CurrencyInput';
 import { TimeSelect15 } from '../components/TimeSelect15';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
@@ -69,7 +70,9 @@ import {
   MessageSquare,
   MapPin,
   Loader2,
-  Gift
+  Gift,
+  Layers,
+  RotateCcw
 } from 'lucide-react';
 import { PedidosReportModal } from '../components/PedidosReportModal';
 import { WhatsAppImportModal } from '../components/WhatsAppImportModal';
@@ -86,12 +89,14 @@ import {
   searchAddressSuggestions
 } from '../services/addressAutocompleteService';
 import {
+  buildWhatsAppUrl,
   formatOrderSummaryMessage,
   formatStatusNotificationMessage,
   dispatchWhatsAppMessage,
   getWhatsAppAutomationSettings,
   calculateNearestUnitAndDeliveryFee,
-  normalizePhoneForWhatsApp
+  normalizePhoneForWhatsApp,
+  openWhatsAppUrl
 } from '../services/whatsappAutomationService';
 
 interface PedidosScreenProps {
@@ -113,6 +118,16 @@ interface PedidosScreenProps {
     nonce: number;
   } | null;
   onConsumeStatusFilterRequest?: () => void;
+  prefillNewOrder?: {
+    sourceLeadId: string;
+    clienteNome: string;
+    clienteTelefone: string;
+    unidadeOrigemId: string;
+    dataEvento?: string;
+    observacoes?: string;
+    nonce: number;
+  } | null;
+  onConsumePrefillNewOrder?: () => void;
   onSaveOrder: (order: Order, options?: SaveOrderOptions) => void;
   onDeleteOrder?: (orderId: string, forceCancelFirst?: boolean) => void;
   selectedOrderId?: string;
@@ -167,6 +182,27 @@ type PedidosDeliveryDateFilter =
   | 'PROXIMOS_7_DIAS'
   | 'MES_ATUAL';
 
+type PedidosSortBy =
+  | 'ENTREGA_ASC'
+  | 'ENTREGA_DESC'
+  | 'URGENCIA'
+  | 'DATA_PEDIDO_DESC'
+  | 'DATA_PEDIDO_ASC'
+  | 'VALOR_DESC'
+  | 'VALOR_ASC'
+  | 'CLIENTE_ASC'
+  | 'CLIENTE_DESC'
+  | 'MODALIDADE_ASC'
+  | 'MODALIDADE_DESC'
+  | 'LOJA_ASC'
+  | 'LOJA_DESC'
+  | 'PAGAMENTO_ASC'
+  | 'PAGAMENTO_DESC'
+  | 'STATUS_ASC'
+  | 'STATUS_DESC';
+
+type PedidosPaymentColumnFilter = 'TODOS' | 'PENDENTE' | 'SINAL' | 'PAGO' | 'BONIFICADO';
+
 export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   orders,
   products,
@@ -180,6 +216,8 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   onVerifyPin,
   requestedStatusFilter,
   onConsumeStatusFilterRequest,
+  prefillNewOrder,
+  onConsumePrefillNewOrder,
   onSaveOrder,
   onDeleteOrder,
   onSelectOrder,
@@ -191,8 +229,11 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   );
   const [orderDateFilter, setOrderDateFilter] = useState<PedidosOrderDateFilter>('TODOS');
   const [deliveryDateFilter, setDeliveryDateFilter] = useState<PedidosDeliveryDateFilter>('TODOS');
+  const [deliveryTypeFilter, setDeliveryTypeFilter] = useState<'TODOS' | 'DELIVERY' | 'RETIRADA'>('TODOS');
+  const [unitColumnFilter, setUnitColumnFilter] = useState<string>('TODOS');
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState<PedidosPaymentColumnFilter>('TODOS');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [sortBy, setSortBy] = useState<'ENTREGA_ASC' | 'ENTREGA_DESC' | 'URGENCIA' | 'DATA_PEDIDO_DESC' | 'DATA_PEDIDO_ASC' | 'VALOR_DESC' | 'CLIENTE_ASC'>('ENTREGA_ASC');
+  const [sortBy, setSortBy] = useState<PedidosSortBy>('ENTREGA_ASC');
   const [groupBy, setGroupBy] = useState<'NENHUM' | 'MODALIDADE' | 'LOJA_ORIGEM' | 'DATA_ENTREGA' | 'STATUS' | 'PAGAMENTO'>('LOJA_ORIGEM');
 
   useEffect(() => {
@@ -205,6 +246,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'CARDS' : 'TABLE'
   );
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [activeSourceLeadId, setActiveSourceLeadId] = useState<string | null>(null);
   const [pendingStatusChange, setPendingStatusChange] = useState<OrderStatus | null>(null);
   const [pendingQuickPinChange, setPendingQuickPinChange] = useState<{
     order: Order;
@@ -460,6 +502,21 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
           ? Boolean(deliveryKey) && deliveryKey >= todayKey && deliveryKey <= next7EndKey
           : deliveryKey.startsWith(currentMonthPrefix);
 
+      const matchesDeliveryType =
+        deliveryTypeFilter === 'TODOS' ? true : o.tipoEntrega === deliveryTypeFilter;
+
+      const matchesUnitColumn =
+        unitColumnFilter === 'TODOS'
+          ? true
+          : o.unidadeOrigemId === unitColumnFilter || o.unidadeRetiradaId === unitColumnFilter;
+
+      const matchesPaymentStatus = (() => {
+        if (paymentStatusFilter === 'TODOS') return true;
+        if (paymentStatusFilter === 'BONIFICADO') return Boolean(o.bonificado);
+        if (isReplenishmentOrder(o) || (o.bonificado && o.valorTotal <= 0.009)) return false;
+        return getEffectivePaymentStatus(o) === paymentStatusFilter;
+      })();
+
       const searchDigits = searchTerm.replace(/\D/g, '');
       const matchesSearch =
         o.numeroPedido.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -467,7 +524,16 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
         o.clienteTelefone.includes(searchTerm) ||
         (searchDigits.length >= 3 &&
           o.clienteTelefone.replace(/\D/g, '').includes(searchDigits));
-      return matchesUnit && matchesStatus && matchesOrderDate && matchesDeliveryDate && matchesSearch;
+      return (
+        matchesUnit &&
+        matchesStatus &&
+        matchesOrderDate &&
+        matchesDeliveryDate &&
+        matchesDeliveryType &&
+        matchesUnitColumn &&
+        matchesPaymentStatus &&
+        matchesSearch
+      );
     })
     .sort((a, b) => {
       if (sortBy === 'ENTREGA_ASC') {
@@ -493,6 +559,48 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
       }
       if (sortBy === 'VALOR_DESC') {
         return b.valorTotal - a.valorTotal;
+      }
+      if (sortBy === 'VALOR_ASC') {
+        return a.valorTotal - b.valorTotal;
+      }
+      if (sortBy === 'CLIENTE_DESC') {
+        return b.clienteNome.localeCompare(a.clienteNome, 'pt-BR');
+      }
+      if (sortBy === 'MODALIDADE_ASC') {
+        return a.tipoEntrega.localeCompare(b.tipoEntrega, 'pt-BR');
+      }
+      if (sortBy === 'MODALIDADE_DESC') {
+        return b.tipoEntrega.localeCompare(a.tipoEntrega, 'pt-BR');
+      }
+      if (sortBy === 'LOJA_ASC' || sortBy === 'LOJA_DESC') {
+        const nameA = units.find(u => u.id === a.unidadeOrigemId)?.nome || '';
+        const nameB = units.find(u => u.id === b.unidadeOrigemId)?.nome || '';
+        return sortBy === 'LOJA_ASC'
+          ? nameA.localeCompare(nameB, 'pt-BR')
+          : nameB.localeCompare(nameA, 'pt-BR');
+      }
+      if (sortBy === 'PAGAMENTO_ASC' || sortBy === 'PAGAMENTO_DESC') {
+        const payLabel = (o: Order) =>
+          o.bonificado && o.valorTotal <= 0.009
+            ? 'BONIFICADO'
+            : `${o.formaPagamento || ''} ${getEffectivePaymentStatus(o)}`;
+        return sortBy === 'PAGAMENTO_ASC'
+          ? payLabel(a).localeCompare(payLabel(b), 'pt-BR')
+          : payLabel(b).localeCompare(payLabel(a), 'pt-BR');
+      }
+      if (sortBy === 'STATUS_ASC' || sortBy === 'STATUS_DESC') {
+        const orderList: OrderStatus[] = [
+          'PENDENTE',
+          'CONFIRMADO',
+          'EM_PRODUCAO',
+          'PRONTO',
+          'EM_ROTA',
+          'ENTREGUE',
+          'CANCELADO',
+        ];
+        const idxA = orderList.indexOf(a.status);
+        const idxB = orderList.indexOf(b.status);
+        return sortBy === 'STATUS_ASC' ? idxA - idxB : idxB - idxA;
       }
       return a.clienteNome.localeCompare(b.clienteNome, 'pt-BR');
     });
@@ -618,7 +726,11 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
       }
     }
 
-    onSaveOrder(fullOrder, options);
+    onSaveOrder(fullOrder, {
+      ...options,
+      sourceLeadId: activeSourceLeadId || options?.sourceLeadId,
+    });
+    setActiveSourceLeadId(null);
     setPendingRetroactiveSave(null);
     setIsModalOpen(false);
     setImportBanner(null);
@@ -725,6 +837,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
       detalheEntrega: editingOrder.detalheEntrega,
       motivoCancelamento: effectiveCancelReason,
       trackingToken: editingOrder.trackingToken,
+      campanhaCodigo: editingOrder.campanhaCodigo || existingOrder?.campanhaCodigo,
       itens: editingOrder.itens
     };
 
@@ -746,6 +859,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   const [routeCalcBadge, setRouteCalcBadge] = useState<string | null>(null);
 
   const handleOpenEditOrder = (order: Order) => {
+    setActiveSourceLeadId(null);
     routeCalcRequestIdRef.current += 1;
     resetRetroactiveOptions();
     setImportBanner(null);
@@ -775,12 +889,59 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   };
 
   useEffect(() => {
+    if (!prefillNewOrder) return;
+    const baseDelivery =
+      prefillNewOrder.dataEvento && /^\d{4}-\d{2}-\d{2}$/.test(prefillNewOrder.dataEvento)
+        ? combineDateWithTime(prefillNewOrder.dataEvento, '12:00')
+        : getCurrentLocalDateTime();
+    const endDelivery = addHoursToDateTime(baseDelivery, 1);
+    const shift = inferDeliveryShiftFromDateTime(baseDelivery);
+
+    setActiveSourceLeadId(prefillNewOrder.sourceLeadId);
+    setImportBanner(null);
+    setRouteCalcBadge(null);
+    setAddressSuggestions([]);
+    setShowAddressSuggestions(false);
+    setLoadingAddressSuggestions(false);
+    setEditingOrder({
+      numeroPedido: `#PED-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
+      status: 'CONFIRMADO',
+      dataPedido: new Date().toISOString(),
+      dataHoraEntrega: baseDelivery,
+      dataHoraEntregaFim: endDelivery,
+      turnoEntrega: shift,
+      tipoEntrega: 'DELIVERY',
+      unidadeOrigemId:
+        prefillNewOrder.unidadeOrigemId ||
+        (activeUnitId !== 'all' ? activeUnitId : units[0]?.id || 'u-central'),
+      clienteNome: prefillNewOrder.clienteNome || '',
+      clienteTelefone: formatPhoneBR(prefillNewOrder.clienteTelefone || '') || prefillNewOrder.clienteTelefone || '',
+      clienteEndereco: '',
+      enderecoEntrega: '',
+      taxaEntrega: 15.0,
+      desconto: 0,
+      valorSubtotal: 0,
+      valorTotal: 15.0,
+      formaPagamento: 'pix',
+      statusPagamento: 'PENDENTE',
+      valorPago: 0,
+      observacoes: prefillNewOrder.observacoes || '',
+      itens: [],
+    });
+    setIsModalOpen(true);
+    onConsumePrefillNewOrder?.();
+  }, [prefillNewOrder?.nonce, prefillNewOrder, activeUnitId, units, onConsumePrefillNewOrder]);
+
+  useEffect(() => {
     if (!requestedStatusFilter) return;
     if (requestedStatusFilter.status) {
       setStatusFilter(requestedStatusFilter.status);
     }
     setOrderDateFilter('TODOS');
     setDeliveryDateFilter('TODOS');
+    setDeliveryTypeFilter('TODOS');
+    setUnitColumnFilter('TODOS');
+    setPaymentStatusFilter('TODOS');
     if (requestedStatusFilter.searchTerm !== undefined) {
       setSearchTerm(requestedStatusFilter.searchTerm);
     }
@@ -1259,12 +1420,18 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     statusFilter !== 'SEM_ENTREGUES' ||
     orderDateFilter !== 'TODOS' ||
     deliveryDateFilter !== 'TODOS' ||
+    deliveryTypeFilter !== 'TODOS' ||
+    unitColumnFilter !== 'TODOS' ||
+    paymentStatusFilter !== 'TODOS' ||
     searchTerm.trim() !== '';
 
   const handleResetFilters = () => {
     setStatusFilter('SEM_ENTREGUES');
     setOrderDateFilter('TODOS');
     setDeliveryDateFilter('TODOS');
+    setDeliveryTypeFilter('TODOS');
+    setUnitColumnFilter('TODOS');
+    setPaymentStatusFilter('TODOS');
     setSearchTerm('');
   };
 
@@ -1295,6 +1462,13 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
       PROXIMOS_7_DIAS: 'Entrega: Próx. 7d',
       MES_ATUAL: 'Entrega: Mês Atual',
     };
+    const paymentFilterLabels: Record<PedidosPaymentColumnFilter, string> = {
+      TODOS: '',
+      PENDENTE: 'Pagto: Pendente',
+      SINAL: 'Pagto: Sinal',
+      PAGO: 'Pagto: Pago',
+      BONIFICADO: 'Pagto: Bonificado',
+    };
     const parts = [statusLabels[statusFilter] || statusFilter];
     if (orderDateFilter !== 'TODOS') {
       parts.push(orderDateLabels[orderDateFilter]);
@@ -1302,11 +1476,59 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     if (deliveryDateFilter !== 'TODOS') {
       parts.push(deliveryDateLabels[deliveryDateFilter]);
     }
+    if (deliveryTypeFilter !== 'TODOS') {
+      parts.push(deliveryTypeFilter === 'DELIVERY' ? 'Entrega' : 'Retirada');
+    }
+    if (unitColumnFilter !== 'TODOS') {
+      const unitLabel = units.find(u => u.id === unitColumnFilter)?.nome || 'Unidade';
+      parts.push(`Loja: ${unitLabel}`);
+    }
+    if (paymentStatusFilter !== 'TODOS') {
+      parts.push(paymentFilterLabels[paymentStatusFilter]);
+    }
     if (searchTerm.trim()) {
       parts.push(`Busca: "${searchTerm.trim()}"`);
     }
     return `${filteredOrders.length} pedidos • ${parts.join(' • ')}`;
   })();
+
+  const statusFilterOptions = [
+    { value: 'SEM_ENTREGUES', label: 'Em Aberto' },
+    { value: 'TODOS', label: 'Todos os Status' },
+    { value: 'PENDENTE', label: 'Pendente' },
+    { value: 'CONFIRMADO', label: 'Confirmado' },
+    { value: 'EM_PRODUCAO', label: 'Em Produção' },
+    { value: 'PRONTO', label: 'Pronto' },
+    { value: 'EM_ROTA', label: 'Em Rota' },
+    { value: 'ENTREGUE', label: 'Entregue' },
+    { value: 'CANCELADO', label: 'Cancelado' },
+  ];
+
+  const orderDateFilterOptions = [
+    { value: 'TODOS', label: 'Pedido: Todo o Período' },
+    { value: 'HOJE', label: 'Pedido: Hoje' },
+    { value: 'ULTIMOS_7_DIAS', label: 'Pedido: Últimos 7d' },
+    { value: 'ULTIMOS_30_DIAS', label: 'Pedido: Últimos 30d' },
+    { value: 'MES_ATUAL', label: 'Pedido: Mês Atual' },
+  ];
+
+  const deliveryDateFilterOptions = [
+    { value: 'TODOS', label: 'Entrega: Todo o Período' },
+    { value: 'ATRASADOS', label: 'Entrega: Atrasados' },
+    { value: 'HOJE', label: 'Entrega: Hoje' },
+    { value: 'AMANHA', label: 'Entrega: Amanhã' },
+    { value: 'PROXIMOS_7_DIAS', label: 'Entrega: Próx. 7 dias' },
+    { value: 'MES_ATUAL', label: 'Entrega: Mês Atual' },
+  ];
+
+  const groupOptions = [
+    { value: 'LOJA_ORIGEM', label: 'Loja Origem' },
+    { value: 'MODALIDADE', label: 'Entrega / Retirada' },
+    { value: 'DATA_ENTREGA', label: 'Data de Entrega' },
+    { value: 'STATUS', label: 'Status do Pedido' },
+    { value: 'PAGAMENTO', label: 'Status Pagamento' },
+    { value: 'NENHUM', label: 'Sem Agrupamento' },
+  ];
 
   return (
     <div className="flex-1 min-w-0 flex flex-col h-full bg-[#f8f9ff] overflow-hidden">
@@ -1437,72 +1659,106 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
 
       {/* Filters & Search */}
       <div className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center justify-between md:bg-white/70 md:border-b md:border-[#e2e8f0] md:px-4 lg:px-5 md:py-2 md:gap-2 print:hidden">
-        <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex items-center w-full md:w-auto md:max-w-full min-w-0 overflow-hidden">
-          {/* Hybrid Status Filter & Sort */}
-          <HybridFilterSort
-            dateLabel="Data do Pedido:"
-            dateValue={orderDateFilter}
-            onDateChange={(v) => setOrderDateFilter(v as PedidosOrderDateFilter)}
-            dateActive={orderDateFilter !== 'TODOS'}
-            dateOptions={[
-              { value: 'TODOS', label: 'Pedido: Todo o Período' },
-              { value: 'HOJE', label: 'Pedido: Hoje' },
-              { value: 'ULTIMOS_7_DIAS', label: 'Pedido: Últimos 7d' },
-              { value: 'ULTIMOS_30_DIAS', label: 'Pedido: Últimos 30d' },
-              { value: 'MES_ATUAL', label: 'Pedido: Mês Atual' },
-            ]}
-            secondDateLabel="Data da Entrega:"
-            secondDateValue={deliveryDateFilter}
-            onSecondDateChange={(v) => setDeliveryDateFilter(v as PedidosDeliveryDateFilter)}
-            secondDateActive={deliveryDateFilter !== 'TODOS'}
-            secondDateOptions={[
-              { value: 'TODOS', label: 'Entrega: Todo o Período' },
-              { value: 'ATRASADOS', label: 'Entrega: Atrasados' },
-              { value: 'HOJE', label: 'Entrega: Hoje' },
-              { value: 'AMANHA', label: 'Entrega: Amanhã' },
-              { value: 'PROXIMOS_7_DIAS', label: 'Entrega: Próx. 7 dias' },
-              { value: 'MES_ATUAL', label: 'Entrega: Mês Atual' },
-            ]}
-            filterLabel="Status:"
-            filterValue={statusFilter}
-            onFilterChange={setStatusFilter}
-            filterActive={statusFilter !== 'SEM_ENTREGUES'}
-            filterOptions={[
-              { value: 'SEM_ENTREGUES', label: 'Em Aberto' },
-              { value: 'TODOS', label: 'Todos os Status' },
-              { value: 'PENDENTE', label: 'Pendente' },
-              { value: 'CONFIRMADO', label: 'Confirmado' },
-              { value: 'EM_PRODUCAO', label: 'Em Produção' },
-              { value: 'PRONTO', label: 'Pronto' },
-              { value: 'EM_ROTA', label: 'Em Rota' },
-              { value: 'ENTREGUE', label: 'Entregue' },
-              { value: 'CANCELADO', label: 'Cancelado' },
-            ]}
-            sortValue={sortBy}
-            onSortChange={(v) => setSortBy(v as 'ENTREGA_ASC' | 'ENTREGA_DESC' | 'URGENCIA' | 'DATA_PEDIDO_DESC' | 'DATA_PEDIDO_ASC' | 'VALOR_DESC' | 'CLIENTE_ASC')}
-            sortOptions={[
-              { value: 'ENTREGA_ASC', label: 'Data/Turno Entrega ↑' },
-              { value: 'ENTREGA_DESC', label: 'Data/Turno Entrega ↓' },
-              { value: 'URGENCIA', label: 'Urgência / Atraso' },
-              { value: 'DATA_PEDIDO_DESC', label: 'Data do Pedido ↓' },
-              { value: 'DATA_PEDIDO_ASC', label: 'Data do Pedido ↑' },
-              { value: 'VALOR_DESC', label: 'Maior Valor' },
-              { value: 'CLIENTE_ASC', label: 'Cliente (A-Z)' }
-            ]}
-            groupValue={groupBy}
-            onGroupChange={(v) => setGroupBy(v as 'NENHUM' | 'MODALIDADE' | 'LOJA_ORIGEM' | 'DATA_ENTREGA' | 'STATUS' | 'PAGAMENTO')}
-            groupOptions={[
-              { value: 'LOJA_ORIGEM', label: 'Loja Origem' },
-              { value: 'MODALIDADE', label: 'Entrega / Retirada' },
-              { value: 'DATA_ENTREGA', label: 'Data de Entrega' },
-              { value: 'STATUS', label: 'Status do Pedido' },
-              { value: 'PAGAMENTO', label: 'Status Pagamento' },
-              { value: 'NENHUM', label: 'Sem Agrupamento' }
-            ]}
-            hasActiveFilters={hasActiveFilters}
-            onResetFilters={handleResetFilters}
-          />
-        </div>
+        {viewMode === 'CARDS' ? (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex items-center w-full md:w-auto md:max-w-full min-w-0 overflow-hidden">
+            {/* Hybrid Status Filter & Sort (Cards / Mobile) */}
+            <HybridFilterSort
+              dateLabel="Data do Pedido:"
+              dateValue={orderDateFilter}
+              onDateChange={(v) => setOrderDateFilter(v as PedidosOrderDateFilter)}
+              dateActive={orderDateFilter !== 'TODOS'}
+              dateOptions={orderDateFilterOptions}
+              secondDateLabel="Data da Entrega:"
+              secondDateValue={deliveryDateFilter}
+              onSecondDateChange={(v) => setDeliveryDateFilter(v as PedidosDeliveryDateFilter)}
+              secondDateActive={deliveryDateFilter !== 'TODOS'}
+              secondDateOptions={deliveryDateFilterOptions}
+              filterLabel="Status:"
+              filterValue={statusFilter}
+              onFilterChange={setStatusFilter}
+              filterActive={statusFilter !== 'SEM_ENTREGUES'}
+              filterOptions={statusFilterOptions}
+              sortValue={sortBy}
+              onSortChange={(v) => setSortBy(v as PedidosSortBy)}
+              sortOptions={[
+                { value: 'ENTREGA_ASC', label: 'Data/Turno Entrega ↑' },
+                { value: 'ENTREGA_DESC', label: 'Data/Turno Entrega ↓' },
+                { value: 'URGENCIA', label: 'Urgência / Atraso' },
+                { value: 'DATA_PEDIDO_DESC', label: 'Data do Pedido ↓' },
+                { value: 'DATA_PEDIDO_ASC', label: 'Data do Pedido ↑' },
+                { value: 'VALOR_DESC', label: 'Maior Valor' },
+                { value: 'VALOR_ASC', label: 'Menor Valor' },
+                { value: 'CLIENTE_ASC', label: 'Cliente (A-Z)' },
+                { value: 'CLIENTE_DESC', label: 'Cliente (Z-A)' },
+              ]}
+              groupValue={groupBy}
+              onGroupChange={(v) => setGroupBy(v as 'NENHUM' | 'MODALIDADE' | 'LOJA_ORIGEM' | 'DATA_ENTREGA' | 'STATUS' | 'PAGAMENTO')}
+              groupOptions={groupOptions}
+              hasActiveFilters={hasActiveFilters}
+              onResetFilters={handleResetFilters}
+            />
+          </div>
+        ) : (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 w-full md:w-auto min-w-0">
+            <div
+              className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+              title="Agrupar por"
+            >
+              <Layers className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <select
+                value={groupBy}
+                onChange={(e) => setGroupBy(e.target.value as 'NENHUM' | 'MODALIDADE' | 'LOJA_ORIGEM' | 'DATA_ENTREGA' | 'STATUS' | 'PAGAMENTO')}
+                aria-label="Agrupar por"
+                className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+              >
+                {groupOptions.map(opt => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            {hideStatus && (
+              <div
+                className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+                title="Filtrar Status"
+              >
+                <Filter className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  aria-label="Filtrar Status"
+                  className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+                >
+                  {statusFilterOptions.map(opt => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+              </div>
+            )}
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                title="Limpar todos os filtros"
+                className="inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Limpar filtros</span>
+              </button>
+            )}
+
+            <span className="hidden lg:inline text-[11px] text-slate-500">
+              Use os cabeçalhos das colunas para filtrar e classificar
+            </span>
+          </div>
+        )}
 
         {/* Search */}
         <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 w-full md:flex-1 md:min-w-[140px] md:max-w-xs">
@@ -1550,14 +1806,146 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
           <table className="w-full text-left text-xs border-collapse">
             <thead className="sticky top-0 z-10 bg-[#f8f9ff] border-b border-[#e2e8f0] text-[10px] font-mono font-semibold uppercase text-slate-500 tracking-tight">
               <tr>
-                <th className="py-2 px-1.5">Nº Pedido</th>
-                <th className="py-2 px-1.5">Data Combinada</th>
-                <th className="py-2 px-1.5">Cliente & WhatsApp</th>
-                {!hideModalidade && <th className="py-2 px-1.5">Modalidade</th>}
-                {!hideLojaOrigem && <th className="py-2 px-1.5">Loja Origem</th>}
-                {!hidePagamento && <th className="py-2 px-1.5">Pagamento</th>}
-                <th className="py-2 px-1.5 text-right">Total (R$)</th>
-                {!hideStatus && <th className="py-2 px-1.5 text-center">Status</th>}
+                <th className="py-2 px-1.5">
+                  <ColumnFilterSortHeader
+                    label="Nº Pedido"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as PedidosSortBy)}
+                    sortOptions={[
+                      { value: 'DATA_PEDIDO_DESC', label: 'Data do Pedido ↓', direction: 'desc' },
+                      { value: 'DATA_PEDIDO_ASC', label: 'Data do Pedido ↑', direction: 'asc' },
+                    ]}
+                    filterTitle="Data do Pedido"
+                    filterValue={orderDateFilter}
+                    onFilterChange={(v) => setOrderDateFilter(v as PedidosOrderDateFilter)}
+                    filterOptions={orderDateFilterOptions}
+                  />
+                </th>
+                <th className="py-2 px-1.5">
+                  <ColumnFilterSortHeader
+                    label="Data Combinada"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as PedidosSortBy)}
+                    sortOptions={[
+                      { value: 'ENTREGA_ASC', label: 'Data/Turno Entrega ↑', direction: 'asc' },
+                      { value: 'ENTREGA_DESC', label: 'Data/Turno Entrega ↓', direction: 'desc' },
+                      { value: 'URGENCIA', label: 'Urgência / Atraso', direction: 'custom' },
+                    ]}
+                    filterTitle="Data da Entrega"
+                    filterValue={deliveryDateFilter}
+                    onFilterChange={(v) => setDeliveryDateFilter(v as PedidosDeliveryDateFilter)}
+                    filterOptions={deliveryDateFilterOptions}
+                  />
+                </th>
+                <th className="py-2 px-1.5">
+                  <ColumnFilterSortHeader
+                    label="Cliente & WhatsApp"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as PedidosSortBy)}
+                    sortOptions={[
+                      { value: 'CLIENTE_ASC', label: 'Cliente (A-Z)', direction: 'asc' },
+                      { value: 'CLIENTE_DESC', label: 'Cliente (Z-A)', direction: 'desc' },
+                    ]}
+                    searchValue={searchTerm}
+                    searchPlaceholder="Nome, telefone ou nº..."
+                    onSearchChange={setSearchTerm}
+                  />
+                </th>
+                {!hideModalidade && (
+                  <th className="py-2 px-1.5">
+                    <ColumnFilterSortHeader
+                      label="Modalidade"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as PedidosSortBy)}
+                      sortOptions={[
+                        { value: 'MODALIDADE_ASC', label: 'Entrega primeiro', direction: 'asc' },
+                        { value: 'MODALIDADE_DESC', label: 'Retirada primeiro', direction: 'desc' },
+                      ]}
+                      filterTitle="Modalidade"
+                      filterValue={deliveryTypeFilter}
+                      onFilterChange={(v) => setDeliveryTypeFilter(v as 'TODOS' | 'DELIVERY' | 'RETIRADA')}
+                      filterOptions={[
+                        { value: 'TODOS', label: 'Todas' },
+                        { value: 'DELIVERY', label: 'Entrega (Delivery)' },
+                        { value: 'RETIRADA', label: 'Retirada em Loja' },
+                      ]}
+                    />
+                  </th>
+                )}
+                {!hideLojaOrigem && (
+                  <th className="py-2 px-1.5">
+                    <ColumnFilterSortHeader
+                      label="Loja Origem"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as PedidosSortBy)}
+                      sortOptions={[
+                        { value: 'LOJA_ASC', label: 'Loja (A-Z)', direction: 'asc' },
+                        { value: 'LOJA_DESC', label: 'Loja (Z-A)', direction: 'desc' },
+                      ]}
+                      filterTitle="Loja Origem"
+                      filterValue={unitColumnFilter}
+                      onFilterChange={setUnitColumnFilter}
+                      filterOptions={[
+                        { value: 'TODOS', label: 'Todas as Unidades' },
+                        ...units.map(u => ({ value: u.id, label: u.nome })),
+                      ]}
+                    />
+                  </th>
+                )}
+                {!hidePagamento && (
+                  <th className="py-2 px-1.5">
+                    <ColumnFilterSortHeader
+                      label="Pagamento"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as PedidosSortBy)}
+                      sortOptions={[
+                        { value: 'PAGAMENTO_ASC', label: 'Pagamento (A-Z)', direction: 'asc' },
+                        { value: 'PAGAMENTO_DESC', label: 'Pagamento (Z-A)', direction: 'desc' },
+                      ]}
+                      filterTitle="Status Pagamento"
+                      filterValue={paymentStatusFilter}
+                      onFilterChange={(v) => setPaymentStatusFilter(v as PedidosPaymentColumnFilter)}
+                      filterOptions={[
+                        { value: 'TODOS', label: 'Todos' },
+                        { value: 'PENDENTE', label: 'Pendente' },
+                        { value: 'SINAL', label: 'Sinal' },
+                        { value: 'PAGO', label: 'Pago' },
+                        { value: 'BONIFICADO', label: 'Bonificado' },
+                      ]}
+                    />
+                  </th>
+                )}
+                <th className="py-2 px-1.5 text-right">
+                  <ColumnFilterSortHeader
+                    label="Total (R$)"
+                    align="right"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as PedidosSortBy)}
+                    sortOptions={[
+                      { value: 'VALOR_DESC', label: 'Maior Valor ↓', direction: 'desc' },
+                      { value: 'VALOR_ASC', label: 'Menor Valor ↑', direction: 'asc' },
+                    ]}
+                  />
+                </th>
+                {!hideStatus && (
+                  <th className="py-2 px-1.5 text-center">
+                    <ColumnFilterSortHeader
+                      label="Status"
+                      align="center"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as PedidosSortBy)}
+                      sortOptions={[
+                        { value: 'STATUS_ASC', label: 'Fluxo (Pendente → Cancelado)', direction: 'asc' },
+                        { value: 'STATUS_DESC', label: 'Fluxo Inverso', direction: 'desc' },
+                      ]}
+                      filterTitle="Status"
+                      filterValue={statusFilter}
+                      filterDefaultValue="SEM_ENTREGUES"
+                      onFilterChange={setStatusFilter}
+                      filterOptions={statusFilterOptions}
+                    />
+                  </th>
+                )}
                 <th className="py-2 px-1.5 text-center print:hidden">Ações</th>
               </tr>
             </thead>
@@ -1694,6 +2082,14 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                                 Reposição
                               </span>
                             )}
+                            {order.campanhaCodigo && (
+                              <span
+                                title={`Pedido originado de campanha CRM (${order.campanhaCodigo})`}
+                                className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 text-[9px] font-mono font-bold"
+                              >
+                                {order.campanhaCodigo}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -1736,10 +2132,12 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                         <div className="text-[10px] font-mono text-emerald-700 flex items-center gap-1 mt-0.5 whitespace-nowrap">
                           {normalizePhoneForWhatsApp(order.clienteTelefone) ? (
                             <a
-                              href={`https://wa.me/${normalizePhoneForWhatsApp(order.clienteTelefone)}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
+                              href={buildWhatsAppUrl(order.clienteTelefone)}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                openWhatsAppUrl(order.clienteTelefone);
+                              }}
                               title="Abrir conversa no WhatsApp"
                               className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-800 hover:underline"
                             >
@@ -1985,6 +2383,14 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                                       Reposição
                                     </span>
                                   )}
+                                  {order.campanhaCodigo && (
+                                    <span
+                                      title={`Pedido originado de campanha CRM (${order.campanhaCodigo})`}
+                                      className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 text-[9px] font-mono font-bold"
+                                    >
+                                      {order.campanhaCodigo}
+                                    </span>
+                                  )}
                                 </div>
                                 {!hideLojaOrigem && (
                                   <span className="block text-[10px] text-slate-500">{unit?.nome || '-'}</span>
@@ -1999,10 +2405,12 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                               <div className="font-bold text-slate-900">{order.clienteNome}</div>
                               {normalizePhoneForWhatsApp(order.clienteTelefone) ? (
                                 <a
-                                  href={`https://wa.me/${normalizePhoneForWhatsApp(order.clienteTelefone)}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  onClick={(e) => e.stopPropagation()}
+                                  href={buildWhatsAppUrl(order.clienteTelefone)}
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    openWhatsAppUrl(order.clienteTelefone);
+                                  }}
                                   title="Abrir conversa no WhatsApp"
                                   className="inline-flex items-center gap-1 font-mono text-[11px] text-emerald-700 hover:text-emerald-800 hover:underline"
                                 >
@@ -2415,7 +2823,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                         name="modalidade"
                         checked={editingOrder.tipoEntrega === 'DELIVERY'}
                         onChange={() => {
-                          const currentDate = (editingOrder.dataHoraEntrega || getCurrentLocalDateTime()).slice(0, 10);
+                          const currentDate = toLocalDateTimeInput(editingOrder.dataHoraEntrega || getCurrentLocalDateTime()).slice(0, 10);
                           const shift = editingOrder.turnoEntrega || inferDeliveryShiftFromDateTime(editingOrder.dataHoraEntrega);
                           const { start, end } = applyDeliveryShiftToDate(currentDate, shift);
                           const items = editingOrder.itens || [];
@@ -2479,7 +2887,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                               type="date"
                               required
                               aria-label="Data da entrega"
-                              value={(editingOrder.dataHoraEntrega || getCurrentLocalDateTime()).slice(0, 10)}
+                              value={toLocalDateTimeInput(editingOrder.dataHoraEntrega || getCurrentLocalDateTime()).slice(0, 10)}
                               onChange={(e) => {
                                 const newDate = e.target.value;
                                 if (!newDate) return;
@@ -2512,7 +2920,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                             }
                             onChange={(e) => {
                               const newShift = e.target.value as DeliveryShift;
-                              const currentDate = (editingOrder.dataHoraEntrega || getCurrentLocalDateTime()).slice(0, 10);
+                              const currentDate = toLocalDateTimeInput(editingOrder.dataHoraEntrega || getCurrentLocalDateTime()).slice(0, 10);
                               const { start, end } = applyDeliveryShiftToDate(currentDate, newShift);
                               setEditingOrder({
                                 ...editingOrder,
@@ -2682,7 +3090,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                               type="date"
                               required
                               aria-label="Data da retirada"
-                              value={(editingOrder.dataHoraEntrega || getCurrentLocalDateTime()).slice(0, 10)}
+                              value={toLocalDateTimeInput(editingOrder.dataHoraEntrega || getCurrentLocalDateTime()).slice(0, 10)}
                               onChange={(e) => {
                                 const newDate = e.target.value;
                                 if (!newDate) return;

@@ -1,8 +1,46 @@
 import * as XLSX from 'xlsx';
-import { Order, Product, Category, DigitalMenu, StoreUnit, StockItem, StockMovement, Customer, ProductionOrder, UserProfile, OrderFinancialRecord, FinancialPaymentChannel, CrmLead, CrmInteraction } from '../types';
+import { Order, Product, Category, DigitalMenu, StoreUnit, StockItem, StockMovement, Customer, ProductionOrder, UserProfile, OrderFinancialRecord, FinancialPaymentChannel, CrmLead, CrmInteraction, CrmProspect, CrmProspectQueueItem } from '../types';
+import { normalizeAllowedScreens } from '../utils/permissions';
 import { formatDeliveryTimeRange } from '../utils/deliveryTimeRange';
 import { formatCurrencyBR } from '../components/CurrencyInput';
 import { isLowStockItem } from '../utils/stockAvailability';
+
+const EXCEL_MAX_CELL_LEN = 32000;
+
+function truncateForExcelCell(str: string): string {
+  if (str.length <= EXCEL_MAX_CELL_LEN) return str;
+  return `${str.slice(0, 31900)}... [TRUNCADO: ${str.length} chars — use Snapshot JSON para íntegra]`;
+}
+
+function sanitizeExcelCellValue(value: unknown): string | number | boolean {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (typeof value === 'string') return truncateForExcelCell(value);
+  try {
+    return truncateForExcelCell(JSON.stringify(value));
+  } catch {
+    return truncateForExcelCell(String(value));
+  }
+}
+
+export function safeJsonToSheet(
+  rows: Array<Record<string, unknown>>,
+  emptyHeaders?: string[]
+): XLSX.WorkSheet {
+  if (!rows || rows.length === 0) {
+    return XLSX.utils.aoa_to_sheet([
+      emptyHeaders && emptyHeaders.length > 0 ? emptyHeaders : ['Sem registros']
+    ]);
+  }
+  const sanitized = rows.map(row => {
+    const cleanRow: Record<string, string | number | boolean> = {};
+    for (const [key, val] of Object.entries(row)) {
+      cleanRow[key] = sanitizeExcelCellValue(val);
+    }
+    return cleanRow;
+  });
+  return XLSX.utils.json_to_sheet(sanitized);
+}
 
 export interface FullBackupPayload {
   units?: StoreUnit[];
@@ -21,7 +59,31 @@ export interface FullBackupPayload {
   deliveryFeeZones?: Array<Record<string, unknown>>;
   crmLeads?: CrmLead[];
   crmInteractions?: CrmInteraction[];
+  crmProspects?: CrmProspect[];
+  crmProspectQueue?: CrmProspectQueueItem[];
+  extratosImportados?: Array<Record<string, unknown>>;
+  extratoLancamentos?: Array<Record<string, unknown>>;
+  extratoConciliacaoVinculos?: Array<Record<string, unknown>>;
+  conciliacaoPeriodosFechados?: Array<Record<string, unknown>>;
+  avisosAtividade?: Array<Record<string, unknown>>;
+  configAssistente?: Array<Record<string, unknown>>;
+  whatsappConversas?: Array<Record<string, unknown>>;
+  whatsappMensagens?: Array<Record<string, unknown>>;
 }
+
+export type ExtraBackupTables = Pick<
+  FullBackupPayload,
+  | 'crmProspects'
+  | 'crmProspectQueue'
+  | 'extratosImportados'
+  | 'extratoLancamentos'
+  | 'extratoConciliacaoVinculos'
+  | 'conciliacaoPeriodosFechados'
+  | 'avisosAtividade'
+  | 'configAssistente'
+  | 'whatsappConversas'
+  | 'whatsappMensagens'
+>;
 
 export interface LastBackupMeta {
   exportedAt: string;
@@ -38,7 +100,9 @@ function sanitizeUsersForBackup(users: UserProfile[] = []): UserProfile[] {
     role: u.role,
     unidadePadraoId: u.unidadePadraoId,
     unidadesPermitidas: Array.isArray(u.unidadesPermitidas) ? u.unidadesPermitidas : [],
+    telasPermitidas: normalizeAllowedScreens(u.telasPermitidas),
     ativo: u.ativo !== false,
+    crmHabilitado: u.crmHabilitado !== false,
     avatarUrl: u.avatarUrl || '',
     autenticadoGoogle: false
   }));
@@ -61,7 +125,17 @@ function countBackupRecords(payload: FullBackupPayload): number {
     Object.keys(payload.appConfigs || {}).length +
     (payload.deliveryFeeZones?.length || 0) +
     (payload.crmLeads?.length || 0) +
-    (payload.crmInteractions?.length || 0)
+    (payload.crmInteractions?.length || 0) +
+    (payload.crmProspects?.length || 0) +
+    (payload.crmProspectQueue?.length || 0) +
+    (payload.extratosImportados?.length || 0) +
+    (payload.extratoLancamentos?.length || 0) +
+    (payload.extratoConciliacaoVinculos?.length || 0) +
+    (payload.conciliacaoPeriodosFechados?.length || 0) +
+    (payload.avisosAtividade?.length || 0) +
+    (payload.configAssistente?.length || 0) +
+    (payload.whatsappConversas?.length || 0) +
+    (payload.whatsappMensagens?.length || 0)
   );
 }
 
@@ -82,7 +156,7 @@ export class ExcelService {
       'URL da Imagem': p.fotoUrl
     }));
 
-    const ws = XLSX.utils.json_to_sheet(data);
+    const ws = safeJsonToSheet(data);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Produtos');
     XLSX.writeFile(wb, `Beju_Caramelos_Cardapio_Produtos_${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -157,7 +231,7 @@ export class ExcelService {
       };
     });
 
-    const ws = XLSX.utils.json_to_sheet(data);
+    const ws = safeJsonToSheet(data);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Pedidos');
     XLSX.writeFile(wb, `Beju_Caramelos_Pedidos_${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -184,7 +258,7 @@ export class ExcelService {
       };
     });
 
-    const ws = XLSX.utils.json_to_sheet(data);
+    const ws = safeJsonToSheet(data);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Estoque');
     XLSX.writeFile(wb, `Beju_Caramelos_Estoque_${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -209,12 +283,13 @@ export class ExcelService {
     deliveryFeeZones: Array<Record<string, unknown>> = [],
     digitalMenus: DigitalMenu[] = [],
     crmLeads: CrmLead[] = [],
-    crmInteractions: CrmInteraction[] = []
+    crmInteractions: CrmInteraction[] = [],
+    extraTables: ExtraBackupTables = {}
   ): void {
     const wb = XLSX.utils.book_new();
 
     // 1. Aba Unidades
-    const wsUnits = XLSX.utils.json_to_sheet(units.map(u => ({
+    const wsUnits = safeJsonToSheet(units.map(u => ({
       'ID': u.id,
       'Código': u.codigo,
       'Nome da Loja': u.nome,
@@ -228,7 +303,7 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, wsUnits, 'Lojas_Unidades');
 
     // 2. Aba Categorias
-    const wsCats = XLSX.utils.json_to_sheet(categories.map(c => ({
+    const wsCats = safeJsonToSheet(categories.map(c => ({
       'ID': c.id,
       'Nome': c.nome,
       'Ordem': c.ordem,
@@ -237,7 +312,7 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, wsCats, 'Categorias');
 
     // 3. Aba Produtos
-    const wsProds = XLSX.utils.json_to_sheet(products.map(p => ({
+    const wsProds = safeJsonToSheet(products.map(p => ({
       'ID': p.id,
       'SKU': p.sku,
       'Descrição': p.descricao,
@@ -253,7 +328,7 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, wsProds, 'Produtos');
 
     // 4. Aba Pedidos
-    const wsOrders = XLSX.utils.json_to_sheet(orders.map(o => ({
+    const wsOrders = safeJsonToSheet(orders.map(o => ({
       'ID': o.id,
       'Nº Pedido': o.numeroPedido,
       'Status': o.status,
@@ -285,7 +360,7 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, wsOrders, 'Pedidos');
 
     // 5. Aba Estoque
-    const wsStock = XLSX.utils.json_to_sheet(stock.map(s => ({
+    const wsStock = safeJsonToSheet(stock.map(s => ({
       'ID': s.id,
       'Unidade ID': s.unidadeId,
       'Produto ID': s.produtoId,
@@ -296,7 +371,7 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, wsStock, 'Estoque');
 
     // 6. Aba Clientes
-    const wsCustomers = XLSX.utils.json_to_sheet(customers.map(c => ({
+    const wsCustomers = safeJsonToSheet(customers.map(c => ({
       'ID': c.id,
       'Nome': c.nome,
       'Telefone': c.telefone,
@@ -318,7 +393,7 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, wsCustomers, 'Clientes');
 
     // 7. Aba Ordens de Produção
-    const wsProdOrders = XLSX.utils.json_to_sheet(productionOrders.map(po => ({
+    const wsProdOrders = safeJsonToSheet(productionOrders.map(po => ({
       'ID': po.id,
       'Código OP': po.codigoOrdem,
       'Unidade ID': po.unidadeId,
@@ -332,13 +407,14 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, wsProdOrders, 'Ordens_Producao');
 
     // 8. Aba Usuários
-    const wsUsers = XLSX.utils.json_to_sheet(users.map(u => ({
+    const wsUsers = safeJsonToSheet(users.map(u => ({
       'ID': u.id || '',
       'Nome': u.nome,
       'E-mail': u.email,
       'Cargo': u.role,
       'Unidade Padrão ID': u.unidadePadraoId || '',
       'Unidades Permitidas JSON': JSON.stringify(u.unidadesPermitidas || []),
+      'Telas Permitidas JSON': Array.isArray(u.telasPermitidas) ? JSON.stringify(u.telasPermitidas) : '',
       'Ativo': u.ativo !== false ? 'SIM' : 'NÃO',
       'CRM Habilitado': u.crmHabilitado !== false ? 'SIM' : 'NÃO',
       'Avatar URL': u.avatarUrl || ''
@@ -346,7 +422,7 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, wsUsers, 'Usuarios');
 
     // 9. Aba Meios de Pagamento Financeiro
-    const wsFinChannels = XLSX.utils.json_to_sheet(financialChannels.map(ch => ({
+    const wsFinChannels = safeJsonToSheet(financialChannels.map(ch => ({
       'ID': ch.id,
       'Nome': ch.nome,
       'Categoria': ch.categoria,
@@ -357,7 +433,7 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, wsFinChannels, 'Meios_Pagamento_Financeiro');
 
     // 10. Aba Financeiro Pedidos (Conciliação & NF)
-    const wsFinRecords = XLSX.utils.json_to_sheet(financialRecords.map(rec => ({
+    const wsFinRecords = safeJsonToSheet(financialRecords.map(rec => ({
       'ID': rec.id,
       'Pedido ID': rec.pedidoId,
       'Status Conciliação': rec.conciliacaoStatus,
@@ -376,7 +452,7 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, wsFinRecords, 'Financeiro_Pedidos');
 
     // 11. Aba Movimentações de Estoque
-    const wsMovs = XLSX.utils.json_to_sheet(stockMovements.map(m => ({
+    const wsMovs = safeJsonToSheet(stockMovements.map(m => ({
       'ID': m.id,
       'Unidade ID': m.unidadeId,
       'Produto ID': m.produtoId,
@@ -389,7 +465,7 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, wsMovs, 'Movimentacoes_Estoque');
 
     // 12. Aba Configurações do App (Metas & Cardápio)
-    const wsAppCfg = XLSX.utils.json_to_sheet(
+    const wsAppCfg = safeJsonToSheet(
       Object.entries(appConfigs || {}).map(([chave, valor]) => ({
         'Chave': chave,
         'Valor JSON': JSON.stringify(valor ?? null)
@@ -398,7 +474,7 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, wsAppCfg, 'App_Configuracoes');
 
     // 13. Aba Taxas de Entrega por Bairro
-    const wsDeliveryZones = XLSX.utils.json_to_sheet(
+    const wsDeliveryZones = safeJsonToSheet(
       deliveryFeeZones.map(z => ({
         'ID': z.id ? String(z.id) : '',
         'Bairro': z.bairro ? String(z.bairro) : '',
@@ -414,7 +490,7 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, wsDeliveryZones, 'Taxas_Entrega_Bairros');
 
     // 14. Aba Cardápios Digitais Personalizados
-    const wsMenus = XLSX.utils.json_to_sheet(
+    const wsMenus = safeJsonToSheet(
       digitalMenus.map(m => ({
         'ID': m.id,
         'Slug': m.slug,
@@ -428,7 +504,7 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, wsMenus, 'Cardapios_Digitais');
 
     // 15. Aba CRM Leads
-    const wsCrmLeads = XLSX.utils.json_to_sheet(
+    const wsCrmLeads = safeJsonToSheet(
       crmLeads.map(l => ({
         'ID': l.id,
         'Cliente ID': l.clienteId || '',
@@ -452,7 +528,7 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, wsCrmLeads, 'Crm_Leads');
 
     // 16. Aba CRM Interações
-    const wsCrmInteractions = XLSX.utils.json_to_sheet(
+    const wsCrmInteractions = safeJsonToSheet(
       crmInteractions.map(i => ({
         'ID': i.id,
         'Cliente ID': i.clienteId,
@@ -467,6 +543,97 @@ export class ExcelService {
       }))
     );
     XLSX.utils.book_append_sheet(wb, wsCrmInteractions, 'Crm_Interacoes');
+
+    // 17. Aba Itens Pedido (normalizada)
+    const wsOrderItems = safeJsonToSheet(
+      orders.flatMap(o =>
+        (o.itens || []).map((item, idx) => ({
+          'Pedido ID': o.id,
+          'Nº Pedido': o.numeroPedido,
+          'Ordem Item': idx + 1,
+          'Produto ID': item.produtoId,
+          'Quantidade': item.quantidade,
+          'Preço Unitário': item.precoUnitario,
+          'Subtotal': item.subtotal,
+        }))
+      ),
+      ['Pedido ID', 'Nº Pedido', 'Ordem Item', 'Produto ID', 'Quantidade', 'Preço Unitário', 'Subtotal']
+    );
+    XLSX.utils.book_append_sheet(wb, wsOrderItems, 'Itens_Pedido');
+
+    // 18. Aba Itens Produção (normalizada)
+    const wsProdItems = safeJsonToSheet(
+      productionOrders.flatMap(po =>
+        (po.itens || []).map((item, idx) => ({
+          'Ordem Produção ID': po.id,
+          'Código OP': po.codigoOrdem,
+          'Ordem Item': idx + 1,
+          'Produto ID': item.produtoId,
+          'Quantidade Planejada': item.quantidadePlanejada,
+          'Quantidade Produzida': item.quantidadeProduzida,
+          'Unidade Destino ID': item.unidadeDestinoId || '',
+          'Pedido Origem Nº': item.pedidoOrigemNumero || '',
+        }))
+      ),
+      ['Ordem Produção ID', 'Código OP', 'Ordem Item', 'Produto ID', 'Quantidade Planejada', 'Quantidade Produzida', 'Unidade Destino ID', 'Pedido Origem Nº']
+    );
+    XLSX.utils.book_append_sheet(wb, wsProdItems, 'Itens_Producao');
+
+    // 19. Aba CRM Prospects
+    const wsProspects = safeJsonToSheet(
+      (extraTables.crmProspects || []).map(p => ({
+        'ID': p.id,
+        'Nome': p.nome,
+        'Telefone': p.telefone,
+        'Telefone Normalizado': p.telefoneNormalizado,
+        'Lote Origem': p.loteOrigem,
+        'Status': p.status,
+        'Template ID': p.templateId || '',
+        'Lead Convertido ID': p.leadConvertidoId || '',
+        'Cliente Existente ID': p.clienteExistenteId || '',
+        'Último Contato Em': p.ultimoContatoEm || '',
+        'Observações': p.observacoes || '',
+        'Criado Por': p.criadoPor || '',
+        'Criado Em': p.createdAt,
+        'Atualizado Em': p.updatedAt || '',
+      })),
+      ['ID', 'Nome', 'Telefone', 'Telefone Normalizado', 'Lote Origem', 'Status']
+    );
+    XLSX.utils.book_append_sheet(wb, wsProspects, 'Crm_Prospects');
+
+    // 20. Aba CRM Prospecção Fila
+    const wsProspectQueue = safeJsonToSheet(
+      (extraTables.crmProspectQueue || []).map(q => ({
+        'ID': q.id,
+        'Prospect ID': q.prospectId,
+        'Lote Envio ID': q.loteEnvioId,
+        'Modo Envio': q.modoEnvio,
+        'Status': q.status,
+        'Template ID': q.templateId || '',
+        'Campanha Código': q.campanhaCodigo || '',
+        'Mensagem': q.mensagemRenderizada,
+        'Anexo URL': q.anexoUrl || '',
+        'Anexo Nome': q.anexoNome || '',
+        'Agendado Para': q.agendadoPara,
+        'Enviado Em': q.enviadoEm || '',
+        'Tentativas': q.tentativas,
+        'Erro': q.erroUltimo || '',
+        'Operador': q.operadorNome,
+        'Criado Em': q.createdAt,
+      })),
+      ['ID', 'Prospect ID', 'Modo Envio', 'Status', 'Agendado Para']
+    );
+    XLSX.utils.book_append_sheet(wb, wsProspectQueue, 'Crm_Prospeccao_Fila');
+
+    // 21-28. Tabelas adicionais do Supabase (Conciliação, Avisos, Assistente IA, WhatsApp)
+    XLSX.utils.book_append_sheet(wb, safeJsonToSheet(extraTables.extratosImportados || []), 'Extratos_Importados');
+    XLSX.utils.book_append_sheet(wb, safeJsonToSheet(extraTables.extratoLancamentos || []), 'Extrato_Lancamentos');
+    XLSX.utils.book_append_sheet(wb, safeJsonToSheet(extraTables.extratoConciliacaoVinculos || []), 'Extrato_Vinculos');
+    XLSX.utils.book_append_sheet(wb, safeJsonToSheet(extraTables.conciliacaoPeriodosFechados || []), 'Conciliacao_Periodos');
+    XLSX.utils.book_append_sheet(wb, safeJsonToSheet(extraTables.avisosAtividade || []), 'Avisos_Atividade');
+    XLSX.utils.book_append_sheet(wb, safeJsonToSheet(extraTables.configAssistente || []), 'Config_Assistente');
+    XLSX.utils.book_append_sheet(wb, safeJsonToSheet(extraTables.whatsappConversas || []), 'WhatsApp_Conversas');
+    XLSX.utils.book_append_sheet(wb, safeJsonToSheet(extraTables.whatsappMensagens || []), 'WhatsApp_Mensagens');
 
     XLSX.writeFile(wb, `Beju_Caramelos_Backup_Completo_${new Date().toISOString().slice(0, 10)}.xlsx`);
   }
@@ -555,7 +722,19 @@ export class ExcelService {
       financialChannels: Array.isArray(dataObj.financialChannels) ? dataObj.financialChannels : undefined,
       financialRecords: Array.isArray(dataObj.financialRecords) ? dataObj.financialRecords : undefined,
       appConfigs: dataObj.appConfigs && typeof dataObj.appConfigs === 'object' ? dataObj.appConfigs : undefined,
-      deliveryFeeZones: Array.isArray(dataObj.deliveryFeeZones) ? dataObj.deliveryFeeZones : undefined
+      deliveryFeeZones: Array.isArray(dataObj.deliveryFeeZones) ? dataObj.deliveryFeeZones : undefined,
+      crmLeads: Array.isArray(dataObj.crmLeads) ? dataObj.crmLeads : undefined,
+      crmInteractions: Array.isArray(dataObj.crmInteractions) ? dataObj.crmInteractions : undefined,
+      crmProspects: Array.isArray(dataObj.crmProspects) ? dataObj.crmProspects : undefined,
+      crmProspectQueue: Array.isArray(dataObj.crmProspectQueue) ? dataObj.crmProspectQueue : undefined,
+      extratosImportados: Array.isArray(dataObj.extratosImportados) ? dataObj.extratosImportados : undefined,
+      extratoLancamentos: Array.isArray(dataObj.extratoLancamentos) ? dataObj.extratoLancamentos : undefined,
+      extratoConciliacaoVinculos: Array.isArray(dataObj.extratoConciliacaoVinculos) ? dataObj.extratoConciliacaoVinculos : undefined,
+      conciliacaoPeriodosFechados: Array.isArray(dataObj.conciliacaoPeriodosFechados) ? dataObj.conciliacaoPeriodosFechados : undefined,
+      avisosAtividade: Array.isArray(dataObj.avisosAtividade) ? dataObj.avisosAtividade : undefined,
+      configAssistente: Array.isArray(dataObj.configAssistente) ? dataObj.configAssistente : undefined,
+      whatsappConversas: Array.isArray(dataObj.whatsappConversas) ? dataObj.whatsappConversas : undefined,
+      whatsappMensagens: Array.isArray(dataObj.whatsappMensagens) ? dataObj.whatsappMensagens : undefined
     };
     return result;
   }
@@ -739,6 +918,14 @@ export class ExcelService {
       result.users = raw.map(r => {
         let unidadesPermitidas: string[] = [];
         try { unidadesPermitidas = JSON.parse(r['Unidades Permitidas JSON'] || '[]'); } catch { unidadesPermitidas = []; }
+        let telasPermitidas: UserProfile['telasPermitidas'];
+        if (r['Telas Permitidas JSON'] !== undefined && String(r['Telas Permitidas JSON']).trim() !== '') {
+          try {
+            telasPermitidas = normalizeAllowedScreens(JSON.parse(String(r['Telas Permitidas JSON'])));
+          } catch {
+            telasPermitidas = undefined;
+          }
+        }
         return {
           id: String(r['ID'] || `usr-${Date.now()}`),
           nome: String(r['Nome'] || ''),
@@ -746,6 +933,7 @@ export class ExcelService {
           role: (r['Cargo'] || 'ATENDIMENTO') as any,
           unidadePadraoId: String(r['Unidade Padrão ID'] || ''),
           unidadesPermitidas,
+          telasPermitidas,
           ativo: String(r['Ativo'] || 'SIM').toUpperCase() === 'SIM',
           crmHabilitado: r['CRM Habilitado'] !== undefined ? String(r['CRM Habilitado']).toUpperCase() === 'SIM' : true,
           avatarUrl: String(r['Avatar URL'] || ''),

@@ -1,4 +1,4 @@
-import { StoreUnit, Category, Product, Order, StockItem, StockMovement, ProductionOrder, UserProfile, Customer, FinancialPaymentChannel, OrderFinancialRecord, DigitalMenu, CrmLead, CrmInteraction } from '../types';
+import { StoreUnit, Category, Product, Order, StockItem, StockMovement, ProductionOrder, UserProfile, Customer, FinancialPaymentChannel, OrderFinancialRecord, DigitalMenu, CrmLead, CrmInteraction, CrmProspect, CrmProspectQueueItem } from '../types';
 import { DEFAULT_FINANCIAL_PAYMENT_CHANNELS } from '../utils/financialReconciliation';
 
 const INITIAL_UNITS: StoreUnit[] = [
@@ -327,5 +327,21 @@ export class AppStorage {
 
   static saveCrmInteractions(interactions: CrmInteraction[]): void {
     this.save('crm_interacoes', interactions);
+  }
+
+  static getCrmProspects(): CrmProspect[] {
+    return this.load('crm_prospects', []);
+  }
+
+  static saveCrmProspects(prospects: CrmProspect[]): void {
+    this.save('crm_prospects', prospects);
+  }
+
+  static getCrmProspectQueue(): CrmProspectQueueItem[] {
+    return this.load('crm_prospeccao_fila', []);
+  }
+
+  static saveCrmProspectQueue(items: CrmProspectQueueItem[]): void {
+    this.save('crm_prospeccao_fila', items);
   }
 }

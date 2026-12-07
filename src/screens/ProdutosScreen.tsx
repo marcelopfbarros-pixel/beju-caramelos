@@ -18,11 +18,14 @@ import {
   ChevronDown,
   ChevronRight,
   BookOpen,
-  Copy
+  Copy,
+  Filter,
+  RotateCcw
 } from 'lucide-react';
 import { ExcelService } from '../services/excelService';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
+import { ColumnFilterSortHeader } from '../components/ColumnFilterSortHeader';
 import { SearchInput } from '../components/SearchInput';
 import { ProdutosReportModal } from '../components/ProdutosReportModal';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
@@ -70,7 +73,20 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('TODAS');
   const [statusFilter, setStatusFilter] = useState<'TODOS' | 'ATIVOS' | 'INATIVOS'>('TODOS');
   const [menuFilter, setMenuFilter] = useState<string>('TODOS');
-  const [sortBy, setSortBy] = useState<'NOME_ASC' | 'SKU_ASC' | 'PRECO_ASC' | 'PRECO_DESC' | 'TEMPO_ASC'>('NOME_ASC');
+  const [sortBy, setSortBy] = useState<
+    | 'NOME_ASC'
+    | 'NOME_DESC'
+    | 'SKU_ASC'
+    | 'SKU_DESC'
+    | 'CATEGORIA_ASC'
+    | 'CATEGORIA_DESC'
+    | 'PRECO_ASC'
+    | 'PRECO_DESC'
+    | 'TEMPO_ASC'
+    | 'TEMPO_DESC'
+    | 'STATUS_ASC'
+    | 'STATUS_DESC'
+  >('NOME_ASC');
   const [viewMode, setViewMode] = useState<'GRID' | 'TABLE'>('GRID');
   const [groupBy, setGroupBy] = useState<'CATEGORIA' | 'STATUS' | 'UNIDADE' | 'NENHUM'>('CATEGORIA');
   const { isGroupExpanded, toggleGroup } = useExpandedGroups(groupBy);
@@ -169,10 +185,20 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
       return matchesCategory && matchesStatus && matchesMenu && matchesSearch;
     })
     .sort((a, b) => {
+      if (sortBy === 'NOME_DESC') return b.descricao.localeCompare(a.descricao, 'pt-BR');
       if (sortBy === 'SKU_ASC') return a.sku.localeCompare(b.sku, 'pt-BR');
+      if (sortBy === 'SKU_DESC') return b.sku.localeCompare(a.sku, 'pt-BR');
+      if (sortBy === 'CATEGORIA_ASC' || sortBy === 'CATEGORIA_DESC') {
+        const ca = categories.find(c => c.id === a.categoriaId)?.nome || '';
+        const cb = categories.find(c => c.id === b.categoriaId)?.nome || '';
+        return sortBy === 'CATEGORIA_ASC' ? ca.localeCompare(cb, 'pt-BR') : cb.localeCompare(ca, 'pt-BR');
+      }
       if (sortBy === 'PRECO_ASC') return a.precoUnitario - b.precoUnitario;
       if (sortBy === 'PRECO_DESC') return b.precoUnitario - a.precoUnitario;
       if (sortBy === 'TEMPO_ASC') return a.tempoProducaoMinutos - b.tempoProducaoMinutos;
+      if (sortBy === 'TEMPO_DESC') return b.tempoProducaoMinutos - a.tempoProducaoMinutos;
+      if (sortBy === 'STATUS_ASC') return (a.ativo === b.ativo ? 0 : a.ativo ? -1 : 1);
+      if (sortBy === 'STATUS_DESC') return (a.ativo === b.ativo ? 0 : a.ativo ? 1 : -1);
       return a.descricao.localeCompare(b.descricao, 'pt-BR');
     });
 
@@ -462,63 +488,140 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
 
       {/* Filter & Sort + Search */}
       <div className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center justify-between md:bg-white/70 md:border-b md:border-[#e2e8f0] md:px-6 md:py-2.5 md:gap-3 print:hidden">
-        <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex items-center w-full md:w-auto md:max-w-full min-w-0 overflow-hidden">
-          <HybridFilterSort
-            filterLabel="Categoria:"
-            filterValue={selectedCategory}
-            onFilterChange={setSelectedCategory}
-            filterActive={selectedCategory !== 'TODAS'}
-            filterOptions={[
-              { value: 'TODAS', label: 'Todas as Categorias' },
-              ...categories.filter(c => c.ativo).map(cat => ({ value: cat.id, label: cat.nome }))
-            ]}
-            secondFilterLabel="Status:"
-            secondFilterValue={statusFilter}
-            onSecondFilterChange={(v) => setStatusFilter(v as 'TODOS' | 'ATIVOS' | 'INATIVOS')}
-            secondFilterActive={statusFilter !== 'TODOS'}
-            secondFilterOptions={[
-              { value: 'TODOS', label: 'Todos Status' },
-              { value: 'ATIVOS', label: 'Ativos' },
-              { value: 'INATIVOS', label: 'Inativos' }
-            ]}
-            thirdFilterLabel="Cardápio:"
-            thirdFilterValue={menuFilter}
-            onThirdFilterChange={setMenuFilter}
-            thirdFilterActive={menuFilter !== 'TODOS'}
-            thirdFilterOptions={[
-              { value: 'TODOS', label: 'Todos Cardápios' },
-              { value: 'VISIVEL_ALGUM', label: 'Visível em Algum' },
-              { value: 'OCULTO', label: 'Oculto em Todos' },
-              ...units.filter(u => u.ativo).map(u => ({
-                value: `UNIT::${u.id}`,
-                label: `Unidade: ${u.nome}`
-              })),
-              ...digitalMenus.filter(m => m.ativo).map(m => ({
-                value: `MENU::${m.id}`,
-                label: `Cardápio: ${m.nome}`
-              }))
-            ]}
-            sortValue={sortBy}
-            onSortChange={(v) => setSortBy(v as 'NOME_ASC' | 'SKU_ASC' | 'PRECO_ASC' | 'PRECO_DESC' | 'TEMPO_ASC')}
-            sortOptions={[
-              { value: 'NOME_ASC', label: 'Nome (A-Z)' },
-              { value: 'SKU_ASC', label: 'SKU (A-Z)' },
-              { value: 'PRECO_ASC', label: 'Menor Preço' },
-              { value: 'PRECO_DESC', label: 'Maior Preço' },
-              { value: 'TEMPO_ASC', label: 'Menor Tempo Prep.' }
-            ]}
-            groupValue={groupBy}
-            onGroupChange={(v) => setGroupBy(v as 'CATEGORIA' | 'STATUS' | 'UNIDADE' | 'NENHUM')}
-            groupOptions={[
-              { value: 'CATEGORIA', label: 'Categoria' },
-              { value: 'STATUS', label: 'Status' },
-              { value: 'UNIDADE', label: 'Unidade' },
-              { value: 'NENHUM', label: 'Sem Agrupamento' }
-            ]}
-            hasActiveFilters={hasActiveFilters}
-            onResetFilters={handleResetFilters}
-          />
-        </div>
+        {viewMode === 'GRID' ? (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex items-center w-full md:w-auto md:max-w-full min-w-0 overflow-hidden">
+            <HybridFilterSort
+              filterLabel="Categoria:"
+              filterValue={selectedCategory}
+              onFilterChange={setSelectedCategory}
+              filterActive={selectedCategory !== 'TODAS'}
+              filterOptions={[
+                { value: 'TODAS', label: 'Todas as Categorias' },
+                ...categories.filter(c => c.ativo).map(cat => ({ value: cat.id, label: cat.nome }))
+              ]}
+              secondFilterLabel="Status:"
+              secondFilterValue={statusFilter}
+              onSecondFilterChange={(v) => setStatusFilter(v as 'TODOS' | 'ATIVOS' | 'INATIVOS')}
+              secondFilterActive={statusFilter !== 'TODOS'}
+              secondFilterOptions={[
+                { value: 'TODOS', label: 'Todos Status' },
+                { value: 'ATIVOS', label: 'Ativos' },
+                { value: 'INATIVOS', label: 'Inativos' }
+              ]}
+              thirdFilterLabel="Cardápio:"
+              thirdFilterValue={menuFilter}
+              onThirdFilterChange={setMenuFilter}
+              thirdFilterActive={menuFilter !== 'TODOS'}
+              thirdFilterOptions={[
+                { value: 'TODOS', label: 'Todos Cardápios' },
+                { value: 'VISIVEL_ALGUM', label: 'Visível em Algum' },
+                { value: 'OCULTO', label: 'Oculto em Todos' },
+                ...units.filter(u => u.ativo).map(u => ({
+                  value: `UNIT::${u.id}`,
+                  label: `Unidade: ${u.nome}`
+                })),
+                ...digitalMenus.filter(m => m.ativo).map(m => ({
+                  value: `MENU::${m.id}`,
+                  label: `Cardápio: ${m.nome}`
+                }))
+              ]}
+              sortValue={sortBy}
+              onSortChange={(v) => setSortBy(v as typeof sortBy)}
+              sortOptions={[
+                { value: 'NOME_ASC', label: 'Nome (A-Z)' },
+                { value: 'NOME_DESC', label: 'Nome (Z-A)' },
+                { value: 'SKU_ASC', label: 'SKU (A-Z)' },
+                { value: 'PRECO_ASC', label: 'Menor Preço' },
+                { value: 'PRECO_DESC', label: 'Maior Preço' },
+                { value: 'TEMPO_ASC', label: 'Menor Tempo Prep.' }
+              ]}
+              groupValue={groupBy}
+              onGroupChange={(v) => setGroupBy(v as 'CATEGORIA' | 'STATUS' | 'UNIDADE' | 'NENHUM')}
+              groupOptions={[
+                { value: 'CATEGORIA', label: 'Categoria' },
+                { value: 'STATUS', label: 'Status' },
+                { value: 'UNIDADE', label: 'Unidade' },
+                { value: 'NENHUM', label: 'Sem Agrupamento' }
+              ]}
+              hasActiveFilters={hasActiveFilters}
+              onResetFilters={handleResetFilters}
+            />
+          </div>
+        ) : (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 w-full md:w-auto min-w-0">
+            <div
+              className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+              title="Agrupar por"
+            >
+              <Layers className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <select
+                value={groupBy}
+                onChange={(e) => setGroupBy(e.target.value as 'CATEGORIA' | 'STATUS' | 'UNIDADE' | 'NENHUM')}
+                aria-label="Agrupar por"
+                className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+              >
+                <option value="CATEGORIA">Categoria</option>
+                <option value="STATUS">Status</option>
+                <option value="UNIDADE">Unidade</option>
+                <option value="NENHUM">Sem Agrupamento</option>
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            {hideCategoria && (
+              <div
+                className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+                title="Categoria"
+              >
+                <Filter className={`w-3.5 h-3.5 shrink-0 ${selectedCategory !== 'TODAS' ? 'text-blue-600' : 'text-slate-500'}`} />
+                <select
+                  value={selectedCategory}
+                  onChange={(e) => setSelectedCategory(e.target.value)}
+                  aria-label="Filtrar Categoria"
+                  className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+                >
+                  <option value="TODAS">Todas as Categorias</option>
+                  {categories.filter(c => c.ativo).map(cat => (
+                    <option key={cat.id} value={cat.id}>{cat.nome}</option>
+                  ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+              </div>
+            )}
+
+            {hideStatus && (
+              <div
+                className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+                title="Status"
+              >
+                <Filter className={`w-3.5 h-3.5 shrink-0 ${statusFilter !== 'TODOS' ? 'text-blue-600' : 'text-slate-500'}`} />
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as 'TODOS' | 'ATIVOS' | 'INATIVOS')}
+                  aria-label="Filtrar Status"
+                  className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+                >
+                  <option value="TODOS">Todos Status</option>
+                  <option value="ATIVOS">Ativos</option>
+                  <option value="INATIVOS">Inativos</option>
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+              </div>
+            )}
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                title="Limpar filtros"
+                className="inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Limpar filtros</span>
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 w-full md:flex-1 md:min-w-[140px] md:max-w-xs">
           <SearchInput
@@ -561,13 +664,120 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
           <table className="w-full text-left border-collapse">
               <thead className="sticky top-0 z-10 bg-slate-50/95 border-b border-slate-200 text-[11px] font-mono uppercase tracking-wider text-slate-500">
                 <tr>
-                  <th className="py-3 px-4 font-semibold">SKU</th>
-                  <th className="py-3 px-4 font-semibold">Produto</th>
-                  {!hideCategoria && <th className="py-3 px-4 font-semibold">Categoria</th>}
-                  <th className="py-3 px-4 font-semibold">Cardápios</th>
-                  <th className="py-3 px-4 font-semibold text-right">Preço Unitário</th>
-                  <th className="py-3 px-4 font-semibold text-center">Tempo Prep.</th>
-                  {!hideStatus && <th className="py-3 px-4 font-semibold text-center">Status</th>}
+                  <th className="py-3 px-4 font-semibold">
+                    <ColumnFilterSortHeader
+                      label="SKU"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'SKU_ASC', label: 'SKU (A-Z)', direction: 'asc' },
+                        { value: 'SKU_DESC', label: 'SKU (Z-A)', direction: 'desc' },
+                      ]}
+                    />
+                  </th>
+                  <th className="py-3 px-4 font-semibold">
+                    <ColumnFilterSortHeader
+                      label="Produto"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'NOME_ASC', label: 'Nome (A-Z)', direction: 'asc' },
+                        { value: 'NOME_DESC', label: 'Nome (Z-A)', direction: 'desc' },
+                      ]}
+                      searchValue={searchTerm}
+                      searchPlaceholder="Nome ou SKU..."
+                      onSearchChange={setSearchTerm}
+                    />
+                  </th>
+                  {!hideCategoria && (
+                    <th className="py-3 px-4 font-semibold">
+                      <ColumnFilterSortHeader
+                        label="Categoria"
+                        sortValue={sortBy}
+                        onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                        sortOptions={[
+                          { value: 'CATEGORIA_ASC', label: 'Categoria (A-Z)', direction: 'asc' },
+                          { value: 'CATEGORIA_DESC', label: 'Categoria (Z-A)', direction: 'desc' },
+                        ]}
+                        filterTitle="Categoria"
+                        filterValue={selectedCategory}
+                        filterDefaultValue="TODAS"
+                        onFilterChange={setSelectedCategory}
+                        filterOptions={[
+                          { value: 'TODAS', label: 'Todas as Categorias' },
+                          ...categories.filter(c => c.ativo).map(cat => ({ value: cat.id, label: cat.nome })),
+                        ]}
+                      />
+                    </th>
+                  )}
+                  <th className="py-3 px-4 font-semibold">
+                    <ColumnFilterSortHeader
+                      label="Cardápios"
+                      sortValue={sortBy}
+                      filterTitle="Cardápio"
+                      filterValue={menuFilter}
+                      onFilterChange={setMenuFilter}
+                      filterOptions={[
+                        { value: 'TODOS', label: 'Todos Cardápios' },
+                        { value: 'VISIVEL_ALGUM', label: 'Visível em Algum' },
+                        { value: 'OCULTO', label: 'Oculto em Todos' },
+                        ...units.filter(u => u.ativo).map(u => ({
+                          value: `UNIT::${u.id}`,
+                          label: `Unidade: ${u.nome}`,
+                        })),
+                        ...digitalMenus.filter(m => m.ativo).map(m => ({
+                          value: `MENU::${m.id}`,
+                          label: `Cardápio: ${m.nome}`,
+                        })),
+                      ]}
+                    />
+                  </th>
+                  <th className="py-3 px-4 font-semibold text-right">
+                    <ColumnFilterSortHeader
+                      label="Preço Unitário"
+                      align="right"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'PRECO_ASC', label: 'Menor Preço ↑', direction: 'asc' },
+                        { value: 'PRECO_DESC', label: 'Maior Preço ↓', direction: 'desc' },
+                      ]}
+                    />
+                  </th>
+                  <th className="py-3 px-4 font-semibold text-center">
+                    <ColumnFilterSortHeader
+                      label="Tempo Prep."
+                      align="center"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'TEMPO_ASC', label: 'Menor Tempo ↑', direction: 'asc' },
+                        { value: 'TEMPO_DESC', label: 'Maior Tempo ↓', direction: 'desc' },
+                      ]}
+                    />
+                  </th>
+                  {!hideStatus && (
+                    <th className="py-3 px-4 font-semibold text-center">
+                      <ColumnFilterSortHeader
+                        label="Status"
+                        align="center"
+                        sortValue={sortBy}
+                        onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                        sortOptions={[
+                          { value: 'STATUS_ASC', label: 'Ativos primeiro', direction: 'asc' },
+                          { value: 'STATUS_DESC', label: 'Inativos primeiro', direction: 'desc' },
+                        ]}
+                        filterTitle="Status"
+                        filterValue={statusFilter}
+                        onFilterChange={(v) => setStatusFilter(v as 'TODOS' | 'ATIVOS' | 'INATIVOS')}
+                        filterOptions={[
+                          { value: 'TODOS', label: 'Todos Status' },
+                          { value: 'ATIVOS', label: 'Ativos' },
+                          { value: 'INATIVOS', label: 'Inativos' },
+                        ]}
+                      />
+                    </th>
+                  )}
                   <th className="py-3 px-4 font-semibold text-right print:hidden">Ações</th>
                 </tr>
               </thead>

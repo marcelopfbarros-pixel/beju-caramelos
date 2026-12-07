@@ -100,6 +100,7 @@ import {
   getWhatsAppAutomationSettings,
   isPixPaymentPending,
   normalizePhoneForWhatsApp,
+  openWhatsAppUrl,
   resolveOrderPixKey,
   resolveOrderUnit,
   formatUnitAddress,
@@ -127,6 +128,7 @@ interface RightBarProps {
   lowStockCount: number;
   revenueGoals?: MonthlyRevenueGoals;
   userRole?: UserRole;
+  allowedScreens?: ScreenId[];
   currentScreen?: ScreenId;
   onNavigate?: (screen: ScreenId) => void;
   onNavigateToPedidosFilter?: (filter: { status: string; expandGroups?: boolean; searchTerm?: string }) => void;
@@ -157,6 +159,7 @@ export const RightBar: React.FC<RightBarProps> = ({
   lowStockCount,
   revenueGoals = {},
   userRole = 'ADMIN',
+  allowedScreens,
   currentScreen = 'pedidos',
   onNavigate,
   onNavigateToPedidosFilter,
@@ -720,7 +723,7 @@ export const RightBar: React.FC<RightBarProps> = ({
         {activeTab === 'INDICADORES' && (
           <div className="space-y-3">
             {/* 1. Card de Metas no TOPO (ADMIN e GERENTE) */}
-            {canViewFinancials(userRole) && (
+            {canViewFinancials(userRole, allowedScreens) && (
               <div className="rounded-xl border border-blue-200 bg-gradient-to-br from-blue-50 to-sky-50/80 shadow-2xs overflow-hidden">
                 <button
                   type="button"
@@ -927,7 +930,7 @@ export const RightBar: React.FC<RightBarProps> = ({
                 <div className="p-2.5 border-t border-emerald-200/70">
                   <div className="grid grid-cols-2 gap-2">
               {/* KPI 1: Faturamento (ADMIN e GERENTE) */}
-              {canViewFinancials(userRole) && (
+              {canViewFinancials(userRole, allowedScreens) && (
                 <button
                   type="button"
                   onClick={() => onNavigate?.('pedidos')}
@@ -945,7 +948,7 @@ export const RightBar: React.FC<RightBarProps> = ({
               )}
 
               {/* KPI 2: A Receber (ADMIN e GERENTE) */}
-              {canViewFinancials(userRole) && (
+              {canViewFinancials(userRole, allowedScreens) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1115,7 +1118,7 @@ export const RightBar: React.FC<RightBarProps> = ({
             </div>
 
             {/* 2B. Card de Bonificações (ADMIN e GERENTE) */}
-            {canViewFinancials(userRole) && (
+            {canViewFinancials(userRole, allowedScreens) && (
               <div className="rounded-xl border border-purple-200 bg-gradient-to-br from-purple-50 to-fuchsia-50/70 shadow-2xs overflow-hidden">
                 <button
                   type="button"
@@ -1207,7 +1210,7 @@ export const RightBar: React.FC<RightBarProps> = ({
               units={units}
               financialRecords={financialRecords}
               financialChannels={financialChannels}
-              canViewFinancials={canViewFinancials(userRole)}
+              canViewFinancials={canViewFinancials(userRole, allowedScreens)}
               isRegionExpanded={expandedIndicator === 'REGIAO'}
               onToggleRegion={() => toggleIndicator('REGIAO')}
               isProductExpanded={expandedIndicator === 'PRODUTO'}
@@ -1778,7 +1781,7 @@ export const RightBar: React.FC<RightBarProps> = ({
             })()}
 
             {/* Card 2b: Conciliação (Prévia por Unidade) */}
-            {canViewFinancials(userRole) && (
+            {canViewFinancials(userRole, allowedScreens) && (
               <div className="rounded-xl border-2 border-emerald-500 bg-emerald-50/60 shadow-2xs overflow-hidden">
                 <button
                   type="button"
@@ -2995,8 +2998,7 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
   const handleShareRouteWhatsapp = () => {
     const msg = buildWhatsappRouteMessage();
     navigator.clipboard.writeText(msg);
-    const waUrl = `https://wa.me/?text=${encodeURIComponent(msg)}`;
-    window.open(waUrl, '_blank', 'noopener,noreferrer');
+    openWhatsAppUrl(undefined, msg);
   };
 
   const handleOpenGoogleMapsPopup = () => {
@@ -3099,8 +3101,7 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
     }
 
     const msg = `${buildWhatsappRouteMessage(deliveriesToExport)}\n\n📄 *O PDF com a tabela de entregas (${fileName}) foi baixado para envio ao entregador!*`;
-    const waUrl = `https://wa.me/?text=${encodeURIComponent(msg)}`;
-    window.open(waUrl, '_blank', 'noopener,noreferrer');
+    openWhatsAppUrl(undefined, msg);
   };
 
   return (

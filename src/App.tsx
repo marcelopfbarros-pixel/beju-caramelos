@@ -5,7 +5,20 @@ import { LandingScreen } from './components/LandingScreen';
 import { TutorialOverlay } from './components/TutorialOverlay';
 import { ButterflyFlight } from './components/ButterflyFlight';
 import { PrincessWalk } from './components/PrincessWalk';
-import { canAccessScreen, canViewFinancials, getDefaultScreenForRole } from './utils/permissions';
+import { canAccessCrm, canAccessScreen, canDisableUserConfiguracoes, canDisableUserCrm, canViewFinancials, getDefaultScreenForRole } from './utils/permissions';
+import {
+  CRM_PROSPECCAO_CONFIG_KEY,
+  CRM_REGUAS_CONFIG_KEY,
+  CRM_STAGES_CONFIG_KEY,
+  DEFAULT_CRM_PROSPECCAO_CONFIG,
+  DEFAULT_CRM_REGUAS_CONFIG,
+  DEFAULT_CRM_STAGES,
+  FIXED_STAGE_NEW,
+  FIXED_STAGE_WON,
+  normalizeCrmProspeccaoConfig,
+  normalizeCrmReguasConfig,
+  normalizeCrmStagesConfig,
+} from './utils/crmEngine';
 import {
   DEFAULT_FINANCIAL_PAYMENT_CHANNELS,
   isEntryBonificado,
@@ -96,7 +109,15 @@ import {
   ActivityNoticeSeverity,
   ActivityNoticeType,
   DatabaseEnvironment,
-  DeliveryFeeZone
+  DeliveryFeeZone,
+  CrmLead,
+  CrmInteraction,
+  CrmStageConfig,
+  CrmReguasConfig,
+  CrmProspect,
+  CrmProspectQueueItem,
+  CrmProspectQueueStatus,
+  CrmProspeccaoConfig,
 } from './types';
 import {
   DATABASE_ENV_CONFIG_KEY,
@@ -134,6 +155,42 @@ export const App: React.FC = () => {
   const [financialRecords, setFinancialRecords] = useState<OrderFinancialRecord[]>(() =>
     SupabaseService.isConfigured() ? [] : AppStorage.getOrderFinancialRecords()
   );
+  const [crmLeads, setCrmLeads] = useState<CrmLead[]>(() =>
+    SupabaseService.isConfigured() ? [] : AppStorage.getCrmLeads()
+  );
+  const [crmInteractions, setCrmInteractions] = useState<CrmInteraction[]>(() =>
+    SupabaseService.isConfigured() ? [] : AppStorage.getCrmInteractions()
+  );
+  const [crmStagesConfig, setCrmStagesConfig] = useState<CrmStageConfig[]>(() =>
+    DEFAULT_CRM_STAGES.map(s => ({ ...s }))
+  );
+  const [crmReguasConfig, setCrmReguasConfig] = useState<CrmReguasConfig>(() => ({
+    ...DEFAULT_CRM_REGUAS_CONFIG,
+    playbooks: DEFAULT_CRM_REGUAS_CONFIG.playbooks.map(p => ({ ...p })),
+  }));
+  const [crmProspects, setCrmProspects] = useState<CrmProspect[]>(() =>
+    SupabaseService.isConfigured() ? [] : AppStorage.getCrmProspects()
+  );
+  const [crmProspectQueue, setCrmProspectQueue] = useState<CrmProspectQueueItem[]>(() =>
+    SupabaseService.isConfigured() ? [] : AppStorage.getCrmProspectQueue()
+  );
+  const [crmProspeccaoConfig, setCrmProspeccaoConfig] = useState<CrmProspeccaoConfig>(() => ({
+    ...DEFAULT_CRM_PROSPECCAO_CONFIG,
+    templates: DEFAULT_CRM_PROSPECCAO_CONFIG.templates.map(t => ({ ...t })),
+  }));
+  const [clientesTabRequest, setClientesTabRequest] = useState<{
+    tab: 'BASE' | 'KANBAN' | 'REGUAS' | 'ROI';
+    nonce: number;
+  } | null>(null);
+  const [pedidosPrefillRequest, setPedidosPrefillRequest] = useState<{
+    sourceLeadId: string;
+    clienteNome: string;
+    clienteTelefone: string;
+    unidadeOrigemId: string;
+    dataEvento?: string;
+    observacoes?: string;
+    nonce: number;
+  } | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile>(() => AppStorage.getGuestUserProfile());
   const [revenueGoals, setRevenueGoals] = useState<MonthlyRevenueGoals>(() => {
     if (SupabaseService.isConfigured()) return {};
@@ -565,6 +622,10 @@ export const App: React.FC = () => {
         u => u.email.toLowerCase() === activeOperatorEmail
       );
       const resolvedOperatorRole = matchedFetchedUser?.role || storedProfile.role;
+      const resolvedCrmAllowed = canAccessCrm({
+        role: resolvedOperatorRole,
+        crmHabilitado: matchedFetchedUser?.crmHabilitado ?? storedProfile.crmHabilitado,
+      });
 
       if (canViewFinancials(resolvedOperatorRole)) {
         try {
@@ -579,6 +640,43 @@ export const App: React.FC = () => {
         } catch (finErr) {
           console.warn('Falha ao carregar dados financeiros do Supabase:', finErr);
         }
+      }
+
+      // 9c. Fetch CRM (Funil, Interações, Prospecção & Configurações) apenas quando permitido ao operador
+      if (resolvedCrmAllowed) {
+        try {
+          const [
+            fetchedLeads,
+            fetchedInteractions,
+            fetchedProspects,
+            fetchedProspectQueue,
+            dbStages,
+            dbReguas,
+            dbProspeccao,
+          ] = await Promise.all([
+            SupabaseService.getCrmLeads(),
+            SupabaseService.getCrmInteractions(),
+            SupabaseService.getCrmProspects(),
+            SupabaseService.getCrmProspectQueue(),
+            SupabaseService.getAppConfig<unknown>(CRM_STAGES_CONFIG_KEY).catch(() => null),
+            SupabaseService.getAppConfig<unknown>(CRM_REGUAS_CONFIG_KEY).catch(() => null),
+            SupabaseService.getAppConfig<unknown>(CRM_PROSPECCAO_CONFIG_KEY).catch(() => null),
+          ]);
+          setCrmLeads(fetchedLeads);
+          setCrmInteractions(fetchedInteractions);
+          setCrmProspects(fetchedProspects);
+          setCrmProspectQueue(fetchedProspectQueue);
+          if (dbStages) setCrmStagesConfig(normalizeCrmStagesConfig(dbStages));
+          if (dbReguas) setCrmReguasConfig(normalizeCrmReguasConfig(dbReguas));
+          if (dbProspeccao) setCrmProspeccaoConfig(normalizeCrmProspeccaoConfig(dbProspeccao));
+        } catch (crmErr) {
+          console.warn('Falha ao carregar dados do CRM do Supabase:', crmErr);
+        }
+      } else {
+        setCrmLeads([]);
+        setCrmInteractions([]);
+        setCrmProspects([]);
+        setCrmProspectQueue([]);
       }
 
       // 10. Sync Shared App Configurations & Delivery Fee Zones
@@ -756,6 +854,18 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!SupabaseService.isConfigured()) AppStorage.saveOrderFinancialRecords(financialRecords);
   }, [financialRecords]);
+  useEffect(() => {
+    if (!SupabaseService.isConfigured()) AppStorage.saveCrmLeads(crmLeads);
+  }, [crmLeads]);
+  useEffect(() => {
+    if (!SupabaseService.isConfigured()) AppStorage.saveCrmInteractions(crmInteractions);
+  }, [crmInteractions]);
+  useEffect(() => {
+    if (!SupabaseService.isConfigured()) AppStorage.saveCrmProspects(crmProspects);
+  }, [crmProspects]);
+  useEffect(() => {
+    if (!SupabaseService.isConfigured()) AppStorage.saveCrmProspectQueue(crmProspectQueue);
+  }, [crmProspectQueue]);
   useEffect(() => {
     if (!SupabaseService.isConfigured() && isOperatorAuthenticated && userProfile.email) {
       AppStorage.saveUserProfile(userProfile);
@@ -1089,10 +1199,12 @@ export const App: React.FC = () => {
     }
 
     // 2. Persist to Supabase
+    let persistedOrder: Order = newOrder;
     if (isSupabaseOnline) {
       savingOrderLockRef.current = true;
       try {
         const saved = await SupabaseService.saveOrder(newOrder);
+        persistedOrder = saved;
         setOrders(prev =>
           prev.map(o =>
             o.id === newOrder.id || o.numeroPedido === saved.numeroPedido ? saved : o
@@ -1117,6 +1229,48 @@ export const App: React.FC = () => {
         setTimeout(() => {
           savingOrderLockRef.current = false;
         }, 600);
+      }
+    }
+
+    if (options?.sourceLeadId) {
+      const sourceLead = crmLeads.find(l => l.id === options.sourceLeadId);
+      if (sourceLead) {
+        const orderPhoneKey = normalizePhoneForWhatsApp(persistedOrder.clienteTelefone || '');
+        const matchedCustomer =
+          customers.find(c => c.id === sourceLead.clienteId) ||
+          customers.find(c => normalizePhoneForWhatsApp(c.telefone) === orderPhoneKey);
+        let linkedCustomerId = matchedCustomer?.id;
+        if (!linkedCustomerId) {
+          const newCust: Customer = {
+            id: `cli-${Date.now()}`,
+            nome: persistedOrder.clienteNome || sourceLead.clienteNome,
+            telefone: persistedOrder.clienteTelefone || sourceLead.clienteTelefone,
+            endereco: persistedOrder.enderecoEntrega || persistedOrder.clienteEndereco || '',
+            createdAt: new Date().toISOString(),
+          };
+          if (isSupabaseOnline) {
+            try {
+              const savedCust = await SupabaseService.saveCustomer(newCust);
+              linkedCustomerId = savedCust.id;
+              setCustomers(prev => (prev.some(c => c.id === savedCust.id) ? prev : [...prev, savedCust]));
+            } catch {
+              linkedCustomerId = newCust.id;
+            }
+          } else {
+            linkedCustomerId = newCust.id;
+          }
+        }
+        const nowIso = new Date().toISOString();
+        const isOrderConfirmedForClose =
+          persistedOrder.status !== 'PENDENTE' && persistedOrder.status !== 'CANCELADO';
+        await handleSaveCrmLead({
+          ...sourceLead,
+          clienteId: linkedCustomerId,
+          etapa: isOrderConfirmedForClose ? FIXED_STAGE_WON : sourceLead.etapa,
+          pedidoConvertidoId: persistedOrder.id,
+          ultimoContatoEm: nowIso,
+          updatedAt: nowIso,
+        });
       }
     } else {
       if (waCfg && waCfg.apiEnabled && waCfg.apiEndpointUrl.trim()) {
@@ -1425,7 +1579,38 @@ export const App: React.FC = () => {
     if (data.users && data.users.length > 0) setUsers(data.users);
     if (data.financialChannels && data.financialChannels.length > 0) setFinancialChannels(data.financialChannels);
     if (data.financialRecords && data.financialRecords.length > 0) setFinancialRecords(data.financialRecords);
+    if (data.crmLeads && data.crmLeads.length > 0) setCrmLeads(data.crmLeads);
+    if (data.crmInteractions && data.crmInteractions.length > 0) setCrmInteractions(data.crmInteractions);
+    if (data.crmProspects && data.crmProspects.length > 0) setCrmProspects(data.crmProspects);
+    if (data.crmProspectQueue && data.crmProspectQueue.length > 0) setCrmProspectQueue(data.crmProspectQueue);
     if (data.appConfigs) {
+      if (data.appConfigs[CRM_STAGES_CONFIG_KEY]) {
+        const normalizedStages = normalizeCrmStagesConfig(data.appConfigs[CRM_STAGES_CONFIG_KEY]);
+        setCrmStagesConfig(normalizedStages);
+        if (isSupabaseOnline) {
+          void SupabaseService.saveAppConfig(CRM_STAGES_CONFIG_KEY, normalizedStages).catch(err =>
+            console.warn('Falha ao restaurar estágios do CRM:', err)
+          );
+        }
+      }
+      if (data.appConfigs[CRM_REGUAS_CONFIG_KEY]) {
+        const normalizedReguas = normalizeCrmReguasConfig(data.appConfigs[CRM_REGUAS_CONFIG_KEY]);
+        setCrmReguasConfig(normalizedReguas);
+        if (isSupabaseOnline) {
+          void SupabaseService.saveAppConfig(CRM_REGUAS_CONFIG_KEY, normalizedReguas).catch(err =>
+            console.warn('Falha ao restaurar regras do CRM:', err)
+          );
+        }
+      }
+      if (data.appConfigs[CRM_PROSPECCAO_CONFIG_KEY]) {
+        const normalizedProspeccao = normalizeCrmProspeccaoConfig(data.appConfigs[CRM_PROSPECCAO_CONFIG_KEY]);
+        setCrmProspeccaoConfig(normalizedProspeccao);
+        if (isSupabaseOnline) {
+          void SupabaseService.saveAppConfig(CRM_PROSPECCAO_CONFIG_KEY, normalizedProspeccao).catch(err =>
+            console.warn('Falha ao restaurar config de prospecção do CRM:', err)
+          );
+        }
+      }
       if (data.appConfigs.revenue_goals && typeof data.appConfigs.revenue_goals === 'object') {
         handleSaveRevenueGoals(data.appConfigs.revenue_goals as MonthlyRevenueGoals);
       }
@@ -1629,6 +1814,20 @@ export const App: React.FC = () => {
 
   const handleToggleUserActive = async (userIdOrEmail: string, ativo: boolean) => {
     const targetUser = users.find(u => u.id === userIdOrEmail || u.email === userIdOrEmail);
+    if (
+      !ativo &&
+      targetUser &&
+      targetUser.role === 'ADMIN' &&
+      targetUser.crmHabilitado !== false &&
+      !canDisableUserCrm(targetUser, users)
+    ) {
+      alert('Pelo menos um administrador ativo deve manter acesso ao CRM.');
+      return;
+    }
+    if (!ativo && targetUser && !canDisableUserConfiguracoes(targetUser, users)) {
+      alert('Pelo menos um administrador ativo deve manter acesso à tela de Configurações.');
+      return;
+    }
     setUsers(prev => {
       const next = prev.map(u => (u.id === userIdOrEmail || u.email === userIdOrEmail ? { ...u, ativo } : u));
       if (!SupabaseService.isConfigured()) {
@@ -1652,6 +1851,37 @@ export const App: React.FC = () => {
         await SupabaseService.toggleUserActive(userIdOrEmail, ativo);
       } catch (err) {
         console.error('Erro ao alterar status do usuário no BD:', err);
+      }
+    }
+  };
+
+  const handleToggleUserCrm = async (userIdOrEmail: string, crmHabilitado: boolean) => {
+    const targetUser = users.find(u => u.id === userIdOrEmail || u.email === userIdOrEmail);
+    if (!crmHabilitado && targetUser && !canDisableUserCrm(targetUser, users)) {
+      alert('Pelo menos um administrador ativo deve manter acesso ao CRM.');
+      return;
+    }
+
+    const previousUsers = users;
+    setUsers(prev => {
+      const next = prev.map(u => {
+        if (u.id !== userIdOrEmail && u.email !== userIdOrEmail) return u;
+        const nextVal = u.role === 'CONFEITEIRO' ? false : crmHabilitado;
+        return { ...u, crmHabilitado: nextVal };
+      });
+      if (!SupabaseService.isConfigured()) {
+        AppStorage.saveUsers(next);
+      }
+      return next;
+    });
+
+    if (isSupabaseOnline) {
+      try {
+        await SupabaseService.toggleUserCrm(userIdOrEmail, crmHabilitado);
+      } catch (err: any) {
+        console.error('Erro ao alterar acesso ao CRM do usuário no BD:', err);
+        setUsers(previousUsers);
+        alert(err?.message || 'Não foi possível alterar o acesso ao CRM.');
       }
     }
   };
@@ -1900,6 +2130,369 @@ export const App: React.FC = () => {
     }
   };
 
+  // Handlers for CRM (Leads, Interactions & Config)
+  const handleSaveCrmLead = async (lead: CrmLead): Promise<CrmLead | void> => {
+    setCrmLeads(prev => {
+      const exists = prev.some(l => l.id === lead.id);
+      return exists ? prev.map(l => (l.id === lead.id ? lead : l)) : [lead, ...prev];
+    });
+    if (isSupabaseOnline) {
+      try {
+        const saved = await SupabaseService.saveCrmLead(lead);
+        setCrmLeads(prev => prev.map(l => (l.id === lead.id || l.id === saved.id ? saved : l)));
+        return saved;
+      } catch (err) {
+        console.error('Erro ao salvar oportunidade CRM no Supabase:', err);
+      }
+    }
+    return lead;
+  };
+
+  const handleDeleteCrmLead = async (leadId: string) => {
+    setCrmLeads(prev => prev.filter(l => l.id !== leadId));
+    if (isSupabaseOnline) {
+      try {
+        await SupabaseService.deleteCrmLead(leadId);
+      } catch (err) {
+        console.error('Erro ao excluir oportunidade CRM no Supabase:', err);
+      }
+    }
+  };
+
+  const handleSaveCrmInteraction = async (interaction: CrmInteraction): Promise<CrmInteraction | void> => {
+    setCrmInteractions(prev => {
+      const exists = prev.some(i => i.id === interaction.id);
+      return exists ? prev.map(i => (i.id === interaction.id ? interaction : i)) : [interaction, ...prev];
+    });
+    if (isSupabaseOnline) {
+      try {
+        const saved = await SupabaseService.saveCrmInteraction(interaction);
+        setCrmInteractions(prev =>
+          prev.map(i => (i.id === interaction.id || i.id === saved.id ? saved : i))
+        );
+        return saved;
+      } catch (err) {
+        console.error('Erro ao salvar interação CRM no Supabase:', err);
+      }
+    }
+    return interaction;
+  };
+
+  const handleDeleteCrmInteraction = async (interactionId: string) => {
+    const previous = crmInteractions;
+    setCrmInteractions(prev => prev.filter(i => i.id !== interactionId));
+    if (isSupabaseOnline) {
+      try {
+        await SupabaseService.deleteCrmInteraction(interactionId);
+      } catch (err) {
+        console.error('Erro ao excluir interação CRM no Supabase:', err);
+        setCrmInteractions(previous);
+        alert('Não foi possível excluir o registro de contato. Apenas administradores têm permissão.');
+      }
+    }
+  };
+
+  const handleSaveCrmStages = (stages: CrmStageConfig[], migrateFromStageKeys: string[] = []) => {
+    const normalized = normalizeCrmStagesConfig(stages);
+    setCrmStagesConfig(normalized);
+    if (isSupabaseOnline) {
+      void SupabaseService.saveAppConfig(CRM_STAGES_CONFIG_KEY, normalized).catch(err =>
+        console.warn('Falha ao salvar estágios do CRM na nuvem:', err)
+      );
+    }
+    if (migrateFromStageKeys.length > 0) {
+      const migrateSet = new Set(migrateFromStageKeys);
+      const affected = crmLeads.filter(l => migrateSet.has(l.etapa));
+      for (const lead of affected) {
+        void handleSaveCrmLead({
+          ...lead,
+          etapa: FIXED_STAGE_NEW,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+  };
+
+  const handleSaveCrmReguas = (config: CrmReguasConfig) => {
+    const normalized = normalizeCrmReguasConfig(config);
+    setCrmReguasConfig(normalized);
+    if (isSupabaseOnline) {
+      void SupabaseService.saveAppConfig(CRM_REGUAS_CONFIG_KEY, normalized).catch(err =>
+        console.warn('Falha ao salvar regras do CRM na nuvem:', err)
+      );
+    }
+  };
+
+  const handleSaveCrmProspeccaoConfig = (config: CrmProspeccaoConfig) => {
+    const normalized = normalizeCrmProspeccaoConfig(config);
+    setCrmProspeccaoConfig(normalized);
+    if (isSupabaseOnline) {
+      void SupabaseService.saveAppConfig(CRM_PROSPECCAO_CONFIG_KEY, normalized).catch(err =>
+        console.warn('Falha ao salvar configuração de prospecção na nuvem:', err)
+      );
+    }
+  };
+
+  const handleBulkImportProspects = async (
+    rows: Array<Omit<CrmProspect, 'id' | 'createdAt' | 'updatedAt'>>,
+    options?: { overwriteDuplicates?: boolean }
+  ) => {
+    if (rows.length === 0) return;
+    if (isSupabaseOnline) {
+      const fresh = await SupabaseService.bulkInsertCrmProspects(rows, options);
+      setCrmProspects(fresh);
+    } else {
+      const nowIso = new Date().toISOString();
+      setCrmProspects(prev => {
+        const byPhone = new Map(prev.map(p => [p.telefoneNormalizado, p]));
+        rows.forEach((r, i) => {
+          const existing = byPhone.get(r.telefoneNormalizado);
+          if (existing) {
+            if (options?.overwriteDuplicates) {
+              byPhone.set(r.telefoneNormalizado, {
+                ...existing,
+                ...r,
+                updatedAt: nowIso,
+              });
+            }
+          } else {
+            byPhone.set(r.telefoneNormalizado, {
+              ...r,
+              id: `prosp-${Date.now()}-${i}`,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+          }
+        });
+        return Array.from(byPhone.values());
+      });
+    }
+  };
+
+  const handleSaveCrmProspect = async (prospect: CrmProspect): Promise<CrmProspect | void> => {
+    setCrmProspects(prev => {
+      const exists = prev.some(p => p.id === prospect.id);
+      return exists ? prev.map(p => (p.id === prospect.id ? prospect : p)) : [prospect, ...prev];
+    });
+    if (isSupabaseOnline) {
+      try {
+        const saved = await SupabaseService.saveCrmProspect(prospect);
+        setCrmProspects(prev => prev.map(p => (p.id === prospect.id || p.id === saved.id ? saved : p)));
+        return saved;
+      } catch (err) {
+        console.error('Erro ao salvar prospect no Supabase:', err);
+      }
+    }
+    return prospect;
+  };
+
+  const handleDeleteCrmProspect = async (prospectId: string) => {
+    setCrmProspects(prev => prev.filter(p => p.id !== prospectId));
+    setCrmProspectQueue(prev => prev.filter(q => q.prospectId !== prospectId));
+    if (isSupabaseOnline) {
+      try {
+        await SupabaseService.deleteCrmProspect(prospectId);
+      } catch (err) {
+        console.error('Erro ao excluir prospect do Supabase:', err);
+      }
+    }
+  };
+
+  const handleBulkDeleteCrmProspects = async (prospectIds: string[]) => {
+    if (prospectIds.length === 0) return;
+    const idSet = new Set(prospectIds);
+    setCrmProspects(prev => prev.filter(p => !idSet.has(p.id)));
+    setCrmProspectQueue(prev => prev.filter(q => !idSet.has(q.prospectId)));
+    if (isSupabaseOnline) {
+      try {
+        await SupabaseService.bulkDeleteCrmProspects(prospectIds);
+      } catch (err) {
+        console.error('Erro ao excluir prospects em lote do Supabase:', err);
+      }
+    }
+  };
+
+  const handleEnqueueProspectBatch = async (
+    items: Array<Omit<CrmProspectQueueItem, 'id' | 'createdAt'>>,
+    updatedProspects: CrmProspect[]
+  ) => {
+    if (isSupabaseOnline) {
+      const inserted = await SupabaseService.enqueueCrmProspectBatch(items);
+      setCrmProspectQueue(prev =>
+        [...prev, ...inserted].sort(
+          (a, b) => new Date(a.agendadoPara).getTime() - new Date(b.agendadoPara).getTime()
+        )
+      );
+      await Promise.all(updatedProspects.map(p => handleSaveCrmProspect(p)));
+    } else {
+      const nowIso = new Date().toISOString();
+      const created: CrmProspectQueueItem[] = items.map((item, i) => ({
+        ...item,
+        id: `pfila-${Date.now()}-${i}`,
+        createdAt: nowIso,
+      }));
+      setCrmProspectQueue(prev =>
+        [...prev, ...created].sort(
+          (a, b) => new Date(a.agendadoPara).getTime() - new Date(b.agendadoPara).getTime()
+        )
+      );
+      const updatedMap = new Map(updatedProspects.map(p => [p.id, p]));
+      setCrmProspects(prev => prev.map(p => updatedMap.get(p.id) || p));
+    }
+  };
+
+  const handleUpdateProspectQueueItem = async (
+    item: CrmProspectQueueItem
+  ): Promise<CrmProspectQueueItem | void> => {
+    const sortBySchedule = (list: CrmProspectQueueItem[]) =>
+      [...list].sort(
+        (a, b) => new Date(a.agendadoPara).getTime() - new Date(b.agendadoPara).getTime()
+      );
+    setCrmProspectQueue(prev => sortBySchedule(prev.map(q => (q.id === item.id ? item : q))));
+    if (isSupabaseOnline) {
+      try {
+        const saved = await SupabaseService.updateCrmProspectQueueItem(item);
+        setCrmProspectQueue(prev =>
+          sortBySchedule(prev.map(q => (q.id === item.id || q.id === saved.id ? saved : q)))
+        );
+        return saved;
+      } catch (err) {
+        console.error('Erro ao atualizar fila de prospecção no Supabase:', err);
+      }
+    }
+    return item;
+  };
+
+  const handleBulkUpdateProspectQueueStatus = async (
+    ids: string[],
+    status: CrmProspectQueueStatus
+  ) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    setCrmProspectQueue(prev => prev.map(q => (idSet.has(q.id) ? { ...q, status } : q)));
+    if (isSupabaseOnline) {
+      try {
+        await SupabaseService.bulkUpdateCrmProspectQueueStatus(ids, status);
+      } catch (err) {
+        console.error('Erro ao atualizar status da fila de prospecção:', err);
+      }
+    }
+  };
+
+  const handleDeleteProspectQueueItems = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    setCrmProspectQueue(prev => prev.filter(q => !idSet.has(q.id)));
+    if (isSupabaseOnline) {
+      try {
+        await SupabaseService.deleteCrmProspectQueueItems(ids);
+      } catch (err) {
+        console.error('Erro ao retirar itens da fila de prospecção:', err);
+      }
+    }
+  };
+
+  const handlePromoteProspectToLead = async (prospect: CrmProspect) => {
+    const defaultUnitId =
+      activeUnitId !== 'all' && allowedUnits.some(u => u.id === activeUnitId)
+        ? activeUnitId
+        : allowedUnits[0]?.id || units[0]?.id || '';
+    if (!defaultUnitId) {
+      alert('Nenhuma unidade disponível para criar a oportunidade no Funil.');
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const newLead: CrmLead = {
+      id: `lead-${Date.now()}`,
+      clienteId: prospect.clienteExistenteId,
+      unidadeId: defaultUnitId,
+      titulo: `Prospecção — ${prospect.nome}`,
+      clienteNome: prospect.nome,
+      clienteTelefone: prospect.telefone,
+      origem: 'WHATSAPP',
+      etapa: FIXED_STAGE_NEW,
+      valorEstimado: 0,
+      temperatura: 'MORNO',
+      ultimoContatoEm: prospect.ultimoContatoEm || nowIso,
+      responsavelNome: effectiveUserProfile.nome,
+      observacoes: `Importado via lote "${prospect.loteOrigem}"`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const savedLead = await handleSaveCrmLead(newLead);
+    await handleSaveCrmProspect({
+      ...prospect,
+      status: 'PROMOVIDO',
+      leadConvertidoId: (savedLead && savedLead.id) || newLead.id,
+      updatedAt: nowIso,
+    });
+    setClientesTabRequest({ tab: 'KANBAN', nonce: Date.now() });
+  };
+
+  const handleReturnLeadToProspecting = async (
+    lead: CrmLead,
+    adminEmail: string,
+    adminPin: string
+  ): Promise<void> => {
+    const cleanEmail = adminEmail.trim().toLowerCase();
+    const cleanPin = adminPin.trim();
+    if (!cleanEmail || !/^\d{8}$/.test(cleanPin)) {
+      throw new Error('Informe o e-mail e a senha de 8 dígitos de um administrador.');
+    }
+
+    if (isSupabaseOnline) {
+      await SupabaseService.returnLeadToProspecting(lead.id, cleanEmail, cleanPin);
+      const [freshLeads, freshProspects] = await Promise.all([
+        SupabaseService.getCrmLeads(),
+        SupabaseService.getCrmProspects(),
+      ]);
+      setCrmLeads(freshLeads);
+      setCrmProspects(freshProspects);
+      return;
+    }
+
+    const adminMatch = users.find(
+      u =>
+        u.email.toLowerCase() === cleanEmail &&
+        u.role === 'ADMIN' &&
+        u.ativo !== false &&
+        u.senha === cleanPin
+    );
+    if (!adminMatch) {
+      throw new Error('Aceite de administrador inválido.');
+    }
+
+    const nowIso = new Date().toISOString();
+    setCrmLeads(prev => prev.filter(l => l.id !== lead.id));
+    setCrmProspects(prev => {
+      const normPhone = normalizePhoneForWhatsApp(lead.clienteTelefone || '');
+      const existing = prev.find(
+        p => p.leadConvertidoId === lead.id || (normPhone && p.telefoneNormalizado === normPhone)
+      );
+      if (existing) {
+        return prev.map(p =>
+          p.id === existing.id
+            ? { ...p, status: 'NAO_CONTATADO', leadConvertidoId: undefined, updatedAt: nowIso }
+            : p
+        );
+      }
+      const created: CrmProspect = {
+        id: `prosp-${Date.now()}`,
+        nome: lead.clienteNome,
+        telefone: lead.clienteTelefone,
+        telefoneNormalizado: normPhone || `lead-${lead.id}`,
+        loteOrigem: 'Devolvido do Funil',
+        status: 'NAO_CONTATADO',
+        clienteExistenteId: lead.clienteId,
+        observacoes: lead.observacoes,
+        criadoPor: adminMatch.nome,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      return [created, ...prev];
+    });
+  };
+
   // Controle de Acesso por Usuário (ativo + unidadesPermitidas)
   const activeEmail = (supabaseUser?.email || userProfile.email || '').toLowerCase();
   const matchedUserRecord = users.find(u => u.email.toLowerCase() === activeEmail);
@@ -1912,11 +2505,45 @@ export const App: React.FC = () => {
         avatarUrl: matchedUserRecord.avatarUrl || userProfile.avatarUrl,
         role: matchedUserRecord.role,
         ativo: matchedUserRecord.ativo !== false,
+        crmHabilitado: matchedUserRecord.crmHabilitado,
         senha: matchedUserRecord.senha || userProfile.senha,
         unidadePadraoId: matchedUserRecord.unidadePadraoId || userProfile.unidadePadraoId,
-        unidadesPermitidas: matchedUserRecord.unidadesPermitidas
+        unidadesPermitidas: matchedUserRecord.unidadesPermitidas,
+        telasPermitidas: matchedUserRecord.telasPermitidas
       }
     : userProfile;
+
+  const canAccessCurrentScreen = canAccessScreen(
+    effectiveUserProfile.role,
+    currentScreen,
+    effectiveUserProfile.telasPermitidas
+  );
+
+  const handleNavigateScreen = useCallback(
+    (screen: ScreenId) => {
+      if (canAccessScreen(effectiveUserProfile.role, screen, effectiveUserProfile.telasPermitidas)) {
+        setCurrentScreen(screen);
+      }
+    },
+    [effectiveUserProfile.role, effectiveUserProfile.telasPermitidas]
+  );
+
+  const handleConvertLeadToOrder = (lead: CrmLead) => {
+    if (!canAccessScreen(effectiveUserProfile.role, 'pedidos', effectiveUserProfile.telasPermitidas)) {
+      alert('Seu usuário não tem permissão para acessar a tela de Pedidos.');
+      return;
+    }
+    setPedidosPrefillRequest({
+      sourceLeadId: lead.id,
+      clienteNome: lead.clienteNome,
+      clienteTelefone: lead.clienteTelefone,
+      unidadeOrigemId: lead.unidadeId,
+      dataEvento: lead.dataEvento,
+      observacoes: [lead.titulo, lead.observacoes].filter(Boolean).join(' — '),
+      nonce: Date.now(),
+    });
+    setCurrentScreen('pedidos');
+  };
 
   const handleVerifyCurrentUserPin = useCallback(async (pin: string): Promise<boolean> => {
     if (SupabaseService.isConfigured()) {
@@ -1984,22 +2611,25 @@ export const App: React.FC = () => {
     [allowedStock, activeUnitId]
   );
 
-  // Ensure currentScreen is always allowed for the logged-in user's role, and return from mobile 'painel' screen on desktop resize
+  // Ensure currentScreen is always allowed for the logged-in user's role/custom permissions, and return from mobile 'painel' screen on desktop resize
   useEffect(() => {
-    if (!canAccessScreen(effectiveUserProfile.role, currentScreen)) {
-      setCurrentScreen(getDefaultScreenForRole(effectiveUserProfile.role));
+    if (!canAccessScreen(effectiveUserProfile.role, currentScreen, effectiveUserProfile.telasPermitidas)) {
+      const fallback = getDefaultScreenForRole(effectiveUserProfile.role, effectiveUserProfile.telasPermitidas);
+      if (fallback !== currentScreen) {
+        setCurrentScreen(fallback);
+      }
     }
-  }, [effectiveUserProfile.role, currentScreen]);
+  }, [effectiveUserProfile.role, effectiveUserProfile.telasPermitidas, currentScreen]);
 
   useEffect(() => {
     const handleResize = () => {
       if (window.innerWidth >= 1024 && currentScreen === 'painel') {
-        setCurrentScreen(getDefaultScreenForRole(effectiveUserProfile.role));
+        setCurrentScreen(getDefaultScreenForRole(effectiveUserProfile.role, effectiveUserProfile.telasPermitidas));
       }
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, [currentScreen, effectiveUserProfile.role]);
+  }, [currentScreen, effectiveUserProfile.role, effectiveUserProfile.telasPermitidas]);
 
   // Dynamic navigation badges synced with activeUnitId and live order/stock statuses
   const confirmedOrdersCount = React.useMemo(
@@ -2014,6 +2644,42 @@ export const App: React.FC = () => {
     [effectiveUserProfile.role, financialRecords]
   );
 
+  const crmAllowedForUser = canAccessCrm(effectiveUserProfile);
+
+  useEffect(() => {
+    if (
+      !SupabaseService.isConfigured() ||
+      (!supabaseUser && !isOperatorAuthenticated) ||
+      trackingTokenParam ||
+      !crmAllowedForUser
+    ) {
+      return;
+    }
+
+    const unsubCrm = SupabaseService.subscribeToCrm(() => {
+      Promise.all([
+        SupabaseService.getCrmLeads(),
+        SupabaseService.getCrmInteractions(),
+      ])
+        .then(([freshLeads, freshInteractions]) => {
+          setCrmLeads(freshLeads);
+          setCrmInteractions(freshInteractions);
+        })
+        .catch(console.error);
+    });
+
+    return () => {
+      unsubCrm();
+    };
+  }, [supabaseUser, isOperatorAuthenticated, trackingTokenParam, crmAllowedForUser]);
+
+  const allowedCrmLeads = React.useMemo(() => {
+    if (!crmAllowedForUser) return [];
+    if (effectiveUserProfile.role === 'ADMIN') return crmLeads;
+    const allowedIds = new Set(allowedUnits.map(u => u.id));
+    return crmLeads.filter(l => allowedIds.has(l.unidadeId));
+  }, [crmAllowedForUser, effectiveUserProfile.role, crmLeads, allowedUnits]);
+
   const avisos24h = React.useMemo(
     () =>
       buildAvisosFeed({
@@ -2024,6 +2690,9 @@ export const App: React.FC = () => {
         units: allowedUnits,
         productionOrders,
         financialRecords: avisosFinancialScope,
+        customers,
+        crmLeads: allowedCrmLeads,
+        crmEnabled: crmAllowedForUser,
         window: '24h',
       }),
     [
@@ -2034,6 +2703,9 @@ export const App: React.FC = () => {
       allowedUnits,
       productionOrders,
       avisosFinancialScope,
+      customers,
+      allowedCrmLeads,
+      crmAllowedForUser,
     ]
   );
 
@@ -2047,6 +2719,9 @@ export const App: React.FC = () => {
         units: allowedUnits,
         productionOrders,
         financialRecords: avisosFinancialScope,
+        customers,
+        crmLeads: allowedCrmLeads,
+        crmEnabled: crmAllowedForUser,
         window: '7d',
       }),
     [
@@ -2057,6 +2732,9 @@ export const App: React.FC = () => {
       allowedUnits,
       productionOrders,
       avisosFinancialScope,
+      customers,
+      allowedCrmLeads,
+      crmAllowedForUser,
     ]
   );
 
@@ -2113,7 +2791,10 @@ export const App: React.FC = () => {
   const handleNavigateAviso = useCallback(
     (item: AvisoFeedItem) => {
       handleMarkAvisoRead(item.id);
-      if (item.targetScreen && canAccessScreen(effectiveUserProfile.role, item.targetScreen)) {
+      if (
+        item.targetScreen &&
+        canAccessScreen(effectiveUserProfile.role, item.targetScreen, effectiveUserProfile.telasPermitidas)
+      ) {
         setCurrentScreen(item.targetScreen);
         if (item.targetScreen === 'pedidos' && (item.targetOrderId || item.targetOrderStatus)) {
           setPedidosStatusFilterRequest({
@@ -2123,10 +2804,16 @@ export const App: React.FC = () => {
             nonce: Date.now(),
           });
         }
+        if (item.targetScreen === 'clientes' && item.targetClientesTab) {
+          setClientesTabRequest({
+            tab: item.targetClientesTab,
+            nonce: Date.now(),
+          });
+        }
       }
       setIsAvisosOpen(false);
     },
-    [effectiveUserProfile.role, handleMarkAvisoRead]
+    [effectiveUserProfile.role, effectiveUserProfile.telasPermitidas, handleMarkAvisoRead]
   );
 
   const pendingOrdersByStore = React.useMemo(() => {
@@ -2169,6 +2856,9 @@ export const App: React.FC = () => {
 
   const handleNavigateToPedidosFilter = useCallback(
     (filter: { status: string; expandGroups?: boolean; searchTerm?: string }) => {
+      if (!canAccessScreen(effectiveUserProfile.role, 'pedidos', effectiveUserProfile.telasPermitidas)) {
+        return;
+      }
       setPedidosStatusFilterRequest({
         status: filter.status,
         expandGroups: filter.expandGroups,
@@ -2177,11 +2867,14 @@ export const App: React.FC = () => {
       });
       setCurrentScreen('pedidos');
     },
-    []
+    [effectiveUserProfile.role, effectiveUserProfile.telasPermitidas]
   );
 
   const handleOpenOrderInPedidos = useCallback(
     (order: Order, openEditModal = false) => {
+      if (!canAccessScreen(effectiveUserProfile.role, 'pedidos', effectiveUserProfile.telasPermitidas)) {
+        return;
+      }
       const matchesCurrentUnit =
         activeUnitId === 'all' ||
         order.unidadeOrigemId === activeUnitId ||
@@ -2199,11 +2892,14 @@ export const App: React.FC = () => {
       });
       setCurrentScreen('pedidos');
     },
-    [activeUnitId, allowedUnits.length]
+    [activeUnitId, allowedUnits.length, effectiveUserProfile.role, effectiveUserProfile.telasPermitidas]
   );
 
   const handleOpenCustomerOrdersInPedidos = useCallback(
     (customer: Customer) => {
+      if (!canAccessScreen(effectiveUserProfile.role, 'pedidos', effectiveUserProfile.telasPermitidas)) {
+        return;
+      }
       if (activeUnitId !== 'all' && allowedUnits.length > 1) {
         const normTel = normalizePhoneForWhatsApp(customer.telefone || '');
         const normName = (customer.nome || '').trim().toLowerCase();
@@ -2228,7 +2924,7 @@ export const App: React.FC = () => {
       });
       setCurrentScreen('pedidos');
     },
-    [activeUnitId, allowedUnits.length, allowedOrders]
+    [activeUnitId, allowedUnits.length, allowedOrders, effectiveUserProfile.role, effectiveUserProfile.telasPermitidas]
   );
 
   useEffect(() => {
@@ -2244,7 +2940,10 @@ export const App: React.FC = () => {
 
     if (pendingPromptShownRef.current) return;
     pendingPromptShownRef.current = true;
-    if (totalPendingOrdersForAppOpen > 0) {
+    if (
+      totalPendingOrdersForAppOpen > 0 &&
+      canAccessScreen(effectiveUserProfile.role, 'pedidos', effectiveUserProfile.telasPermitidas)
+    ) {
       setIsPendingOrdersDialogOpen(true);
     }
   }, [
@@ -2252,6 +2951,8 @@ export const App: React.FC = () => {
     supabaseUser,
     isOperatorAuthenticated,
     effectiveUserProfile.ativo,
+    effectiveUserProfile.role,
+    effectiveUserProfile.telasPermitidas,
     totalPendingOrdersForAppOpen
   ]);
 
@@ -2509,7 +3210,7 @@ export const App: React.FC = () => {
         onSelectUnit={setActiveUnitId}
         userProfile={effectiveUserProfile}
         users={users}
-        onOpenSettings={() => setCurrentScreen('configuracoes')}
+        onOpenSettings={() => handleNavigateScreen('configuracoes')}
         isSupabaseOnline={isSupabaseOnline}
         isOperatorAuthenticated={isOperatorAuthenticated}
         supabaseUser={supabaseUser}
@@ -2533,8 +3234,9 @@ export const App: React.FC = () => {
         {/* Column 1: Left Navigation Rail */}
         <Sidebar
           currentScreen={currentScreen}
-          onNavigate={setCurrentScreen}
+          onNavigate={handleNavigateScreen}
           userRole={effectiveUserProfile.role}
+          allowedScreens={effectiveUserProfile.telasPermitidas}
           confirmedOrdersCount={confirmedOrdersCount}
           itemsToProduceCount={itemsToProduceCount}
           lowStockCount={lowStockCount}
@@ -2564,6 +3266,17 @@ export const App: React.FC = () => {
         {/* Column 2: Center Main Content Screen */}
         <main className="flex-1 min-w-0 flex flex-col overflow-hidden">
           <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs font-semibold text-slate-400">Carregando tela...</div>}>
+          {!canAccessCurrentScreen ? (
+            <div className="flex-1 flex items-center justify-center p-6">
+              <div className="max-w-sm w-full bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-2 shadow-xs">
+                <h2 className="text-sm font-bold text-slate-900">Sem acesso a esta tela</h2>
+                <p className="text-xs text-slate-500">
+                  Seu usuário não possui permissão para visualizar esta opção do menu. Solicite liberação ao administrador.
+                </p>
+              </div>
+            </div>
+          ) : (
+          <>
           {currentScreen === 'pedidos' && (
             <PedidosScreen
               orders={allowedOrders}
@@ -2578,6 +3291,8 @@ export const App: React.FC = () => {
               onVerifyPin={handleVerifyCurrentUserPin}
               requestedStatusFilter={pedidosStatusFilterRequest}
               onConsumeStatusFilterRequest={handleConsumePedidosFilter}
+              prefillNewOrder={pedidosPrefillRequest}
+              onConsumePrefillNewOrder={() => setPedidosPrefillRequest(null)}
               onSaveOrder={handleSaveOrder}
               onDeleteOrder={handleDeleteOrder}
               selectedOrderId={selectedOrder?.id}
@@ -2685,7 +3400,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          {currentScreen === 'financeiro' && canViewFinancials(effectiveUserProfile.role) && (
+          {currentScreen === 'financeiro' && (
             <FinanceiroScreen
               orders={allowedOrders}
               products={products}
@@ -2708,10 +3423,45 @@ export const App: React.FC = () => {
               orders={orders}
               products={products}
               units={units}
+              userProfile={effectiveUserProfile}
+              activeUnitId={activeUnitId === 'all' ? 'TODAS' : activeUnitId}
+              crmLeads={crmLeads}
+              crmInteractions={crmInteractions}
+              crmStages={crmStagesConfig}
+              crmReguasConfig={crmReguasConfig}
+              crmProspects={crmProspects}
+              crmProspectQueue={crmProspectQueue}
+              crmProspeccaoConfig={crmProspeccaoConfig}
+              financialRecords={financialRecords}
+              financialChannels={financialChannels}
+              requestedTab={clientesTabRequest}
+              onConsumeRequestedTab={() => setClientesTabRequest(null)}
               onSaveCustomer={handleSaveCustomer}
               onDeleteCustomer={handleDeleteCustomer}
               onOpenOrderInPedidos={handleOpenOrderInPedidos}
               onOpenCustomerOrdersInPedidos={handleOpenCustomerOrdersInPedidos}
+              onSaveCrmLead={handleSaveCrmLead}
+              onDeleteCrmLead={handleDeleteCrmLead}
+              onSaveCrmInteraction={handleSaveCrmInteraction}
+              onDeleteCrmInteraction={handleDeleteCrmInteraction}
+              onVerifyPin={handleVerifyCurrentUserPin}
+              onSaveCrmStages={handleSaveCrmStages}
+              onSaveCrmReguas={handleSaveCrmReguas}
+              onSaveCrmProspeccaoConfig={handleSaveCrmProspeccaoConfig}
+              onBulkImportProspects={handleBulkImportProspects}
+              onSaveCrmProspect={handleSaveCrmProspect}
+              onDeleteCrmProspect={handleDeleteCrmProspect}
+              onBulkDeleteCrmProspects={handleBulkDeleteCrmProspects}
+              onEnqueueProspectBatch={handleEnqueueProspectBatch}
+              onUpdateProspectQueueItem={handleUpdateProspectQueueItem}
+              onBulkUpdateProspectQueueStatus={handleBulkUpdateProspectQueueStatus}
+              onDeleteProspectQueueItems={handleDeleteProspectQueueItems}
+              onPromoteProspectToLead={handlePromoteProspectToLead}
+              adminUsers={users
+                .filter(u => u.role === 'ADMIN' && u.ativo !== false)
+                .map(u => ({ nome: u.nome, email: u.email }))}
+              onReturnLeadToProspecting={handleReturnLeadToProspecting}
+              onConvertLeadToOrder={handleConvertLeadToOrder}
             />
           )}
 
@@ -2785,7 +3535,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          {currentScreen === 'configuracoes' && canAccessScreen(effectiveUserProfile.role, 'configuracoes') && (
+          {currentScreen === 'configuracoes' && (
             <ConfiguracoesScreen
               userProfile={effectiveUserProfile}
               units={units}
@@ -2802,6 +3552,11 @@ export const App: React.FC = () => {
               onSaveUserProfile={handleSaveUserProfile}
               onSaveUser={handleSaveUser}
               onToggleUserActive={handleToggleUserActive}
+              onToggleUserCrm={handleToggleUserCrm}
+              crmLeads={crmLeads}
+              crmInteractions={crmInteractions}
+              crmStagesConfig={crmStagesConfig}
+              crmReguasConfig={crmReguasConfig}
               onRestoreFullBackup={handleRestoreFullBackup}
               isSupabaseOnline={isSupabaseOnline}
               onSyncSupabase={loadDataFromSupabase}
@@ -2846,13 +3601,16 @@ export const App: React.FC = () => {
               lowStockCount={lowStockCount}
               revenueGoals={revenueGoals}
               userRole={effectiveUserProfile.role}
+              allowedScreens={effectiveUserProfile.telasPermitidas}
               currentScreen={currentScreen}
-              onNavigate={setCurrentScreen}
+              onNavigate={handleNavigateScreen}
               onNavigateToPedidosFilter={handleNavigateToPedidosFilter}
               isMobileScreen={true}
               focusRoteiroSignal={focusRoteiroSignal}
               onOpenTutorial={() => setIsTutorialOpen(true)}
             />
+          )}
+          </>
           )}
           </Suspense>
         </main>
@@ -2879,8 +3637,9 @@ export const App: React.FC = () => {
             lowStockCount={lowStockCount}
             revenueGoals={revenueGoals}
             userRole={effectiveUserProfile.role}
+            allowedScreens={effectiveUserProfile.telasPermitidas}
             currentScreen={currentScreen}
-            onNavigate={setCurrentScreen}
+            onNavigate={handleNavigateScreen}
             onNavigateToPedidosFilter={handleNavigateToPedidosFilter}
             focusRoteiroSignal={focusRoteiroSignal}
             onOpenTutorial={() => setIsTutorialOpen(true)}
@@ -3043,7 +3802,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  setCurrentScreen('pedidos');
+                  handleNavigateScreen('pedidos');
                   setPedidosStatusFilterRequest({
                     status: 'PENDENTE',
                     expandGroups: true,

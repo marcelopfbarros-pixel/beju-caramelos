@@ -258,7 +258,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </button>
 
-        {canOpenSettings(userProfile.role) && (
+        {canOpenSettings(userProfile.role, userProfile.telasPermitidas) && (
           <button
             onClick={onOpenSettings}
             className="hidden md:inline-flex p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors"

@@ -40,6 +40,7 @@ interface SidebarProps {
   currentScreen: ScreenId;
   onNavigate: (screen: ScreenId) => void;
   userRole?: UserProfile['role'];
+  allowedScreens?: ScreenId[];
   confirmedOrdersCount: number;
   itemsToProduceCount: number;
   lowStockCount: number;
@@ -61,6 +62,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   currentScreen,
   onNavigate,
   userRole = 'ADMIN',
+  allowedScreens,
   confirmedOrdersCount,
   itemsToProduceCount,
   lowStockCount,
@@ -167,7 +169,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Configurações',
       icon: Settings
     }
-  ] as NavItem[]).filter(item => canAccessScreen(userRole, item.id));
+  ] as NavItem[]).filter(item => canAccessScreen(userRole, item.id, allowedScreens));
 
   return (
     <div

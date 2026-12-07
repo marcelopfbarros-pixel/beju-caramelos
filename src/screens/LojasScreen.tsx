@@ -1,8 +1,9 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { StoreUnit, Product, Category, StockItem, Order } from '../types';
-import { Building2, Plus, Phone, MapPin, X, CheckCircle, Shield, Printer, LayoutGrid, List, Layers, Filter, Search, Loader2, ClipboardList, AlertTriangle, ChevronDown, ChevronRight, RefreshCw } from 'lucide-react';
+import { Building2, Plus, Phone, MapPin, X, CheckCircle, Shield, Printer, LayoutGrid, List, Layers, Filter, Search, Loader2, ClipboardList, AlertTriangle, ChevronDown, ChevronRight, RefreshCw, RotateCcw } from 'lucide-react';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
+import { ColumnFilterSortHeader } from '../components/ColumnFilterSortHeader';
 import { SearchInput } from '../components/SearchInput';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
 import { canManageUnits, UserRole } from '../utils/permissions';
@@ -209,7 +210,18 @@ export const LojasScreen: React.FC<LojasScreenProps> = ({
   const [groupBy, setGroupBy] = useState<'TIPO' | 'STATUS' | 'NENHUM'>('TIPO');
   const { isGroupExpanded, toggleGroup } = useExpandedGroups(groupBy);
   const [typeFilter, setTypeFilter] = useState<'TODAS' | 'CENTRAL' | 'LOJA' | 'ATIVAS' | 'INATIVAS'>('TODAS');
-  const [sortBy, setSortBy] = useState<'NOME_ASC' | 'CODIGO_ASC' | 'TIPO_ASC'>('NOME_ASC');
+  const [sortBy, setSortBy] = useState<
+    | 'NOME_ASC'
+    | 'NOME_DESC'
+    | 'CODIGO_ASC'
+    | 'CODIGO_DESC'
+    | 'TIPO_ASC'
+    | 'TIPO_DESC'
+    | 'ENDERECO_ASC'
+    | 'ENDERECO_DESC'
+    | 'STATUS_ASC'
+    | 'STATUS_DESC'
+  >('NOME_ASC');
   const [searchTerm, setSearchTerm] = useState('');
 
   const filteredUnits = useMemo(() => {
@@ -230,8 +242,19 @@ export const LojasScreen: React.FC<LojasScreenProps> = ({
         return true;
       })
       .sort((a, b) => {
+        if (sortBy === 'NOME_DESC') return b.nome.localeCompare(a.nome, 'pt-BR');
         if (sortBy === 'CODIGO_ASC') return a.codigo.localeCompare(b.codigo, 'pt-BR');
+        if (sortBy === 'CODIGO_DESC') return b.codigo.localeCompare(a.codigo, 'pt-BR');
         if (sortBy === 'TIPO_ASC') return a.tipo.localeCompare(b.tipo, 'pt-BR');
+        if (sortBy === 'TIPO_DESC') return b.tipo.localeCompare(a.tipo, 'pt-BR');
+        if (sortBy === 'ENDERECO_ASC') {
+          return `${a.endereco} ${a.cidade}`.localeCompare(`${b.endereco} ${b.cidade}`, 'pt-BR');
+        }
+        if (sortBy === 'ENDERECO_DESC') {
+          return `${b.endereco} ${b.cidade}`.localeCompare(`${a.endereco} ${a.cidade}`, 'pt-BR');
+        }
+        if (sortBy === 'STATUS_ASC') return (a.ativo === b.ativo ? 0 : a.ativo ? -1 : 1);
+        if (sortBy === 'STATUS_DESC') return (a.ativo === b.ativo ? 0 : a.ativo ? 1 : -1);
         return a.nome.localeCompare(b.nome, 'pt-BR');
       });
   }, [units, typeFilter, sortBy, searchTerm]);
@@ -471,40 +494,100 @@ export const LojasScreen: React.FC<LojasScreenProps> = ({
 
       {/* Filter & Grouping Bar */}
       <div className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center justify-between md:bg-white/70 md:border-b md:border-[#e2e8f0] md:px-6 md:py-2.5 md:gap-3 print:hidden">
-        <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex items-center w-full md:w-auto min-w-0 overflow-hidden">
-          <HybridFilterSort
-            filterLabel="Filtrar:"
-            filterValue={typeFilter}
-            onFilterChange={(v) => setTypeFilter(v as 'TODAS' | 'CENTRAL' | 'LOJA' | 'ATIVAS' | 'INATIVAS')}
-            filterActive={typeFilter !== 'TODAS'}
-            filterOptions={[
-              { value: 'TODAS', label: 'Todas' },
-              { value: 'CENTRAL', label: 'Central' },
-              { value: 'LOJA', label: 'Lojas / Filiais' },
-              { value: 'ATIVAS', label: 'Ativas' },
-              { value: 'INATIVAS', label: 'Inativas' }
-            ]}
-            sortValue={sortBy}
-            onSortChange={(v) => setSortBy(v as 'NOME_ASC' | 'CODIGO_ASC' | 'TIPO_ASC')}
-            sortOptions={[
-              { value: 'NOME_ASC', label: 'Nome (A-Z)' },
-              { value: 'CODIGO_ASC', label: 'Código' },
-              { value: 'TIPO_ASC', label: 'Tipo (Central/Loja)' }
-            ]}
-            groupValue={groupBy}
-            onGroupChange={(v) => setGroupBy(v as 'TIPO' | 'STATUS' | 'NENHUM')}
-            groupOptions={[
-              { value: 'TIPO', label: 'Tipo (Central / Loja)' },
-              { value: 'STATUS', label: 'Status' },
-              { value: 'NENHUM', label: 'Sem Agrupamento' }
-            ]}
-            hasActiveFilters={typeFilter !== 'TODAS' || searchTerm.trim() !== ''}
-            onResetFilters={() => {
-              setTypeFilter('TODAS');
-              setSearchTerm('');
-            }}
-          />
-        </div>
+        {viewMode === 'CARDS' ? (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex items-center w-full md:w-auto min-w-0 overflow-hidden">
+            <HybridFilterSort
+              filterLabel="Filtrar:"
+              filterValue={typeFilter}
+              onFilterChange={(v) => setTypeFilter(v as 'TODAS' | 'CENTRAL' | 'LOJA' | 'ATIVAS' | 'INATIVAS')}
+              filterActive={typeFilter !== 'TODAS'}
+              filterOptions={[
+                { value: 'TODAS', label: 'Todas' },
+                { value: 'CENTRAL', label: 'Central' },
+                { value: 'LOJA', label: 'Lojas / Filiais' },
+                { value: 'ATIVAS', label: 'Ativas' },
+                { value: 'INATIVAS', label: 'Inativas' }
+              ]}
+              sortValue={sortBy}
+              onSortChange={(v) => setSortBy(v as typeof sortBy)}
+              sortOptions={[
+                { value: 'NOME_ASC', label: 'Nome (A-Z)' },
+                { value: 'NOME_DESC', label: 'Nome (Z-A)' },
+                { value: 'CODIGO_ASC', label: 'Código' },
+                { value: 'TIPO_ASC', label: 'Tipo (Central/Loja)' }
+              ]}
+              groupValue={groupBy}
+              onGroupChange={(v) => setGroupBy(v as 'TIPO' | 'STATUS' | 'NENHUM')}
+              groupOptions={[
+                { value: 'TIPO', label: 'Tipo (Central / Loja)' },
+                { value: 'STATUS', label: 'Status' },
+                { value: 'NENHUM', label: 'Sem Agrupamento' }
+              ]}
+              hasActiveFilters={typeFilter !== 'TODAS' || searchTerm.trim() !== ''}
+              onResetFilters={() => {
+                setTypeFilter('TODAS');
+                setSearchTerm('');
+              }}
+            />
+          </div>
+        ) : (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 w-full md:w-auto min-w-0">
+            <div
+              className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+              title="Agrupar por"
+            >
+              <Layers className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <select
+                value={groupBy}
+                onChange={(e) => setGroupBy(e.target.value as 'TIPO' | 'STATUS' | 'NENHUM')}
+                aria-label="Agrupar por"
+                className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+              >
+                <option value="TIPO">Tipo (Central / Loja)</option>
+                <option value="STATUS">Status</option>
+                <option value="NENHUM">Sem Agrupamento</option>
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            {(hideTipo || hideStatus) && (
+              <div
+                className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+                title="Filtrar Unidades"
+              >
+                <Filter className={`w-3.5 h-3.5 shrink-0 ${typeFilter !== 'TODAS' ? 'text-blue-600' : 'text-slate-500'}`} />
+                <select
+                  value={typeFilter}
+                  onChange={(e) => setTypeFilter(e.target.value as 'TODAS' | 'CENTRAL' | 'LOJA' | 'ATIVAS' | 'INATIVAS')}
+                  aria-label="Filtrar unidades"
+                  className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+                >
+                  <option value="TODAS">Todas</option>
+                  <option value="CENTRAL">Central</option>
+                  <option value="LOJA">Lojas / Filiais</option>
+                  <option value="ATIVAS">Ativas</option>
+                  <option value="INATIVAS">Inativas</option>
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+              </div>
+            )}
+
+            {(typeFilter !== 'TODAS' || searchTerm.trim() !== '') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTypeFilter('TODAS');
+                  setSearchTerm('');
+                }}
+                title="Limpar filtros"
+                className="inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Limpar filtros</span>
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 w-full md:flex-1 md:min-w-[140px] md:max-w-xs">
           <SearchInput
@@ -657,12 +740,89 @@ export const LojasScreen: React.FC<LojasScreenProps> = ({
           <table className="w-full text-left text-xs border-collapse">
             <thead className="sticky top-0 z-10 bg-[#f8f9ff] border-b border-slate-200 text-[11px] font-mono uppercase tracking-wider text-slate-500 font-semibold">
               <tr>
-                <th className="py-3 px-4">Código</th>
-                <th className="py-3 px-4">Nome</th>
-                {!hideTipo && <th className="py-3 px-4">Tipo</th>}
-                <th className="py-3 px-4">Endereço / Cidade</th>
+                <th className="py-3 px-4">
+                  <ColumnFilterSortHeader
+                    label="Código"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                    sortOptions={[
+                      { value: 'CODIGO_ASC', label: 'Código (A-Z)', direction: 'asc' },
+                      { value: 'CODIGO_DESC', label: 'Código (Z-A)', direction: 'desc' },
+                    ]}
+                  />
+                </th>
+                <th className="py-3 px-4">
+                  <ColumnFilterSortHeader
+                    label="Nome"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                    sortOptions={[
+                      { value: 'NOME_ASC', label: 'Nome (A-Z)', direction: 'asc' },
+                      { value: 'NOME_DESC', label: 'Nome (Z-A)', direction: 'desc' },
+                    ]}
+                    searchValue={searchTerm}
+                    searchPlaceholder="Nome, código ou cidade..."
+                    onSearchChange={setSearchTerm}
+                  />
+                </th>
+                {!hideTipo && (
+                  <th className="py-3 px-4">
+                    <ColumnFilterSortHeader
+                      label="Tipo"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'TIPO_ASC', label: 'Central → Loja', direction: 'asc' },
+                        { value: 'TIPO_DESC', label: 'Loja → Central', direction: 'desc' },
+                      ]}
+                      filterTitle="Filtrar"
+                      filterValue={typeFilter}
+                      onFilterChange={(v) => setTypeFilter(v as 'TODAS' | 'CENTRAL' | 'LOJA' | 'ATIVAS' | 'INATIVAS')}
+                      filterOptions={[
+                        { value: 'TODAS', label: 'Todas' },
+                        { value: 'CENTRAL', label: 'Central' },
+                        { value: 'LOJA', label: 'Lojas / Filiais' },
+                        { value: 'ATIVAS', label: 'Ativas' },
+                        { value: 'INATIVAS', label: 'Inativas' },
+                      ]}
+                    />
+                  </th>
+                )}
+                <th className="py-3 px-4">
+                  <ColumnFilterSortHeader
+                    label="Endereço / Cidade"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                    sortOptions={[
+                      { value: 'ENDERECO_ASC', label: 'Endereço (A-Z)', direction: 'asc' },
+                      { value: 'ENDERECO_DESC', label: 'Endereço (Z-A)', direction: 'desc' },
+                    ]}
+                  />
+                </th>
                 <th className="py-3 px-4">Telefone</th>
-                {!hideStatus && <th className="py-3 px-4">Status</th>}
+                {!hideStatus && (
+                  <th className="py-3 px-4">
+                    <ColumnFilterSortHeader
+                      label="Status"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'STATUS_ASC', label: 'Ativas primeiro', direction: 'asc' },
+                        { value: 'STATUS_DESC', label: 'Inativas primeiro', direction: 'desc' },
+                      ]}
+                      filterTitle="Filtrar"
+                      filterValue={typeFilter}
+                      onFilterChange={(v) => setTypeFilter(v as 'TODAS' | 'CENTRAL' | 'LOJA' | 'ATIVAS' | 'INATIVAS')}
+                      filterOptions={[
+                        { value: 'TODAS', label: 'Todas' },
+                        { value: 'ATIVAS', label: 'Ativas' },
+                        { value: 'INATIVAS', label: 'Inativas' },
+                        { value: 'CENTRAL', label: 'Central' },
+                        { value: 'LOJA', label: 'Lojas / Filiais' },
+                      ]}
+                    />
+                  </th>
+                )}
                 <th className="py-3 px-4 text-right print:hidden">Ações</th>
               </tr>
             </thead>

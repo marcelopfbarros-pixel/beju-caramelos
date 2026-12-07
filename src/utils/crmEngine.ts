@@ -2,6 +2,8 @@ import {
   CrmInteraction,
   CrmLead,
   CrmPlaybookConfig,
+  CrmProspectTemplate,
+  CrmProspeccaoConfig,
   CrmReguasConfig,
   CrmRfmSegment,
   CrmSpecialDate,
@@ -11,8 +13,62 @@ import {
   Order,
   OrderFinancialRecord,
 } from '../types';
-import { getOrderRevenueContribution } from './bonificacao';
+import { getOrderRevenueContribution, isOrderPureBonified } from './bonificacao';
 import { toLocalDateInput } from './financialReconciliation';
+
+export const BIRTHDAY_SENTINEL_YEAR = 1904;
+
+export function parseBirthdayDdMmToDate(raw?: string): string | undefined {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return undefined;
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cleaned);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    const dt = new Date(y, m - 1, d);
+    if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
+      return cleaned;
+    }
+    return undefined;
+  }
+  const brFull = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(cleaned);
+  if (brFull) {
+    const d = Number(brFull[1]);
+    const m = Number(brFull[2]);
+    const y = Number(brFull[3]);
+    const dt = new Date(y, m - 1, d);
+    if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
+      return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+    return undefined;
+  }
+  const ddMm = /^(\d{1,2})\/(\d{1,2})$/.exec(cleaned);
+  if (ddMm) {
+    const d = Number(ddMm[1]);
+    const m = Number(ddMm[2]);
+    const dt = new Date(BIRTHDAY_SENTINEL_YEAR, m - 1, d);
+    if (
+      dt.getFullYear() === BIRTHDAY_SENTINEL_YEAR &&
+      dt.getMonth() === m - 1 &&
+      dt.getDate() === d
+    ) {
+      return `${BIRTHDAY_SENTINEL_YEAR}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+export function formatBirthdayDisplayBR(isoDate?: string): string {
+  if (!isoDate) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoDate.trim());
+  if (!m) return '';
+  if (Number(m[1]) === BIRTHDAY_SENTINEL_YEAR) {
+    return `${m[3]}/${m[2]}`;
+  }
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
 
 export const CRM_STAGES_CONFIG_KEY = 'crm_kanban_stages_config';
 export const CRM_REGUAS_CONFIG_KEY = 'crm_reguas_config';
@@ -22,11 +78,11 @@ export const FIXED_STAGE_WON = 'FECHADO';
 export const FIXED_STAGE_LOST = 'PERDIDO';
 
 export const DEFAULT_CRM_STAGES: CrmStageConfig[] = [
-  { key: FIXED_STAGE_NEW, label: 'Novo Contato', probability: 15, active: true, isFixedAnchor: true, order: 1 },
+  { key: FIXED_STAGE_NEW, label: 'Contato', probability: 15, active: true, isFixedAnchor: true, order: 1 },
   { key: 'ORCAMENTO', label: 'Orçamento', probability: 35, active: true, order: 2 },
-  { key: 'PROPOSTA_ENVIADA', label: 'Proposta Enviada', probability: 60, active: true, order: 3 },
-  { key: 'AGUARDANDO_SINAL', label: 'Aguardando Sinal', probability: 85, active: true, order: 4 },
-  { key: FIXED_STAGE_WON, label: 'Pedido Fechado', probability: 100, active: true, isFixedAnchor: true, order: 5 },
+  { key: 'PROPOSTA_ENVIADA', label: 'Resumo', probability: 60, active: true, order: 3 },
+  { key: 'AGUARDANDO_SINAL', label: 'Pagamento', probability: 85, active: true, order: 4 },
+  { key: FIXED_STAGE_WON, label: 'Fechado', probability: 100, active: true, isFixedAnchor: true, order: 5 },
   { key: FIXED_STAGE_LOST, label: 'Perdido', probability: 0, active: true, isLostStage: true, order: 6 },
 ];
 
@@ -134,7 +190,23 @@ export function normalizeCrmStagesConfig(raw: unknown): CrmStageConfig[] {
     normalized.push({ ...DEFAULT_CRM_STAGES[5] });
   }
 
-  return normalized.sort((a, b) => a.order - b.order);
+  const anchorNew = normalized.find(s => s.key === FIXED_STAGE_NEW)!;
+  const anchorWon = normalized.find(s => s.key === FIXED_STAGE_WON)!;
+  const lostStages = normalized.filter(s => s.key === FIXED_STAGE_LOST || s.isLostStage);
+  const middleStages = normalized
+    .filter(
+      s =>
+        s.key !== FIXED_STAGE_NEW &&
+        s.key !== FIXED_STAGE_WON &&
+        s.key !== FIXED_STAGE_LOST &&
+        !s.isLostStage
+    )
+    .sort((a, b) => a.order - b.order);
+
+  return [anchorNew, ...middleStages, anchorWon, ...lostStages].map((s, idx) => ({
+    ...s,
+    order: idx + 1,
+  }));
 }
 
 export function normalizeCrmReguasConfig(raw: unknown): CrmReguasConfig {
@@ -156,16 +228,60 @@ export function normalizeCrmReguasConfig(raw: unknown): CrmReguasConfig {
     attributionWindowDays: Math.max(1, Math.min(60, Math.round(Number(obj.attributionWindowDays ?? 14) || 14))),
     playbooks: rawPlaybooks.map((p, idx) => ({
       id: String(p.id || `PLAYBOOK_${idx + 1}`),
-      nome: String(p.nome || `Régua ${idx + 1}`).trim(),
+      nome: String(p.nome || `Regra ${idx + 1}`).trim(),
       triggerType: p.triggerType || 'PERSONALIZADA',
       triggerDays: Math.max(0, Math.round(Number(p.triggerDays ?? 7) || 0)),
       campanhaCodigo: String(p.campanhaCodigo || `CRM_${idx + 1}`).trim().toUpperCase(),
       template: String(p.template || ''),
       active: p.active !== false,
-      isTransactional: Boolean(p.isTransactional) || p.triggerType === 'POS_ENTREGA',
+      isTransactional:
+        Boolean(p.isTransactional) ||
+        p.triggerType === 'POS_ENTREGA' ||
+        p.triggerType === 'ANTES_ENTREGA',
       isSystem: Boolean(p.isSystem),
     })),
   };
+}
+
+function parseIsoToLocalDateParts(
+  iso?: string
+): { year: number; month: number; day: number } | null {
+  const raw = String(iso || '').trim();
+  if (!raw) return null;
+  const localMatch =
+    /^(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/.exec(raw);
+  if (localMatch) {
+    const year = Number(localMatch[1]);
+    const month = Number(localMatch[2]);
+    const day = Number(localMatch[3]);
+    const dt = new Date(year, month - 1, day);
+    if (dt.getFullYear() === year && dt.getMonth() === month - 1 && dt.getDate() === day) {
+      return { year, month, day };
+    }
+    return null;
+  }
+  const dt = new Date(raw);
+  if (Number.isNaN(dt.getTime())) return null;
+  return {
+    year: dt.getFullYear(),
+    month: dt.getMonth() + 1,
+    day: dt.getDate(),
+  };
+}
+
+export function formatDeliveryDateBR(iso?: string): string {
+  const parts = parseIsoToLocalDateParts(iso);
+  if (!parts) return '';
+  return `${String(parts.day).padStart(2, '0')}/${String(parts.month).padStart(2, '0')}/${parts.year}`;
+}
+
+function calendarDaysFromToday(iso?: string, nowMs = Date.now()): number | null {
+  const parts = parseIsoToLocalDateParts(iso);
+  if (!parts) return null;
+  const nowDate = new Date(nowMs);
+  const todayMid = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
+  const targetMid = new Date(parts.year, parts.month - 1, parts.day);
+  return Math.round((targetMid.getTime() - todayMid.getTime()) / (24 * 60 * 60 * 1000));
 }
 
 export function normalizePhoneKey(phone?: string): string {
@@ -181,10 +297,18 @@ export interface CustomerStatsSummary {
   totalGasto: number;
   ultimoPedidoIso?: string;
   ultimoPedidoTs: number;
+  ultimoPedidoDataEntregaIso?: string;
   ultimaEntregaIso?: string;
   ultimaEntregaTs: number;
+  ultimaEntregaUnidadeId?: string;
   ultimoProduto?: string;
+  ultimoProdutoEntregue?: string;
   ultimoPedidoUnidadeId?: string;
+  proximaEntregaIso?: string;
+  proximaEntregaTs: number;
+  proximaEntregaUnidadeId?: string;
+  proximaEntregaProduto?: string;
+  diasAteProximaEntrega: number | null;
   diasDesdeUltimoPedido: number | null;
   diasDesdeUltimaEntrega: number | null;
 }
@@ -201,12 +325,42 @@ export function computeCustomerStats(
   const custName = (customer.nome || '').trim().toLowerCase();
   const recByOrderId = new Map(financialRecords.map(r => [r.pedidoId, r]));
 
-  const validOrders = orders.filter(o => {
+  const matchingOrders = orders.filter(o => {
     if (o.status === 'CANCELADO') return false;
     const oPhone = normalizePhoneKey(o.clienteTelefone);
     if (custPhone && oPhone) return oPhone === custPhone;
     return Boolean(custName) && (o.clienteNome || '').trim().toLowerCase() === custName;
   });
+
+  let proximaEntregaIso: string | undefined;
+  let proximaEntregaTs = 0;
+  let proximaEntregaUnidadeId: string | undefined;
+  let proximaEntregaProduto: string | undefined;
+  let diasAteProximaEntrega: number | null = null;
+
+  for (const ord of matchingOrders) {
+    if (ord.status === 'ENTREGUE' || !ord.dataHoraEntrega) continue;
+    const daysUntil = calendarDaysFromToday(ord.dataHoraEntrega, nowMs);
+    if (daysUntil === null || daysUntil < 0) continue;
+    const delTs = new Date(ord.dataHoraEntrega).getTime();
+    const safeTs = Number.isNaN(delTs) ? 0 : delTs;
+    const isCloser =
+      diasAteProximaEntrega === null ||
+      daysUntil < diasAteProximaEntrega ||
+      (daysUntil === diasAteProximaEntrega && (proximaEntregaTs === 0 || (safeTs > 0 && safeTs < proximaEntregaTs)));
+    if (isCloser) {
+      diasAteProximaEntrega = daysUntil;
+      proximaEntregaIso = ord.dataHoraEntrega;
+      proximaEntregaTs = safeTs;
+      proximaEntregaUnidadeId = ord.unidadeOrigemId;
+      const firstItem = ord.itens?.[0];
+      proximaEntregaProduto = firstItem ? productNameById.get(firstItem.produtoId) : undefined;
+    }
+  }
+
+  const validOrders = matchingOrders.filter(
+    o => !isOrderPureBonified(o, recByOrderId.get(o.id), financialChannels)
+  );
 
   if (validOrders.length === 0) {
     return {
@@ -214,6 +368,11 @@ export function computeCustomerStats(
       totalGasto: 0,
       ultimoPedidoTs: 0,
       ultimaEntregaTs: 0,
+      proximaEntregaIso,
+      proximaEntregaTs,
+      proximaEntregaUnidadeId,
+      proximaEntregaProduto,
+      diasAteProximaEntrega,
       diasDesdeUltimoPedido: null,
       diasDesdeUltimaEntrega: null,
     };
@@ -222,10 +381,13 @@ export function computeCustomerStats(
   let totalGasto = 0;
   let ultimoPedidoTs = 0;
   let ultimoPedidoIso: string | undefined;
+  let ultimoPedidoDataEntregaIso: string | undefined;
   let ultimoProduto: string | undefined;
+  let ultimoProdutoEntregue: string | undefined;
   let ultimoPedidoUnidadeId: string | undefined;
   let ultimaEntregaTs = 0;
   let ultimaEntregaIso: string | undefined;
+  let ultimaEntregaUnidadeId: string | undefined;
 
   for (const ord of validOrders) {
     totalGasto += getOrderRevenueContribution(ord, recByOrderId.get(ord.id), financialChannels);
@@ -233,6 +395,7 @@ export function computeCustomerStats(
     if (!Number.isNaN(pedTs) && pedTs >= ultimoPedidoTs) {
       ultimoPedidoTs = pedTs;
       ultimoPedidoIso = ord.dataPedido;
+      ultimoPedidoDataEntregaIso = ord.dataHoraEntrega || ord.dataPedido;
       ultimoPedidoUnidadeId = ord.unidadeOrigemId;
       const firstItem = ord.itens?.[0];
       if (firstItem) {
@@ -245,6 +408,12 @@ export function computeCustomerStats(
       if (!Number.isNaN(delTs) && delTs >= ultimaEntregaTs) {
         ultimaEntregaTs = delTs;
         ultimaEntregaIso = delIso;
+        ultimaEntregaUnidadeId = ord.unidadeOrigemId;
+        const firstDelItem = ord.itens?.[0];
+        if (firstDelItem) {
+          ultimoProdutoEntregue =
+            productNameById.get(firstDelItem.produtoId) || ultimoProdutoEntregue;
+        }
       }
     }
   }
@@ -260,10 +429,18 @@ export function computeCustomerStats(
     totalGasto: Number(totalGasto.toFixed(2)),
     ultimoPedidoIso,
     ultimoPedidoTs,
+    ultimoPedidoDataEntregaIso,
     ultimaEntregaIso,
     ultimaEntregaTs,
+    ultimaEntregaUnidadeId,
     ultimoProduto,
+    ultimoProdutoEntregue: ultimoProdutoEntregue || ultimoProduto,
     ultimoPedidoUnidadeId,
+    proximaEntregaIso,
+    proximaEntregaTs,
+    proximaEntregaUnidadeId,
+    proximaEntregaProduto: proximaEntregaProduto || ultimoProduto,
+    diasAteProximaEntrega,
     diasDesdeUltimoPedido,
     diasDesdeUltimaEntrega,
   };
@@ -350,7 +527,7 @@ export function getCustomerCooldownState(
 
   for (const inter of interactions) {
     if (inter.clienteId !== clienteId) continue;
-    if (inter.tipo === 'OPTOUT') continue;
+    if (inter.tipo === 'OPTOUT' || inter.tipo === 'OPTIN' || inter.tipo === 'FOLLOW_UP_LEAD') continue;
     const ts = new Date(inter.createdAt).getTime();
     if (!Number.isNaN(ts) && ts > latestTs) {
       latestTs = ts;
@@ -396,6 +573,8 @@ export function buildPlaybookQueue(params: {
   financialRecords?: OrderFinancialRecord[];
   financialChannels?: FinancialPaymentChannel[];
   productNameById?: Map<string, string>;
+  allowedUnitIds?: string[];
+  activeUnitId?: string;
   nowMs?: number;
 }): PlaybookQueueItem[] {
   const {
@@ -406,11 +585,34 @@ export function buildPlaybookQueue(params: {
     financialRecords = [],
     financialChannels = [],
     productNameById = new Map(),
+    allowedUnitIds,
+    activeUnitId,
     nowMs = Date.now(),
   } = params;
 
   const activePlaybooks = reguasConfig.playbooks.filter(p => p.active);
   if (activePlaybooks.length === 0) return [];
+
+  const isUnitFiltered = Boolean(activeUnitId && activeUnitId !== 'TODAS');
+  const scopedOrders = orders.filter(o => {
+    if (isUnitFiltered) {
+      return o.unidadeOrigemId === activeUnitId || o.unidadeRetiradaId === activeUnitId;
+    }
+    if (allowedUnitIds && allowedUnitIds.length > 0) {
+      return allowedUnitIds.includes(o.unidadeOrigemId);
+    }
+    return true;
+  });
+
+  const allOrdersByCustomerPhone = new Set<string>();
+  const allOrdersByCustomerName = new Set<string>();
+  for (const o of orders) {
+    if (o.status === 'CANCELADO') continue;
+    const p = normalizePhoneKey(o.clienteTelefone);
+    if (p) allOrdersByCustomerPhone.add(p);
+    const n = (o.clienteNome || '').trim().toLowerCase();
+    if (n) allOrdersByCustomerName.add(n);
+  }
 
   const queue: PlaybookQueueItem[] = [];
 
@@ -418,12 +620,17 @@ export function buildPlaybookQueue(params: {
     if (!(customer.telefone || '').trim()) continue;
     const stats = computeCustomerStats(
       customer,
-      orders,
+      scopedOrders,
       financialRecords,
       financialChannels,
       productNameById,
       nowMs
     );
+    const custPhoneKey = normalizePhoneKey(customer.telefone);
+    const custNameKey = (customer.nome || '').trim().toLowerCase();
+    const hasAnyOrderAnywhere =
+      (custPhoneKey && allOrdersByCustomerPhone.has(custPhoneKey)) ||
+      (custNameKey && allOrdersByCustomerName.has(custNameKey));
     const segment = classifyCustomerRfm(stats, reguasConfig);
     const cooldown = getCustomerCooldownState(
       customer.id,
@@ -449,7 +656,22 @@ export function buildPlaybookQueue(params: {
       let reasonDetail = '';
       let specialDateLabel: string | undefined;
 
-      if (playbook.triggerType === 'POS_ENTREGA') {
+      if (playbook.triggerType === 'ANTES_ENTREGA') {
+        if (
+          stats.diasAteProximaEntrega !== null &&
+          stats.diasAteProximaEntrega >= 0 &&
+          stats.diasAteProximaEntrega <= playbook.triggerDays &&
+          !alreadySentRecently(playbook, Math.max(2, playbook.triggerDays + 1))
+        ) {
+          matched = true;
+          reasonDetail =
+            stats.diasAteProximaEntrega === 0
+              ? 'Entrega prevista para hoje!'
+              : stats.diasAteProximaEntrega === 1
+              ? 'Entrega prevista para amanhã (1 dia)'
+              : `Entrega prevista em ${stats.diasAteProximaEntrega} dias`;
+        }
+      } else if (playbook.triggerType === 'POS_ENTREGA') {
         if (
           stats.diasDesdeUltimaEntrega !== null &&
           stats.diasDesdeUltimaEntrega >= playbook.triggerDays &&
@@ -471,6 +693,10 @@ export function buildPlaybookQueue(params: {
           reasonDetail = `1ª compra há ${stats.diasDesdeUltimoPedido} dias`;
         }
       } else if (playbook.triggerType === 'ANIVERSARIO') {
+        const allowZeroOrderBirthday = !isUnitFiltered && !hasAnyOrderAnywhere;
+        if (stats.ordersCount === 0 && !allowZeroOrderBirthday) {
+          continue;
+        }
         const bday = getUpcomingBirthdayDays(
           customer.dataNascimento,
           customer.datasEspeciais,
@@ -655,6 +881,7 @@ export function computeClosedLoopAttribution(params: {
   const windowMs = reguasConfig.attributionWindowDays * 24 * 60 * 60 * 1000;
 
   for (const ord of scopedOrders) {
+    if (isOrderPureBonified(ord, recByOrderId.get(ord.id), financialChannels)) continue;
     const rev = getOrderRevenueContribution(ord, recByOrderId.get(ord.id), financialChannels);
     const directCode = (ord.campanhaCodigo || '').trim().toUpperCase();
     if (directCode) {
@@ -800,4 +1027,117 @@ export function getLeadStageLabel(etapa: string, stages: CrmStageConfig[]): stri
 
 export function getTodayLocalYyyyMmDd(nowMs = Date.now()): string {
   return toLocalDateInput(new Date(nowMs).toISOString());
+}
+
+export const CRM_PROSPECCAO_CONFIG_KEY = 'crm_prospeccao_config';
+
+export const DEFAULT_CRM_PROSPECT_TEMPLATES: CrmProspectTemplate[] = [
+  {
+    id: 'PROSP_APRESENTACAO',
+    nome: 'Apresentação + Cardápio',
+    campanhaCodigo: 'CRM_PROSP_APRESENTACAO',
+    mensagem:
+      'Olá, {primeiro_nome}! Tudo bem? Aqui é da *Beju Caramelos* 🍬✨ Preparamos doces e caramelos artesanais feitos com muito carinho. Dá uma olhadinha no nosso cardápio atualizado: {link_cardapio}',
+    active: true,
+  },
+  {
+    id: 'PROSP_NOVIDADES',
+    nome: 'Convite Novidades / Degustação',
+    campanhaCodigo: 'CRM_PROSP_NOVIDADES',
+    mensagem:
+      'Oi, {primeiro_nome}! Passando para apresentar as novidades fresquinhas da *Beju Caramelos* 🍰 Se quiser conhecer nossos sabores da semana ou montar uma caixa especial, é só acessar: {link_cardapio}',
+    active: true,
+  },
+  {
+    id: 'PROSP_PRESENTES',
+    nome: 'Presentes & Caixas Especiais',
+    campanhaCodigo: 'CRM_PROSP_PRESENTES',
+    mensagem:
+      'Olá, {primeiro_nome}! Na *Beju Caramelos* temos caixas presenteáveis perfeitas para surpreender alguém especial 🎁💛 Confira as opções e encomende pelo link: {link_cardapio}',
+    active: true,
+  },
+  {
+    id: 'PROSP_EVENTOS',
+    nome: 'Encomendas & Eventos',
+    campanhaCodigo: 'CRM_PROSP_EVENTOS',
+    mensagem:
+      'Oi, {primeiro_nome}! Você já conhece os caramelos e doces artesanais da *Beju Caramelos* para festas, reuniões e lembranças? Veja nosso cardápio completo: {link_cardapio}',
+    active: true,
+  },
+];
+
+export const DEFAULT_CRM_PROSPECCAO_CONFIG: CrmProspeccaoConfig = {
+  dailyCap: 20,
+  windowStartHHmm: '09:00',
+  windowEndHHmm: '18:00',
+  minIntervalMin: 5,
+  maxIntervalMin: 15,
+  templates: DEFAULT_CRM_PROSPECT_TEMPLATES,
+};
+
+function sanitizeHHmm(raw: unknown, fallback: string): string {
+  const s = String(raw || '').trim();
+  const m = /^(\d{2}):(\d{2})$/.exec(s);
+  if (!m) return fallback;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return fallback;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+export function normalizeCrmProspeccaoConfig(raw: unknown): CrmProspeccaoConfig {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...DEFAULT_CRM_PROSPECCAO_CONFIG,
+      templates: DEFAULT_CRM_PROSPECT_TEMPLATES.map(t => ({ ...t })),
+    };
+  }
+  const obj = raw as Partial<CrmProspeccaoConfig>;
+  const minInt = Math.max(1, Math.min(240, Number(obj.minIntervalMin ?? 5) || 5));
+  const maxInt = Math.max(minInt, Math.min(360, Number(obj.maxIntervalMin ?? 15) || 15));
+  const rawTemplates = Array.isArray(obj.templates) ? obj.templates : [];
+  const validTemplates: CrmProspectTemplate[] = rawTemplates
+    .filter(t => t && typeof t === 'object')
+    .map((t, idx) => {
+      const rawAnexo = (t as CrmProspectTemplate).anexo;
+      const validAnexo =
+        rawAnexo &&
+        typeof rawAnexo === 'object' &&
+        typeof rawAnexo.url === 'string' &&
+        rawAnexo.url.trim().length > 0 &&
+        typeof rawAnexo.nome === 'string' &&
+        rawAnexo.nome.trim().length > 0
+          ? {
+              url: rawAnexo.url.trim(),
+              nome: rawAnexo.nome.trim(),
+              mime: String(rawAnexo.mime || 'application/octet-stream').trim(),
+              incluirLinkNaMensagem: rawAnexo.incluirLinkNaMensagem !== false,
+            }
+          : undefined;
+
+      return {
+        id: String(t.id || `PROSP_${idx + 1}`).trim(),
+        nome: String(t.nome || `Mensagem ${idx + 1}`).trim(),
+        campanhaCodigo:
+          String(t.campanhaCodigo || `CRM_PROSP_${idx + 1}`)
+            .trim()
+            .toUpperCase() || `CRM_PROSP_${idx + 1}`,
+        mensagem: String(t.mensagem || '').trim(),
+        active: t.active !== false,
+        ...(validAnexo ? { anexo: validAnexo } : {}),
+      };
+    })
+    .filter(t => t.mensagem.length > 0);
+
+  return {
+    dailyCap: Math.max(1, Math.min(500, Number(obj.dailyCap ?? 20) || 20)),
+    windowStartHHmm: sanitizeHHmm(obj.windowStartHHmm, '09:00'),
+    windowEndHHmm: sanitizeHHmm(obj.windowEndHHmm, '18:00'),
+    minIntervalMin: minInt,
+    maxIntervalMin: maxInt,
+    templates:
+      validTemplates.length > 0
+        ? validTemplates
+        : DEFAULT_CRM_PROSPECT_TEMPLATES.map(t => ({ ...t })),
+  };
 }

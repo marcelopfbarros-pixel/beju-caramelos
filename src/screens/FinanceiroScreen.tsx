@@ -14,6 +14,7 @@ import {
   UserProfile,
 } from '../types';
 import { HybridFilterSort } from '../components/HybridFilterSort';
+import { ColumnFilterSortHeader } from '../components/ColumnFilterSortHeader';
 import { CurrencyInput, formatCurrencyBR } from '../components/CurrencyInput';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { SearchInput } from '../components/SearchInput';
@@ -78,10 +79,12 @@ import {
   Gift,
   Landmark,
   LayoutGrid,
+  Layers,
   List,
   Plus,
   Printer,
   Receipt,
+  RotateCcw,
   Save,
   Trash2,
   X,
@@ -124,8 +127,16 @@ type FinancialSortBy =
   | 'DATA_EXTRATO_DESC'
   | 'DATA_EXTRATO_ASC'
   | 'VALOR_DESC'
+  | 'VALOR_ASC'
   | 'SALDO_DESC'
-  | 'CLIENTE_ASC';
+  | 'CLIENTE_ASC'
+  | 'CLIENTE_DESC'
+  | 'PAGAMENTO_ASC'
+  | 'PAGAMENTO_DESC'
+  | 'CONCILIADO_ASC'
+  | 'CONCILIADO_DESC'
+  | 'NF_ASC'
+  | 'NF_DESC';
 
 type FinancialGroupBy =
   | 'PENDENCIA'
@@ -312,6 +323,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
   const [statusFilter, setStatusFilter] = useState<FinancialStatusFilter>('TODOS');
   const [orderDateFilter, setOrderDateFilter] = useState<FinancialDateFilter>('TODOS');
   const [statementDateFilter, setStatementDateFilter] = useState<FinancialDateFilter>('TODOS');
+  const [channelColumnFilter, setChannelColumnFilter] = useState<string>('TODOS');
   const [sortBy, setSortBy] = useState<FinancialSortBy>('DATA_PEDIDO_ASC');
   const [groupBy, setGroupBy] = useState<FinancialGroupBy>('PENDENCIA');
   const { isGroupExpanded, toggleGroup } = useExpandedGroups(groupBy);
@@ -538,6 +550,17 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
           if (recStatus !== 'CONCILIADO' || nfStatus === 'PENDENTE') return false;
         }
 
+        if (channelColumnFilter !== 'TODOS') {
+          if (channelColumnFilter === 'SEM_MEIO') {
+            if (record?.meioPagamentoId || record?.meioPagamentoNome?.trim()) return false;
+          } else {
+            const matchesChannel =
+              record?.meioPagamentoId === channelColumnFilter ||
+              record?.meioPagamentoNome === channelColumnFilter;
+            if (!matchesChannel) return false;
+          }
+        }
+
         if (term) {
           const normalizedValueTerm = term.replace(/^r\$\s*/i, '').replace(/\s+/g, '');
           const totalNum = Number(order.valorTotal) || 0;
@@ -613,6 +636,9 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         if (sortBy === 'VALOR_DESC') {
           return (b.order.valorTotal || 0) - (a.order.valorTotal || 0);
         }
+        if (sortBy === 'VALOR_ASC') {
+          return (a.order.valorTotal || 0) - (b.order.valorTotal || 0);
+        }
         if (sortBy === 'SALDO_DESC') {
           const getSaldo = (item: { order: Order; record?: OrderFinancialRecord }) => {
             const total = Number(item.order.valorTotal) || 0;
@@ -623,9 +649,33 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
           if (cmp !== 0) return cmp;
           return (b.order.valorTotal || 0) - (a.order.valorTotal || 0);
         }
+        if (sortBy === 'CLIENTE_DESC') {
+          return b.order.clienteNome.localeCompare(a.order.clienteNome, 'pt-BR');
+        }
+        if (sortBy === 'PAGAMENTO_ASC' || sortBy === 'PAGAMENTO_DESC') {
+          const pa = a.record?.meioPagamentoNome || a.order.formaPagamento || '';
+          const pb = b.record?.meioPagamentoNome || b.order.formaPagamento || '';
+          return sortBy === 'PAGAMENTO_ASC' ? pa.localeCompare(pb, 'pt-BR') : pb.localeCompare(pa, 'pt-BR');
+        }
+        if (sortBy === 'CONCILIADO_ASC' || sortBy === 'CONCILIADO_DESC') {
+          const rank = (item: { order: Order; record?: OrderFinancialRecord }) =>
+            getEffectiveReconciliationStatus(item.order, item.record) === 'CONCILIADO' ? 0 : 1;
+          const diff = rank(a) - rank(b);
+          if (diff !== 0) return sortBy === 'CONCILIADO_ASC' ? diff : -diff;
+          return a.order.numeroPedido.localeCompare(b.order.numeroPedido, 'pt-BR');
+        }
+        if (sortBy === 'NF_ASC' || sortBy === 'NF_DESC') {
+          const rank = (item: { order: Order; record?: OrderFinancialRecord }) => {
+            const nf = getEffectiveInvoiceStatus(item.record);
+            return nf === 'EMITIDA' ? 0 : nf === 'DISPENSADA' ? 1 : 2;
+          };
+          const diff = rank(a) - rank(b);
+          if (diff !== 0) return sortBy === 'NF_ASC' ? diff : -diff;
+          return a.order.numeroPedido.localeCompare(b.order.numeroPedido, 'pt-BR');
+        }
         return a.order.clienteNome.localeCompare(b.order.clienteNome, 'pt-BR');
       });
-  }, [scopedEligibleOrders, recordsByOrderId, statusFilter, searchTerm, sortBy]);
+  }, [scopedEligibleOrders, recordsByOrderId, statusFilter, channelColumnFilter, searchTerm, sortBy]);
 
   const groupedRows = useMemo(() => {
     if (groupBy === 'NENHUM') {
@@ -2248,6 +2298,15 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     if (statementDateFilter !== 'TODOS') {
       parts.push(`Extrato: ${DATE_FILTER_LABELS[statementDateFilter]}`);
     }
+    if (channelColumnFilter !== 'TODOS') {
+      const chLabel =
+        channelColumnFilter === 'SEM_MEIO'
+          ? 'Sem meio'
+          : financialChannels.find(
+              c => c.id === channelColumnFilter || c.nome === channelColumnFilter
+            )?.nome || channelColumnFilter;
+      parts.push(`Meio: ${chLabel}`);
+    }
     if (searchTerm.trim()) {
       parts.push(`Busca: "${searchTerm.trim()}"`);
     }
@@ -2407,77 +2466,129 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
 
       {/* Filters & Search */}
       <div className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center justify-between md:bg-white/70 md:border-b md:border-[#e2e8f0] md:px-4 lg:px-5 md:py-2 md:gap-2 print:hidden">
-        <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex items-center w-full md:w-auto md:max-w-full min-w-0 overflow-hidden">
-          <HybridFilterSort
-            dateLabel="Data do Pedido:"
-            dateValue={orderDateFilter}
-            onDateChange={v => setOrderDateFilter(v as FinancialDateFilter)}
-            dateActive={orderDateFilter !== 'TODOS'}
-            dateOptions={[
-              { value: 'TODOS', label: 'Pedido: Todo o Período' },
-              { value: 'MES_ATUAL', label: 'Pedido: Mês Atual' },
-              { value: 'ULTIMOS_30_DIAS', label: 'Pedido: Últimos 30d' },
-              { value: 'ULTIMOS_7_DIAS', label: 'Pedido: Últimos 7d' },
-            ]}
-            secondDateLabel="Data do Extrato:"
-            secondDateValue={statementDateFilter}
-            onSecondDateChange={v => setStatementDateFilter(v as FinancialDateFilter)}
-            secondDateActive={statementDateFilter !== 'TODOS'}
-            secondDateOptions={[
-              { value: 'TODOS', label: 'Extrato: Todo o Período' },
-              { value: 'MES_ATUAL', label: 'Extrato: Mês Atual' },
-              { value: 'ULTIMOS_30_DIAS', label: 'Extrato: Últimos 30d' },
-              { value: 'ULTIMOS_7_DIAS', label: 'Extrato: Últimos 7d' },
-            ]}
-            filterLabel="Situação:"
-            filterValue={statusFilter}
-            onFilterChange={v => setStatusFilter(v as FinancialStatusFilter)}
-            filterActive={statusFilter !== 'TODOS'}
-            filterOptions={[
-              { value: 'PENDENTES_GERAL', label: 'Pendentes (Conc./NF)' },
-              { value: 'PRONTOS_PARA_NF', label: 'Prontos p/ Emitir NF' },
-              { value: 'PENDENTE_CONCILIACAO', label: 'Pendente Conciliação' },
-              { value: 'PENDENTE_NF', label: 'Pendente de NF' },
-              { value: 'CONCLUIDOS', label: 'Conciliado + NF OK' },
-              { value: 'TODOS', label: 'Todos' },
-            ]}
-            sortValue={sortBy}
-            onSortChange={v => setSortBy(v as FinancialSortBy)}
-            sortOptions={[
-              { value: 'DATA_PEDIDO_ASC', label: 'Data Pedido ↑' },
-              { value: 'DATA_PEDIDO_DESC', label: 'Data Pedido ↓' },
-              { value: 'PRIORIDADE_NF', label: 'Prioridade NF / Entrega ↑' },
-              { value: 'DATA_EXTRATO_DESC', label: 'Data Extrato ↓' },
-              { value: 'DATA_EXTRATO_ASC', label: 'Data Extrato ↑' },
-              { value: 'VALOR_DESC', label: 'Maior Valor' },
-              { value: 'SALDO_DESC', label: 'Maior Saldo Pendente' },
-              { value: 'CLIENTE_ASC', label: 'Cliente (A-Z)' },
-            ]}
-            groupValue={groupBy}
-            onGroupChange={v => setGroupBy(v as FinancialGroupBy)}
-            groupOptions={[
-              { value: 'PENDENCIA', label: 'Pendência' },
-              { value: 'MEIO_PAGAMENTO', label: 'Meio Pagamento' },
-              { value: 'LOJA_ORIGEM', label: 'Loja Origem' },
-              { value: 'SITUACAO_NF', label: 'Situação NF' },
-              { value: 'DATA_EXTRATO', label: 'Data Extrato' },
-              { value: 'DATA_PEDIDO', label: 'Data Pedido' },
-              { value: 'NENHUM', label: 'Sem Agrupamento' },
-            ]}
-            hasActiveFilters={
-              orderDateFilter !== 'TODOS' ||
+        {viewMode === 'CARDS' ? (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex items-center w-full md:w-auto md:max-w-full min-w-0 overflow-hidden">
+            <HybridFilterSort
+              dateLabel="Data do Pedido:"
+              dateValue={orderDateFilter}
+              onDateChange={v => setOrderDateFilter(v as FinancialDateFilter)}
+              dateActive={orderDateFilter !== 'TODOS'}
+              dateOptions={[
+                { value: 'TODOS', label: 'Pedido: Todo o Período' },
+                { value: 'MES_ATUAL', label: 'Pedido: Mês Atual' },
+                { value: 'ULTIMOS_30_DIAS', label: 'Pedido: Últimos 30d' },
+                { value: 'ULTIMOS_7_DIAS', label: 'Pedido: Últimos 7d' },
+              ]}
+              secondDateLabel="Data do Extrato:"
+              secondDateValue={statementDateFilter}
+              onSecondDateChange={v => setStatementDateFilter(v as FinancialDateFilter)}
+              secondDateActive={statementDateFilter !== 'TODOS'}
+              secondDateOptions={[
+                { value: 'TODOS', label: 'Extrato: Todo o Período' },
+                { value: 'MES_ATUAL', label: 'Extrato: Mês Atual' },
+                { value: 'ULTIMOS_30_DIAS', label: 'Extrato: Últimos 30d' },
+                { value: 'ULTIMOS_7_DIAS', label: 'Extrato: Últimos 7d' },
+              ]}
+              filterLabel="Situação:"
+              filterValue={statusFilter}
+              onFilterChange={v => setStatusFilter(v as FinancialStatusFilter)}
+              filterActive={statusFilter !== 'TODOS'}
+              filterOptions={[
+                { value: 'PENDENTES_GERAL', label: 'Pendentes (Conc./NF)' },
+                { value: 'PRONTOS_PARA_NF', label: 'Prontos p/ Emitir NF' },
+                { value: 'PENDENTE_CONCILIACAO', label: 'Pendente Conciliação' },
+                { value: 'PENDENTE_NF', label: 'Pendente de NF' },
+                { value: 'CONCLUIDOS', label: 'Conciliado + NF OK' },
+                { value: 'TODOS', label: 'Todos' },
+              ]}
+              sortValue={sortBy}
+              onSortChange={v => setSortBy(v as FinancialSortBy)}
+              sortOptions={[
+                { value: 'DATA_PEDIDO_ASC', label: 'Data Pedido ↑' },
+                { value: 'DATA_PEDIDO_DESC', label: 'Data Pedido ↓' },
+                { value: 'PRIORIDADE_NF', label: 'Prioridade NF / Entrega ↑' },
+                { value: 'DATA_EXTRATO_DESC', label: 'Data Extrato ↓' },
+                { value: 'DATA_EXTRATO_ASC', label: 'Data Extrato ↑' },
+                { value: 'VALOR_DESC', label: 'Maior Valor' },
+                { value: 'VALOR_ASC', label: 'Menor Valor' },
+                { value: 'SALDO_DESC', label: 'Maior Saldo Pendente' },
+                { value: 'CLIENTE_ASC', label: 'Cliente (A-Z)' },
+                { value: 'CLIENTE_DESC', label: 'Cliente (Z-A)' },
+              ]}
+              groupValue={groupBy}
+              onGroupChange={v => setGroupBy(v as FinancialGroupBy)}
+              groupOptions={[
+                { value: 'PENDENCIA', label: 'Pendência' },
+                { value: 'MEIO_PAGAMENTO', label: 'Meio Pagamento' },
+                { value: 'LOJA_ORIGEM', label: 'Loja Origem' },
+                { value: 'SITUACAO_NF', label: 'Situação NF' },
+                { value: 'DATA_EXTRATO', label: 'Data Extrato' },
+                { value: 'DATA_PEDIDO', label: 'Data Pedido' },
+                { value: 'NENHUM', label: 'Sem Agrupamento' },
+              ]}
+              hasActiveFilters={
+                orderDateFilter !== 'TODOS' ||
+                statementDateFilter !== 'TODOS' ||
+                statusFilter !== 'TODOS' ||
+                channelColumnFilter !== 'TODOS' ||
+                searchTerm.trim() !== ''
+              }
+              onResetFilters={() => {
+                setOrderDateFilter('TODOS');
+                setStatementDateFilter('TODOS');
+                setStatusFilter('TODOS');
+                setChannelColumnFilter('TODOS');
+                setSearchTerm('');
+              }}
+            />
+          </div>
+        ) : (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 w-full md:w-auto min-w-0">
+            <div
+              className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+              title="Agrupar por"
+            >
+              <Layers className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <select
+                value={groupBy}
+                onChange={e => setGroupBy(e.target.value as FinancialGroupBy)}
+                aria-label="Agrupar por"
+                className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+              >
+                <option value="PENDENCIA">Pendência</option>
+                <option value="MEIO_PAGAMENTO">Meio Pagamento</option>
+                <option value="LOJA_ORIGEM">Loja Origem</option>
+                <option value="SITUACAO_NF">Situação NF</option>
+                <option value="DATA_EXTRATO">Data Extrato</option>
+                <option value="DATA_PEDIDO">Data Pedido</option>
+                <option value="NENHUM">Sem Agrupamento</option>
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            {(orderDateFilter !== 'TODOS' ||
               statementDateFilter !== 'TODOS' ||
               statusFilter !== 'TODOS' ||
-              searchTerm.trim() !== ''
-            }
-            onResetFilters={() => {
-              setOrderDateFilter('TODOS');
-              setStatementDateFilter('TODOS');
-              setStatusFilter('TODOS');
-              setSearchTerm('');
-            }}
-          />
-        </div>
+              channelColumnFilter !== 'TODOS' ||
+              searchTerm.trim() !== '') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOrderDateFilter('TODOS');
+                  setStatementDateFilter('TODOS');
+                  setStatusFilter('TODOS');
+                  setChannelColumnFilter('TODOS');
+                  setSearchTerm('');
+                }}
+                title="Limpar filtros"
+                className="inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Limpar filtros</span>
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 w-full md:flex-1 md:min-w-[140px] md:max-w-xs">
           <SearchInput
@@ -2866,32 +2977,151 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
             <colgroup>
               <col className="w-[126px]" />
               <col className="min-w-[120px]" />
-              <col className="w-[96px]" />
-              <col className="w-[104px]" />
+              <col className="w-[108px]" />
+              <col className="w-[112px]" />
               <col className="w-[208px]" />
-              <col className="w-[62px]" />
-              <col className="w-[58px]" />
+              <col className="w-[88px]" />
+              <col className="w-[86px]" />
             </colgroup>
             <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10px] font-mono uppercase tracking-tight text-slate-500">
               <tr>
-                <th className="py-2 px-1.5 font-semibold leading-tight">Pedido / Data / Status</th>
                 <th className="py-2 px-1.5 font-semibold leading-tight">
-                  {hideUnidadeCol ? 'Cliente / Entrega' : 'Cliente / Entrega / Unidade'}
+                  <ColumnFilterSortHeader
+                    label="Pedido / Data / Status"
+                    allowWrap
+                    sortValue={sortBy}
+                    onSortChange={v => setSortBy(v as FinancialSortBy)}
+                    sortOptions={[
+                      { value: 'DATA_PEDIDO_ASC', label: 'Data Pedido ↑', direction: 'asc' },
+                      { value: 'DATA_PEDIDO_DESC', label: 'Data Pedido ↓', direction: 'desc' },
+                    ]}
+                    filterTitle="Data do Pedido"
+                    filterValue={orderDateFilter}
+                    onFilterChange={v => setOrderDateFilter(v as FinancialDateFilter)}
+                    filterOptions={[
+                      { value: 'TODOS', label: 'Pedido: Todo o Período' },
+                      { value: 'MES_ATUAL', label: 'Pedido: Mês Atual' },
+                      { value: 'ULTIMOS_30_DIAS', label: 'Pedido: Últimos 30d' },
+                      { value: 'ULTIMOS_7_DIAS', label: 'Pedido: Últimos 7d' },
+                    ]}
+                  />
                 </th>
                 <th className="py-2 px-1.5 font-semibold leading-tight">
-                  Forma / Pagamento
+                  <ColumnFilterSortHeader
+                    label={hideUnidadeCol ? 'Cliente / Entrega' : 'Cliente / Entrega / Unidade'}
+                    allowWrap
+                    sortValue={sortBy}
+                    onSortChange={v => setSortBy(v as FinancialSortBy)}
+                    sortOptions={[
+                      { value: 'CLIENTE_ASC', label: 'Cliente (A-Z)', direction: 'asc' },
+                      { value: 'CLIENTE_DESC', label: 'Cliente (Z-A)', direction: 'desc' },
+                    ]}
+                    searchValue={searchTerm}
+                    searchPlaceholder="Pedido, cliente, meio..."
+                    onSearchChange={setSearchTerm}
+                  />
+                </th>
+                <th className="py-2 px-1.5 font-semibold leading-tight">
+                  <ColumnFilterSortHeader
+                    label="Forma / Pagamento"
+                    allowWrap
+                    sortValue={sortBy}
+                    onSortChange={v => setSortBy(v as FinancialSortBy)}
+                    sortOptions={[
+                      { value: 'PAGAMENTO_ASC', label: 'Pagamento (A-Z)', direction: 'asc' },
+                      { value: 'PAGAMENTO_DESC', label: 'Pagamento (Z-A)', direction: 'desc' },
+                    ]}
+                    filterTitle="Meio de Pagamento"
+                    filterValue={channelColumnFilter}
+                    onFilterChange={setChannelColumnFilter}
+                    filterOptions={[
+                      { value: 'TODOS', label: 'Todos os Meios' },
+                      { value: 'SEM_MEIO', label: 'Sem Meio Definido' },
+                      ...financialChannels.map(ch => ({ value: ch.id, label: ch.nome })),
+                    ]}
+                  />
                 </th>
                 <th className="py-2 px-1.5 font-semibold text-right leading-tight">
-                  Valor Pedido
+                  <ColumnFilterSortHeader
+                    label="Valor Pedido"
+                    align="right"
+                    allowWrap
+                    sortValue={sortBy}
+                    onSortChange={v => setSortBy(v as FinancialSortBy)}
+                    sortOptions={[
+                      { value: 'VALOR_DESC', label: 'Maior Valor ↓', direction: 'desc' },
+                      { value: 'VALOR_ASC', label: 'Menor Valor ↑', direction: 'asc' },
+                      { value: 'SALDO_DESC', label: 'Maior Saldo Pendente', direction: 'custom' },
+                    ]}
+                  />
                 </th>
                 <th className="py-2 px-1.5 font-semibold leading-tight">
-                  Valor / Data do Extrato
+                  <ColumnFilterSortHeader
+                    label="Valor / Data do Extrato"
+                    allowWrap
+                    sortValue={sortBy}
+                    onSortChange={v => setSortBy(v as FinancialSortBy)}
+                    sortOptions={[
+                      { value: 'DATA_EXTRATO_DESC', label: 'Data Extrato ↓', direction: 'desc' },
+                      { value: 'DATA_EXTRATO_ASC', label: 'Data Extrato ↑', direction: 'asc' },
+                    ]}
+                    filterTitle="Data do Extrato"
+                    filterValue={statementDateFilter}
+                    onFilterChange={v => setStatementDateFilter(v as FinancialDateFilter)}
+                    filterOptions={[
+                      { value: 'TODOS', label: 'Extrato: Todo o Período' },
+                      { value: 'MES_ATUAL', label: 'Extrato: Mês Atual' },
+                      { value: 'ULTIMOS_30_DIAS', label: 'Extrato: Últimos 30d' },
+                      { value: 'ULTIMOS_7_DIAS', label: 'Extrato: Últimos 7d' },
+                    ]}
+                  />
                 </th>
                 <th className="py-2 px-1 font-semibold text-center whitespace-nowrap">
-                  Conciliado
+                  <ColumnFilterSortHeader
+                    label="Conciliado"
+                    align="center"
+                    sortValue={sortBy}
+                    onSortChange={v => setSortBy(v as FinancialSortBy)}
+                    sortOptions={[
+                      { value: 'CONCILIADO_ASC', label: 'Conciliados primeiro', direction: 'asc' },
+                      { value: 'CONCILIADO_DESC', label: 'Pendentes primeiro', direction: 'desc' },
+                    ]}
+                    filterTitle="Situação"
+                    filterValue={statusFilter}
+                    onFilterChange={v => setStatusFilter(v as FinancialStatusFilter)}
+                    filterOptions={[
+                      { value: 'TODOS', label: 'Todos' },
+                      { value: 'PENDENTES_GERAL', label: 'Pendentes (Conc./NF)' },
+                      { value: 'PENDENTE_CONCILIACAO', label: 'Pendente Conciliação' },
+                      { value: 'PRONTOS_PARA_NF', label: 'Prontos p/ Emitir NF' },
+                      { value: 'PENDENTE_NF', label: 'Pendente de NF' },
+                      { value: 'CONCLUIDOS', label: 'Conciliado + NF OK' },
+                    ]}
+                  />
                 </th>
                 <th className="py-2 px-1 font-semibold text-center leading-tight">
-                  Nota Fiscal
+                  <ColumnFilterSortHeader
+                    label="Nota Fiscal"
+                    align="center"
+                    allowWrap
+                    sortValue={sortBy}
+                    onSortChange={v => setSortBy(v as FinancialSortBy)}
+                    sortOptions={[
+                      { value: 'PRIORIDADE_NF', label: 'Prioridade NF / Entrega', direction: 'custom' },
+                      { value: 'NF_ASC', label: 'NF Emitida primeiro', direction: 'asc' },
+                      { value: 'NF_DESC', label: 'NF Pendente primeiro', direction: 'desc' },
+                    ]}
+                    filterTitle="Situação NF"
+                    filterValue={statusFilter}
+                    onFilterChange={v => setStatusFilter(v as FinancialStatusFilter)}
+                    filterOptions={[
+                      { value: 'TODOS', label: 'Todos' },
+                      { value: 'PRONTOS_PARA_NF', label: 'Prontos p/ Emitir NF' },
+                      { value: 'PENDENTE_NF', label: 'Pendente de NF' },
+                      { value: 'CONCLUIDOS', label: 'Conciliado + NF OK' },
+                      { value: 'PENDENTES_GERAL', label: 'Pendentes (Conc./NF)' },
+                    ]}
+                  />
                 </th>
               </tr>
             </thead>

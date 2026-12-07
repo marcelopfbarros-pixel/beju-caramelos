@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import {
   CrmInteraction,
   CrmLead,
@@ -6,6 +6,8 @@ import {
   CrmLeadTemperature,
   CrmStageConfig,
   Customer,
+  Order,
+  OrderStatus,
   StoreUnit,
   UserProfile,
 } from '../types';
@@ -21,6 +23,7 @@ import { dispatchCrmMessage } from '../services/crmWhatsAppAdapter';
 import { formatPhoneBR } from '../utils/phoneFormat';
 import { CurrencyInput, formatCurrencyBR } from './CurrencyInput';
 import { SearchInput } from './SearchInput';
+import { CrmInteractionsTimeline } from './CrmInteractionsTimeline';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -28,8 +31,10 @@ import {
   Calendar,
   ChevronDown,
   Flame,
+  Lock,
   MessageCircle,
   Plus,
+  RotateCcw,
   ShoppingBag,
   Snowflake,
   Thermometer,
@@ -42,12 +47,19 @@ interface CrmKanbanTabProps {
   stages: CrmStageConfig[];
   units: StoreUnit[];
   customers: Customer[];
+  orders?: Order[];
+  interactions?: CrmInteraction[];
   userProfile: UserProfile;
   activeUnitId: string;
+  viewMode?: 'BOARD' | 'CARDS' | 'TABLE';
   createSignal?: number;
   onSaveLead: (lead: CrmLead) => Promise<CrmLead | void> | CrmLead | void;
   onDeleteLead: (leadId: string) => Promise<void> | void;
   onSaveInteraction: (interaction: CrmInteraction) => Promise<CrmInteraction | void> | CrmInteraction | void;
+  onDeleteInteraction?: (interactionId: string) => Promise<void> | void;
+  onVerifyPin?: (pin: string) => Promise<boolean> | boolean;
+  adminUsers?: Array<{ nome: string; email: string }>;
+  onReturnLeadToProspecting?: (lead: CrmLead, adminEmail: string, adminPin: string) => Promise<void>;
   onConvertLeadToOrder: (lead: CrmLead) => void;
 }
 
@@ -66,17 +78,176 @@ const TEMP_BADGES: Record<CrmLeadTemperature, { label: string; cls: string; icon
   FRIO: { label: 'Frio', cls: 'bg-slate-100 text-slate-700 border-slate-200', icon: Snowflake },
 };
 
+interface StageColorTheme {
+  columnBorder: string;
+  headerBg: string;
+  countBadge: string;
+  cardCls: string;
+  bodyBg: string;
+}
+
+const PROGRESSIVE_STAGE_THEMES: StageColorTheme[] = [
+  {
+    columnBorder: 'border-blue-200',
+    headerBg: 'bg-blue-100/75 border-b border-blue-200/90',
+    countBadge: 'bg-white text-blue-800 border-blue-200',
+    cardCls: 'bg-blue-50/55 border-blue-200 border-l-4 border-l-blue-500 hover:bg-blue-50/90',
+    bodyBg: 'bg-blue-50/30',
+  },
+  {
+    columnBorder: 'border-indigo-200',
+    headerBg: 'bg-indigo-100/75 border-b border-indigo-200/90',
+    countBadge: 'bg-white text-indigo-800 border-indigo-200',
+    cardCls: 'bg-indigo-50/55 border-indigo-200 border-l-4 border-l-indigo-500 hover:bg-indigo-50/90',
+    bodyBg: 'bg-indigo-50/30',
+  },
+  {
+    columnBorder: 'border-violet-200',
+    headerBg: 'bg-violet-100/75 border-b border-violet-200/90',
+    countBadge: 'bg-white text-violet-800 border-violet-200',
+    cardCls: 'bg-violet-50/55 border-violet-200 border-l-4 border-l-violet-500 hover:bg-violet-50/90',
+    bodyBg: 'bg-violet-50/30',
+  },
+  {
+    columnBorder: 'border-fuchsia-200',
+    headerBg: 'bg-fuchsia-100/75 border-b border-fuchsia-200/90',
+    countBadge: 'bg-white text-fuchsia-800 border-fuchsia-200',
+    cardCls: 'bg-fuchsia-50/55 border-fuchsia-200 border-l-4 border-l-fuchsia-500 hover:bg-fuchsia-50/90',
+    bodyBg: 'bg-fuchsia-50/30',
+  },
+  {
+    columnBorder: 'border-rose-200',
+    headerBg: 'bg-rose-100/75 border-b border-rose-200/90',
+    countBadge: 'bg-white text-rose-800 border-rose-200',
+    cardCls: 'bg-rose-50/55 border-rose-200 border-l-4 border-l-rose-500 hover:bg-rose-50/90',
+    bodyBg: 'bg-rose-50/30',
+  },
+  {
+    columnBorder: 'border-red-200',
+    headerBg: 'bg-red-100/75 border-b border-red-200/90',
+    countBadge: 'bg-white text-red-800 border-red-200',
+    cardCls: 'bg-red-50/55 border-red-200 border-l-4 border-l-red-500 hover:bg-red-50/90',
+    bodyBg: 'bg-red-50/30',
+  },
+];
+
+function getProgressiveStageTheme(colIdx: number, totalCols: number): StageColorTheme {
+  if (totalCols <= 1) return PROGRESSIVE_STAGE_THEMES[0];
+  const mappedIdx = Math.round((colIdx / (totalCols - 1)) * (PROGRESSIVE_STAGE_THEMES.length - 1));
+  return PROGRESSIVE_STAGE_THEMES[mappedIdx];
+}
+
+const CONFIRMED_ORDER_STATUSES = new Set<OrderStatus>([
+  'CONFIRMADO',
+  'EM_PRODUCAO',
+  'PRONTO',
+  'EM_ROTA',
+  'ENTREGUE',
+]);
+
+const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
+  PENDENTE: 'Pendente',
+  CONFIRMADO: 'Confirmado',
+  EM_PRODUCAO: 'Em Produção',
+  PRONTO: 'Pronto',
+  EM_ROTA: 'Em Rota',
+  ENTREGUE: 'Entregue',
+  CANCELADO: 'Cancelado',
+};
+
+function isOrderConfirmedForClosing(status?: OrderStatus): boolean {
+  return !!status && CONFIRMED_ORDER_STATUSES.has(status);
+}
+
+function toLocalYyyyMmDd(raw?: string): string | null {
+  if (!raw) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return null;
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function resolveOrderEligibilityForClosing(
+  lead: Partial<CrmLead>,
+  allOrders: Order[],
+  allLeads: CrmLead[]
+): { allowed: boolean; order?: Order; blockedReason?: string } {
+  if (lead.pedidoConvertidoId) {
+    const linked = allOrders.find(o => o.id === lead.pedidoConvertidoId);
+    if (linked) {
+      if (isOrderConfirmedForClosing(linked.status)) {
+        return { allowed: true, order: linked };
+      }
+      return {
+        allowed: false,
+        order: linked,
+        blockedReason: `Não é possível mover para Fechado: o pedido ${linked.numeroPedido} vinculado está com status "${ORDER_STATUS_LABELS[linked.status]}". Altere o pedido para Confirmado primeiro.`,
+      };
+    }
+  }
+
+  const usedOrderIds = new Set(
+    allLeads
+      .filter(l => l.id !== lead.id && l.pedidoConvertidoId)
+      .map(l => l.pedidoConvertidoId!)
+  );
+  const phoneKey = normalizePhoneKey(lead.clienteTelefone || '');
+  if (phoneKey.length >= 8) {
+    const leadDate = toLocalYyyyMmDd(lead.createdAt);
+    const candidates = allOrders
+      .filter(o => {
+        if (usedOrderIds.has(o.id)) return false;
+        if (normalizePhoneKey(o.clienteTelefone) !== phoneKey) return false;
+        if (leadDate) {
+          const ordDate = toLocalYyyyMmDd(o.dataPedido);
+          if (ordDate && ordDate < leadDate) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => new Date(b.dataPedido).getTime() - new Date(a.dataPedido).getTime());
+
+    const confirmedMatch = candidates.find(o => isOrderConfirmedForClosing(o.status));
+    if (confirmedMatch) {
+      return { allowed: true, order: confirmedMatch };
+    }
+    const pendingMatch = candidates.find(o => o.status === 'PENDENTE');
+    if (pendingMatch) {
+      return {
+        allowed: false,
+        order: pendingMatch,
+        blockedReason: `Não é possível mover para Fechado: o pedido ${pendingMatch.numeroPedido} deste cliente ainda está como "Pendente". Confirme o pedido primeiro.`,
+      };
+    }
+  }
+
+  return {
+    allowed: false,
+    blockedReason:
+      'Não é possível mover para Fechado: é necessário lançar um Pedido com status Confirmado primeiro (use o botão "Pedido" no card).',
+  };
+}
+
 export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
   leads,
   stages,
   units,
   customers,
+  orders = [],
+  interactions = [],
   userProfile,
   activeUnitId,
+  viewMode = 'BOARD',
   createSignal = 0,
   onSaveLead,
   onDeleteLead,
   onSaveInteraction,
+  onDeleteInteraction,
+  onVerifyPin,
+  adminUsers = [],
+  onReturnLeadToProspecting,
   onConvertLeadToOrder,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
@@ -86,6 +257,16 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
   const [draggedLeadId, setDraggedLeadId] = useState<string | null>(null);
   const [isLeadModalOpen, setIsLeadModalOpen] = useState(false);
   const [editingLead, setEditingLead] = useState<Partial<CrmLead> | null>(null);
+  const [showCustomerSuggestions, setShowCustomerSuggestions] = useState(false);
+  const [stageBlockError, setStageBlockError] = useState<string | null>(null);
+  const [modalStageError, setModalStageError] = useState<string | null>(null);
+
+  // Admin approval modal for returning a lead to Prospecção
+  const [returnTargetLead, setReturnTargetLead] = useState<CrmLead | null>(null);
+  const [returnAdminEmail, setReturnAdminEmail] = useState('');
+  const [returnAdminPin, setReturnAdminPin] = useState('');
+  const [returnError, setReturnError] = useState<string | null>(null);
+  const [returningLead, setReturningLead] = useState(false);
 
   const allowedUnitIds = useMemo(() => {
     if (userProfile.role === 'ADMIN') return units.map(u => u.id);
@@ -142,6 +323,8 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
       activeUnitId && activeUnitId !== 'TODAS'
         ? activeUnitId
         : userProfile.unidadePadraoId || selectableUnits[0]?.id || units[0]?.id || '';
+    setShowCustomerSuggestions(false);
+    setModalStageError(null);
     setEditingLead({
       titulo: '',
       clienteNome: '',
@@ -157,14 +340,21 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
     setIsLeadModalOpen(true);
   };
 
+  const lastHandledCreateSignalRef = useRef(createSignal);
+
   useEffect(() => {
-    if (createSignal > 0) {
+    if (createSignal > lastHandledCreateSignalRef.current) {
+      lastHandledCreateSignalRef.current = createSignal;
       openNewLead();
+    } else {
+      lastHandledCreateSignalRef.current = createSignal;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [createSignal]);
 
   const openEditLead = (lead: CrmLead) => {
+    setShowCustomerSuggestions(false);
+    setModalStageError(null);
     setEditingLead({ ...lead });
     setIsLeadModalOpen(true);
   };
@@ -174,9 +364,25 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
     if (idx < 0) return;
     const target = activeColumns[idx + direction];
     if (!target) return;
+
+    let linkedOrderId = lead.pedidoConvertidoId;
+    if (target.key === FIXED_STAGE_WON && lead.etapa !== FIXED_STAGE_WON) {
+      const eligibility = resolveOrderEligibilityForClosing(lead, orders, leads);
+      if (!eligibility.allowed) {
+        setStageBlockError(
+          eligibility.blockedReason ||
+            'Não é possível mover para Fechado sem um Pedido Confirmado.'
+        );
+        return;
+      }
+      linkedOrderId = eligibility.order?.id || linkedOrderId;
+    }
+
+    setStageBlockError(null);
     await onSaveLead({
       ...lead,
       etapa: target.key,
+      pedidoConvertidoId: linkedOrderId,
       ultimoContatoEm: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     });
@@ -187,9 +393,25 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
     const lead = scopedLeads.find(l => l.id === draggedLeadId);
     setDraggedLeadId(null);
     if (!lead || lead.etapa === stageKey) return;
+
+    let linkedOrderId = lead.pedidoConvertidoId;
+    if (stageKey === FIXED_STAGE_WON && lead.etapa !== FIXED_STAGE_WON) {
+      const eligibility = resolveOrderEligibilityForClosing(lead, orders, leads);
+      if (!eligibility.allowed) {
+        setStageBlockError(
+          eligibility.blockedReason ||
+            'Não é possível mover para Fechado sem um Pedido Confirmado.'
+        );
+        return;
+      }
+      linkedOrderId = eligibility.order?.id || linkedOrderId;
+    }
+
+    setStageBlockError(null);
     await onSaveLead({
       ...lead,
       etapa: stageKey,
+      pedidoConvertidoId: linkedOrderId,
       ultimoContatoEm: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     });
@@ -232,6 +454,22 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
       alert('Selecione a unidade de atendimento.');
       return;
     }
+    const targetStage = editingLead.etapa || FIXED_STAGE_NEW;
+    const existingLead = editingLead.id ? leads.find(l => l.id === editingLead.id) : undefined;
+    let resolvedOrderId = editingLead.pedidoConvertidoId;
+    if (targetStage === FIXED_STAGE_WON && existingLead?.etapa !== FIXED_STAGE_WON) {
+      const eligibility = resolveOrderEligibilityForClosing(editingLead, orders, leads);
+      if (!eligibility.allowed) {
+        setModalStageError(
+          eligibility.blockedReason ||
+            'Não é possível mover para Fechado sem um Pedido Confirmado.'
+        );
+        return;
+      }
+      resolvedOrderId = eligibility.order?.id || resolvedOrderId;
+    }
+    setModalStageError(null);
+
     const phoneKey = normalizePhoneKey(editingLead.clienteTelefone);
     const matchedCustomer =
       customers.find(c => c.id === editingLead.clienteId) ||
@@ -245,12 +483,12 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
       clienteNome: editingLead.clienteNome.trim(),
       clienteTelefone: formatPhoneBR(editingLead.clienteTelefone.trim()) || editingLead.clienteTelefone.trim(),
       origem: editingLead.origem || 'WHATSAPP',
-      etapa: editingLead.etapa || FIXED_STAGE_NEW,
+      etapa: targetStage,
       valorEstimado: Math.max(0, Number(editingLead.valorEstimado) || 0),
       dataEvento: editingLead.dataEvento || undefined,
       temperatura: editingLead.temperatura || 'MORNO',
-      motivoPerda: editingLead.etapa === FIXED_STAGE_LOST ? editingLead.motivoPerda?.trim() || undefined : undefined,
-      pedidoConvertidoId: editingLead.pedidoConvertidoId,
+      motivoPerda: targetStage === FIXED_STAGE_LOST ? editingLead.motivoPerda?.trim() || undefined : undefined,
+      pedidoConvertidoId: resolvedOrderId,
       ultimoContatoEm: editingLead.ultimoContatoEm || nowIso,
       responsavelNome: editingLead.responsavelNome || userProfile.nome,
       observacoes: editingLead.observacoes?.trim() || undefined,
@@ -265,7 +503,7 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
   const STALE_MS = 48 * 60 * 60 * 1000;
 
   return (
-    <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
+    <div className="flex-1 min-h-0 min-w-0 w-full max-w-full flex flex-col overflow-hidden">
       {/* Compact KPI Strip: grid-cols-2 mobile, 4 cols desktop */}
       <div className="px-3 py-2.5 sm:px-6 bg-white/80 border-b border-[#e2e8f0] shrink-0">
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
@@ -323,7 +561,7 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
       </div>
 
       {/* Filters */}
-      <div className="px-3 py-2 sm:px-6 bg-white/60 border-b border-[#e2e8f0] flex flex-col md:flex-row md:items-center justify-between gap-2 shrink-0">
+      <div className="px-3 py-2 sm:px-6 bg-white/60 border-b border-[#e2e8f0] flex flex-col md:flex-row md:items-center justify-between gap-2 shrink-0 min-w-0">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           {(['TODOS', 'QUENTE', 'MORNO', 'FRIO'] as const).map(t => (
             <button
@@ -351,7 +589,7 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
             {showLost ? 'Ocultar Perdidos' : 'Ver Perdidos'}
           </button>
         </div>
-        <div className="w-full md:max-w-xs">
+        <div className="w-full md:max-w-xs min-w-0">
           <SearchInput
             value={searchTerm}
             onChange={setSearchTerm}
@@ -360,69 +598,95 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
         </div>
       </div>
 
-      {/* Kanban Board */}
-      <div className="flex-1 min-h-0 min-w-0 overflow-y-auto md:overflow-y-hidden md:overflow-x-auto p-3 sm:p-4">
-        <div className="flex flex-col md:flex-row gap-3 md:h-full md:min-w-max">
+      {/* Stage Block Error Banner */}
+      {stageBlockError && (
+        <div className="mx-3 mt-2.5 sm:mx-6 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span className="font-semibold">{stageBlockError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStageBlockError(null)}
+            aria-label="Fechar aviso"
+            className="p-1 text-rose-500 hover:text-rose-800 rounded cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Kanban Board / Cards / Table */}
+      {viewMode === 'BOARD' ? (
+      <div className="flex-1 min-h-0 min-w-0 w-full max-w-full overflow-y-auto md:overflow-y-hidden md:overflow-x-auto p-2.5 sm:p-3">
+        <div className="flex flex-col md:flex-row gap-2 md:h-full w-full min-w-0">
           {activeColumns.map((col, colIdx) => {
+            const theme = getProgressiveStageTheme(colIdx, activeColumns.length);
             const colLeads = filteredLeads.filter(l => l.etapa === col.key);
             const colSum = colLeads.reduce((s, l) => s + (Number(l.valorEstimado) || 0), 0);
             return (
-              <div
-                key={col.key}
-                onDragOver={e => e.preventDefault()}
-                onDrop={() => void handleDropOnStage(col.key)}
-                className="w-full md:w-72 shrink-0 bg-white border border-[#e2e8f0] rounded-xl flex flex-col md:h-full overflow-hidden shadow-2xs"
-              >
-                <div className="px-3 py-2.5 bg-emerald-50 border-b border-emerald-200/80 flex items-center justify-between gap-2 shrink-0">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-bold text-slate-900 truncate">{col.label}</span>
-                      <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-white text-emerald-800 border border-emerald-200">
-                        {colLeads.length}
+                <div
+                  key={col.key}
+                  onDragOver={e => e.preventDefault()}
+                  onDrop={() => void handleDropOnStage(col.key)}
+                  className={`w-full md:flex-1 ${
+                    activeColumns.length > 6 ? 'md:min-w-[140px]' : 'md:min-w-0'
+                  } bg-white border ${theme.columnBorder} rounded-xl flex flex-col md:h-full overflow-hidden shadow-2xs`}
+                >
+                  <div className={`px-2.5 py-2 ${theme.headerBg} flex items-center justify-between gap-1.5 shrink-0 min-w-0`}>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1 min-w-0">
+                        <span title={col.label} className="text-xs font-bold text-slate-900 truncate">{col.label}</span>
+                        <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full border shrink-0 ${theme.countBadge}`}>
+                          {colLeads.length}
+                        </span>
+                      </div>
+                      <span
+                        title={`${col.probability}% • R$ ${formatCurrencyBR(colSum)}`}
+                        className="text-[10px] font-mono text-slate-600 block truncate"
+                      >
+                        {col.probability}% • R$ {formatCurrencyBR(colSum)}
                       </span>
                     </div>
-                    <span className="text-[10px] font-mono text-slate-600 block">
-                      {col.probability}% • R$ {formatCurrencyBR(colSum)}
-                    </span>
                   </div>
-                </div>
 
-                <div className="p-2 space-y-2 md:flex-1 md:min-h-0 md:overflow-y-auto">
-                  {colLeads.length === 0 ? (
-                    <div className="py-6 text-center text-[11px] text-slate-400 italic">
-                      Nenhuma oportunidade
-                    </div>
-                  ) : (
-                    colLeads.map(lead => {
-                      const tempMeta = TEMP_BADGES[lead.temperatura] || TEMP_BADGES.MORNO;
-                      const TempIcon = tempMeta.icon;
-                      const isClosed = lead.etapa === FIXED_STAGE_WON || lead.etapa === FIXED_STAGE_LOST;
-                      const lastTs = new Date(lead.ultimoContatoEm || lead.createdAt).getTime();
-                      const isStale = !isClosed && !Number.isNaN(lastTs) && nowMs - lastTs > STALE_MS;
-                      const unitName = units.find(u => u.id === lead.unidadeId)?.nome || '';
-                      const isEditing = isLeadModalOpen && editingLead?.id === lead.id;
-                      return (
-                        <div
-                          key={lead.id}
-                          draggable
-                          onDragStart={() => setDraggedLeadId(lead.id)}
-                          onClick={() => openEditLead(lead)}
-                          className={`p-2.5 rounded-xl border transition-colors cursor-pointer space-y-2 ${
-                            isEditing
-                              ? 'bg-emerald-50/70 border-emerald-400 ring-1 ring-emerald-400'
-                              : isStale
-                              ? 'bg-amber-50/40 border-amber-300 hover:bg-amber-50/70'
-                              : 'bg-white border-slate-200 hover:border-emerald-300 hover:bg-slate-50/60'
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-1.5">
-                            <div className="min-w-0">
-                              <h4 className="text-xs font-bold text-slate-900 truncate">{lead.titulo}</h4>
-                              <p className="text-[11px] text-slate-600 truncate">{lead.clienteNome}</p>
+                  <div className={`p-1.5 sm:p-2 space-y-2 md:flex-1 md:min-h-0 md:overflow-y-auto overflow-x-hidden ${theme.bodyBg}`}>
+                    {colLeads.length === 0 ? (
+                      <div className="py-6 text-center text-[11px] text-slate-400 italic">
+                        Nenhuma oportunidade
+                      </div>
+                    ) : (
+                      colLeads.map(lead => {
+                        const tempMeta = TEMP_BADGES[lead.temperatura] || TEMP_BADGES.MORNO;
+                        const TempIcon = tempMeta.icon;
+                        const isClosed = lead.etapa === FIXED_STAGE_WON || lead.etapa === FIXED_STAGE_LOST;
+                        const lastTs = new Date(lead.ultimoContatoEm || lead.createdAt).getTime();
+                        const isStale = !isClosed && !Number.isNaN(lastTs) && nowMs - lastTs > STALE_MS;
+                        const unitName = units.find(u => u.id === lead.unidadeId)?.nome || '';
+                        const linkedOrder = lead.pedidoConvertidoId
+                          ? orders.find(o => o.id === lead.pedidoConvertidoId)
+                          : undefined;
+                        const isEditing = isLeadModalOpen && editingLead?.id === lead.id;
+                        return (
+                          <div
+                            key={lead.id}
+                            draggable
+                            onDragStart={() => setDraggedLeadId(lead.id)}
+                            onClick={() => openEditLead(lead)}
+                            className={`p-2 rounded-xl border transition-colors cursor-pointer space-y-1.5 min-w-0 overflow-hidden ${
+                              isEditing
+                                ? `${theme.cardCls} ring-2 ring-brand-500 shadow-sm`
+                                : theme.cardCls
+                            }`}
+                          >
+                          <div className="flex items-start justify-between gap-1 min-w-0">
+                            <div className="min-w-0 flex-1">
+                              <h4 title={lead.titulo} className="text-xs font-bold text-slate-900 truncate">{lead.titulo}</h4>
+                              <p title={lead.clienteNome} className="text-[11px] font-semibold text-red-600 truncate">{lead.clienteNome}</p>
                             </div>
-                            <span className={`inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full border shrink-0 ${tempMeta.cls}`}>
-                              <TempIcon className="w-2.5 h-2.5" />
-                              <span>{tempMeta.label}</span>
+                            <span title={tempMeta.label} className={`inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full border shrink-0 ${tempMeta.cls}`}>
+                              <TempIcon className="w-2.5 h-2.5 shrink-0" />
+                              <span className="hidden 2xl:inline">{tempMeta.label}</span>
                             </span>
                           </div>
 
@@ -430,7 +694,7 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
                             <span className="font-bold text-emerald-700">
                               R$ {formatCurrencyBR(lead.valorEstimado)}
                             </span>
-                            {lead.dataEvento && (
+                            {lead.dataEvento && /^\d{4}-\d{2}-\d{2}$/.test(lead.dataEvento) && (
                               <span className="inline-flex items-center gap-1 text-[10px] text-slate-500">
                                 <Calendar className="w-3 h-3" />
                                 {lead.dataEvento.split('-').reverse().join('/')}
@@ -452,12 +716,25 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
                                 &gt;48h
                               </span>
                             )}
+                            {linkedOrder && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-semibold border ${
+                                  isOrderConfirmedForClosing(linkedOrder.status)
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : linkedOrder.status === 'PENDENTE'
+                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                      : 'bg-rose-50 text-rose-700 border-rose-200'
+                                }`}
+                              >
+                                {linkedOrder.numeroPedido} • {ORDER_STATUS_LABELS[linkedOrder.status]}
+                              </span>
+                            )}
                           </div>
 
                           {/* Card Actions (stopPropagation) */}
                           <div
                             onClick={e => e.stopPropagation()}
-                            className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1"
+                            className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1"
                           >
                             <div className="flex items-center gap-1">
                               <button
@@ -488,19 +765,20 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
                                 onClick={() => void handleWhatsAppFollowUp(lead)}
                                 title="Enviar follow-up no WhatsApp"
                                 aria-label="Enviar follow-up no WhatsApp"
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-bold cursor-pointer"
+                                className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-bold cursor-pointer"
                               >
-                                <MessageCircle className="w-3 h-3" />
-                                <span>WhatsApp</span>
+                                <MessageCircle className="w-3 h-3 shrink-0" />
+                                <span className="hidden 2xl:inline">WhatsApp</span>
                               </button>
                               {lead.etapa !== FIXED_STAGE_LOST && (
                                 <button
                                   type="button"
                                   onClick={() => onConvertLeadToOrder(lead)}
                                   title="Gerar Pedido a partir desta oportunidade"
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-brand-600 hover:bg-brand-700 text-white text-[10px] font-bold cursor-pointer"
+                                  aria-label="Gerar Pedido"
+                                  className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-brand-600 hover:bg-brand-700 text-white text-[10px] font-bold cursor-pointer"
                                 >
-                                  <ShoppingBag className="w-3 h-3" />
+                                  <ShoppingBag className="w-3 h-3 shrink-0" />
                                   <span>Pedido</span>
                                 </button>
                               )}
@@ -510,12 +788,310 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
                       );
                     })
                   )}
+                  </div>
                 </div>
-              </div>
-            );
+              );
           })}
+          {activeColumns.length > 6 && (
+            <div className="hidden md:block w-1 shrink-0" aria-hidden="true" />
+          )}
         </div>
       </div>
+      ) : viewMode === 'CARDS' ? (
+        <div className="flex-1 min-h-0 min-w-0 w-full max-w-full overflow-y-auto p-3 sm:p-5">
+          {filteredLeads.length === 0 ? (
+            <div className="py-12 text-center bg-white border border-[#e2e8f0] rounded-xl text-xs text-slate-400 italic">
+              Nenhuma oportunidade encontrada
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-2.5">
+              {filteredLeads.map(lead => {
+                const colIdx = Math.max(
+                  0,
+                  activeColumns.findIndex(c => c.key === lead.etapa)
+                );
+                const col = activeColumns[colIdx];
+                const theme = getProgressiveStageTheme(colIdx, activeColumns.length);
+                const tempMeta = TEMP_BADGES[lead.temperatura] || TEMP_BADGES.MORNO;
+                const TempIcon = tempMeta.icon;
+                const isClosed = lead.etapa === FIXED_STAGE_WON || lead.etapa === FIXED_STAGE_LOST;
+                const lastTs = new Date(lead.ultimoContatoEm || lead.createdAt).getTime();
+                const isStale = !isClosed && !Number.isNaN(lastTs) && nowMs - lastTs > STALE_MS;
+                const unitName = units.find(u => u.id === lead.unidadeId)?.nome || '';
+                const linkedOrder = lead.pedidoConvertidoId
+                  ? orders.find(o => o.id === lead.pedidoConvertidoId)
+                  : undefined;
+                const isEditing = isLeadModalOpen && editingLead?.id === lead.id;
+
+                return (
+                  <div
+                    key={lead.id}
+                    onClick={() => openEditLead(lead)}
+                    className={`p-2.5 rounded-xl border transition-colors cursor-pointer space-y-2 min-w-0 overflow-hidden ${
+                      isEditing ? `${theme.cardCls} ring-2 ring-brand-500 shadow-sm` : theme.cardCls
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-1.5 min-w-0">
+                      <div className="min-w-0 flex-1">
+                        <span
+                          className={`inline-block mb-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full border ${theme.countBadge}`}
+                        >
+                          {col?.label || lead.etapa}
+                        </span>
+                        <h4 title={lead.titulo} className="text-xs font-bold text-slate-900 truncate">
+                          {lead.titulo}
+                        </h4>
+                        <p title={lead.clienteNome} className="text-[11px] font-semibold text-red-600 truncate">
+                          {lead.clienteNome}
+                        </p>
+                      </div>
+                      <span
+                        title={tempMeta.label}
+                        className={`inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full border shrink-0 ${tempMeta.cls}`}
+                      >
+                        <TempIcon className="w-2.5 h-2.5 shrink-0" />
+                        <span>{tempMeta.label}</span>
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono">
+                      <span className="font-bold text-emerald-700">
+                        R$ {formatCurrencyBR(lead.valorEstimado)}
+                      </span>
+                      {lead.dataEvento && /^\d{4}-\d{2}-\d{2}$/.test(lead.dataEvento) && (
+                        <span className="inline-flex items-center gap-1 text-[10px] text-slate-500">
+                          <Calendar className="w-3 h-3" />
+                          {lead.dataEvento.split('-').reverse().join('/')}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">
+                        {ORIGIN_LABELS[lead.origem] || lead.origem}
+                      </span>
+                      {unitName && (
+                        <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 font-semibold truncate max-w-[110px]">
+                          {unitName}
+                        </span>
+                      )}
+                      {isStale && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
+                          &gt;48h
+                        </span>
+                      )}
+                      {linkedOrder && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded font-semibold border ${
+                            isOrderConfirmedForClosing(linkedOrder.status)
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : linkedOrder.status === 'PENDENTE'
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : 'bg-rose-50 text-rose-700 border-rose-200'
+                          }`}
+                        >
+                          {linkedOrder.numeroPedido} • {ORDER_STATUS_LABELS[linkedOrder.status]}
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      onClick={e => e.stopPropagation()}
+                      className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1"
+                    >
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={colIdx === 0}
+                          onClick={() => void handleMoveStage(lead, -1)}
+                          title="Mover para etapa anterior"
+                          aria-label="Etapa anterior"
+                          className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                        >
+                          <ArrowLeft className="w-3 h-3 text-slate-600" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={colIdx >= activeColumns.length - 1}
+                          onClick={() => void handleMoveStage(lead, 1)}
+                          title="Avançar etapa"
+                          aria-label="Próxima etapa"
+                          className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                        >
+                          <ArrowRight className="w-3 h-3 text-slate-600" />
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleWhatsAppFollowUp(lead)}
+                          title="Enviar follow-up no WhatsApp"
+                          aria-label="Enviar follow-up no WhatsApp"
+                          className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-bold cursor-pointer"
+                        >
+                          <MessageCircle className="w-3 h-3 shrink-0" />
+                          <span>WhatsApp</span>
+                        </button>
+                        {lead.etapa !== FIXED_STAGE_LOST && (
+                          <button
+                            type="button"
+                            onClick={() => onConvertLeadToOrder(lead)}
+                            title="Gerar Pedido a partir desta oportunidade"
+                            aria-label="Gerar Pedido"
+                            className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-brand-600 hover:bg-brand-700 text-white text-[10px] font-bold cursor-pointer"
+                          >
+                            <ShoppingBag className="w-3 h-3 shrink-0" />
+                            <span>Pedido</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex-1 min-h-0 min-w-0 w-full max-w-full overflow-y-auto p-3 sm:p-5">
+          {filteredLeads.length === 0 ? (
+            <div className="py-12 text-center bg-white border border-[#e2e8f0] rounded-xl text-xs text-slate-400 italic">
+              Nenhuma oportunidade encontrada
+            </div>
+          ) : (
+            <div className="bg-white border border-[#e2e8f0] rounded-xl overflow-auto max-h-full max-w-full shadow-2xs">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="sticky top-0 z-10 bg-emerald-50 border-b border-emerald-200 text-xs font-mono uppercase text-emerald-950">
+                  <tr>
+                    <th className="py-2.5 px-3 font-bold">Oportunidade</th>
+                    <th className="py-2.5 px-3 font-bold">Etapa</th>
+                    <th className="py-2.5 px-3 font-bold text-center">Temp.</th>
+                    <th className="py-2.5 px-3 font-bold text-right">Valor</th>
+                    <th className="py-2.5 px-3 font-bold">Evento / Origem</th>
+                    <th className="py-2.5 px-3 font-bold text-right">Ações</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredLeads.map(lead => {
+                    const colIdx = Math.max(
+                      0,
+                      activeColumns.findIndex(c => c.key === lead.etapa)
+                    );
+                    const col = activeColumns[colIdx];
+                    const theme = getProgressiveStageTheme(colIdx, activeColumns.length);
+                    const tempMeta = TEMP_BADGES[lead.temperatura] || TEMP_BADGES.MORNO;
+                    const TempIcon = tempMeta.icon;
+                    const unitName = units.find(u => u.id === lead.unidadeId)?.nome || '';
+                    const linkedOrder = lead.pedidoConvertidoId
+                      ? orders.find(o => o.id === lead.pedidoConvertidoId)
+                      : undefined;
+                    const isEditing = isLeadModalOpen && editingLead?.id === lead.id;
+
+                    return (
+                      <tr
+                        key={lead.id}
+                        onClick={() => openEditLead(lead)}
+                        className={`cursor-pointer transition-colors ${
+                          isEditing ? 'bg-emerald-100/70' : 'hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <td className="py-2 px-3">
+                          <div className="font-bold text-slate-900">{lead.titulo}</div>
+                          <div className="text-[11px] font-semibold text-red-600">{lead.clienteNome}</div>
+                          {linkedOrder && (
+                            <span
+                              className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                                isOrderConfirmedForClosing(linkedOrder.status)
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : linkedOrder.status === 'PENDENTE'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                              }`}
+                            >
+                              {linkedOrder.numeroPedido} • {ORDER_STATUS_LABELS[linkedOrder.status]}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3">
+                          <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${theme.countBadge}`}>
+                            {col?.label || lead.etapa}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 text-center">
+                          <span className={`inline-flex items-center gap-0.5 text-[10px] font-bold px-2 py-0.5 rounded-full border ${tempMeta.cls}`}>
+                            <TempIcon className="w-2.5 h-2.5 shrink-0" />
+                            <span>{tempMeta.label}</span>
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
+                          R$ {formatCurrencyBR(lead.valorEstimado)}
+                        </td>
+                        <td className="py-2 px-3 text-[11px] text-slate-600">
+                          <div>{ORIGIN_LABELS[lead.origem] || lead.origem}{unitName ? ` • ${unitName}` : ''}</div>
+                          {lead.dataEvento && /^\d{4}-\d{2}-\d{2}$/.test(lead.dataEvento) && (
+                            <div className="text-[10px] font-mono text-slate-500">
+                              Evento: {lead.dataEvento.split('-').reverse().join('/')}
+                            </div>
+                          )}
+                        </td>
+                        <td
+                          className="py-2 px-3 text-right whitespace-nowrap"
+                          onClick={e => e.stopPropagation()}
+                        >
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={colIdx === 0}
+                              onClick={() => void handleMoveStage(lead, -1)}
+                              title="Mover para etapa anterior"
+                              aria-label="Etapa anterior"
+                              className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                            >
+                              <ArrowLeft className="w-3 h-3 text-slate-600" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={colIdx >= activeColumns.length - 1}
+                              onClick={() => void handleMoveStage(lead, 1)}
+                              title="Avançar etapa"
+                              aria-label="Próxima etapa"
+                              className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                            >
+                              <ArrowRight className="w-3 h-3 text-slate-600" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleWhatsAppFollowUp(lead)}
+                              title="Enviar follow-up no WhatsApp"
+                              aria-label="Enviar follow-up no WhatsApp"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-bold cursor-pointer"
+                            >
+                              <MessageCircle className="w-3 h-3 shrink-0" />
+                              <span>WhatsApp</span>
+                            </button>
+                            {lead.etapa !== FIXED_STAGE_LOST && (
+                              <button
+                                type="button"
+                                onClick={() => onConvertLeadToOrder(lead)}
+                                title="Gerar Pedido a partir desta oportunidade"
+                                aria-label="Gerar Pedido"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-brand-600 hover:bg-brand-700 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                <ShoppingBag className="w-3 h-3 shrink-0" />
+                                <span>Pedido</span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Lead Create / Edit Modal */}
       {isLeadModalOpen && editingLead && (
@@ -548,15 +1124,68 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Nome do Cliente *</label>
-                  <input
-                    type="text"
-                    required
+                <div className="relative">
+                  <label className="block font-semibold text-slate-700 mb-1">Cliente *</label>
+                  <SearchInput
                     value={editingLead.clienteNome || ''}
-                    onChange={e => setEditingLead({ ...editingLead, clienteNome: e.target.value })}
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                    placeholder="Buscar cliente ou digitar novo..."
+                    onFocus={() => setShowCustomerSuggestions(true)}
+                    onBlur={() => setTimeout(() => setShowCustomerSuggestions(false), 180)}
+                    onChange={val => {
+                      const matched = customers.find(c => c.id === editingLead.clienteId);
+                      setEditingLead({
+                        ...editingLead,
+                        clienteNome: val,
+                        clienteId: matched && matched.nome === val ? matched.id : undefined,
+                      });
+                      setShowCustomerSuggestions(true);
+                    }}
+                    onClear={() => {
+                      setEditingLead({
+                        ...editingLead,
+                        clienteNome: '',
+                        clienteId: undefined,
+                      });
+                      setShowCustomerSuggestions(true);
+                    }}
+                    iconClassName="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    inputClassName="w-full h-9 bg-white border border-slate-300 rounded-lg pl-8 pr-8 text-xs focus:outline-none focus:border-brand-500"
                   />
+                  {showCustomerSuggestions && (() => {
+                    const query = (editingLead.clienteNome || '').trim().toLowerCase();
+                    const rawDigits = (editingLead.clienteNome || '').replace(/\D/g, '');
+                    const matched = customers.filter(c => {
+                      if (!query) return true;
+                      if (c.nome.toLowerCase().includes(query)) return true;
+                      if (c.telefone.toLowerCase().includes(query)) return true;
+                      return rawDigits.length >= 3 && c.telefone.replace(/\D/g, '').includes(rawDigits);
+                    });
+                    if (matched.length === 0) return null;
+                    return (
+                      <div className="absolute right-0 left-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-48 overflow-y-auto z-30 divide-y divide-slate-100">
+                        {matched.map(c => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onMouseDown={e => {
+                              e.preventDefault();
+                              setEditingLead(prev => ({
+                                ...prev,
+                                clienteId: c.id,
+                                clienteNome: c.nome,
+                                clienteTelefone: formatPhoneBR(c.telefone) || c.telefone,
+                              }));
+                              setShowCustomerSuggestions(false);
+                            }}
+                            className="w-full text-left px-3 py-2 hover:bg-brand-50 transition-colors text-xs cursor-pointer"
+                          >
+                            <div className="font-bold text-slate-900 truncate">{c.nome}</div>
+                            <div className="text-[10px] font-mono text-slate-500">{c.telefone}</div>
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">WhatsApp *</label>
@@ -566,7 +1195,7 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
                     value={editingLead.clienteTelefone || ''}
                     onChange={e => setEditingLead({ ...editingLead, clienteTelefone: formatPhoneBR(e.target.value) })}
                     placeholder="(71) 99999-9999"
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono"
+                    className="w-full h-9 px-3 bg-white border border-slate-300 rounded-lg font-mono"
                   />
                 </div>
               </div>
@@ -594,7 +1223,10 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
                   <div className="relative flex items-center">
                     <select
                       value={editingLead.etapa || FIXED_STAGE_NEW}
-                      onChange={e => setEditingLead({ ...editingLead, etapa: e.target.value })}
+                      onChange={e => {
+                        setModalStageError(null);
+                        setEditingLead({ ...editingLead, etapa: e.target.value });
+                      }}
                       className="w-full h-9 appearance-none bg-white border border-slate-300 rounded-lg pl-2.5 pr-7 text-xs cursor-pointer"
                     >
                       {stages.filter(s => s.active || s.key === editingLead.etapa).map(s => (
@@ -607,6 +1239,52 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
                   </div>
                 </div>
               </div>
+
+              {(() => {
+                const linkedOrder = editingLead.pedidoConvertidoId
+                  ? orders.find(o => o.id === editingLead.pedidoConvertidoId)
+                  : undefined;
+                if (!linkedOrder && !modalStageError) return null;
+                return (
+                  <div className="space-y-1.5">
+                    {linkedOrder && (
+                      <div
+                        className={`px-3 py-2 rounded-lg border text-[11px] font-semibold flex items-center justify-between gap-2 ${
+                          isOrderConfirmedForClosing(linkedOrder.status)
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : linkedOrder.status === 'PENDENTE'
+                              ? 'bg-amber-50 border-amber-200 text-amber-800'
+                              : 'bg-rose-50 border-rose-200 text-rose-800'
+                        }`}
+                      >
+                        <span>
+                          Pedido vinculado: {linkedOrder.numeroPedido} ({ORDER_STATUS_LABELS[linkedOrder.status]})
+                        </span>
+                      </div>
+                    )}
+                    {modalStageError && (
+                      <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-semibold flex items-center justify-between gap-2">
+                        <span>{modalStageError}</span>
+                        {editingLead.id && editingLead.etapa === FIXED_STAGE_WON && !linkedOrder && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const fullLead = leads.find(l => l.id === editingLead.id);
+                              if (fullLead) {
+                                setIsLeadModalOpen(false);
+                                onConvertLeadToOrder(fullLead);
+                              }
+                            }}
+                            className="px-2 py-1 rounded bg-brand-600 hover:bg-brand-700 text-white font-bold shrink-0 cursor-pointer"
+                          >
+                            Gerar Pedido
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                 <div>
@@ -686,24 +1364,96 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
                 />
               </div>
 
+              {(() => {
+                const phoneKey = normalizePhoneKey(editingLead.clienteTelefone || '');
+                const matchedCust =
+                  customers.find(c => c.id === editingLead.clienteId) ||
+                  (phoneKey ? customers.find(c => normalizePhoneKey(c.telefone) === phoneKey) : undefined);
+                const matchedCustomerId = matchedCust?.id;
+                const leadInteractions = interactions.filter(
+                  i =>
+                    (editingLead.id && i.leadId === editingLead.id) ||
+                    (matchedCustomerId && i.clienteId === matchedCustomerId)
+                );
+                return (
+                  <CrmInteractionsTimeline
+                    interactions={leadInteractions}
+                    title="Histórico de Contatos (WhatsApp / CRM)"
+                    canDelete={canDelete}
+                    onDeleteInteraction={onDeleteInteraction}
+                    onVerifyPin={onVerifyPin}
+                    disabledNoteHint="Selecione um cliente cadastrado acima para registrar anotações da conversa."
+                    onAddManualNote={
+                      matchedCustomerId
+                        ? async (summary) => {
+                            const nowIso = new Date().toISOString();
+                            await onSaveInteraction({
+                              id: `crm-int-${Date.now()}`,
+                              clienteId: matchedCustomerId,
+                              leadId: editingLead.id,
+                              tipo: 'FOLLOW_UP_LEAD',
+                              canal: 'WHATSAPP',
+                              mensagemResumo: summary,
+                              operadorNome: userProfile.nome,
+                              createdAt: nowIso,
+                            });
+                            setEditingLead(prev => (prev ? { ...prev, ultimoContatoEm: nowIso } : prev));
+                            if (editingLead.id) {
+                              const existing = leads.find(l => l.id === editingLead.id);
+                              if (existing) {
+                                await onSaveLead({
+                                  ...existing,
+                                  ultimoContatoEm: nowIso,
+                                  updatedAt: nowIso,
+                                });
+                              }
+                            }
+                          }
+                        : undefined
+                    }
+                  />
+                );
+              })()}
+
               <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                {editingLead.id && canDelete ? (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (confirm(`Excluir a oportunidade "${editingLead.titulo}"?`)) {
-                        await onDeleteLead(editingLead.id!);
-                        setIsLeadModalOpen(false);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 font-semibold cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Excluir</span>
-                  </button>
-                ) : (
-                  <span />
-                )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {editingLead.id && canDelete && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (confirm(`Excluir a oportunidade "${editingLead.titulo}"?`)) {
+                          await onDeleteLead(editingLead.id!);
+                          setIsLeadModalOpen(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 font-semibold cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Excluir</span>
+                    </button>
+                  )}
+                  {editingLead.id && onReturnLeadToProspecting && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const fullLead = leads.find(l => l.id === editingLead.id);
+                        if (!fullLead) return;
+                        const defaultEmail =
+                          userProfile.role === 'ADMIN'
+                            ? userProfile.email
+                            : adminUsers[0]?.email || '';
+                        setReturnTargetLead(fullLead);
+                        setReturnAdminEmail(defaultEmail);
+                        setReturnAdminPin('');
+                        setReturnError(null);
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-800 font-semibold cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Devolver p/ Prospecção</span>
+                    </button>
+                  )}
+                </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -720,6 +1470,133 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
                     <span>Salvar Oportunidade</span>
                   </button>
                 </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Approval Modal: Return Lead to Prospecção */}
+      {returnTargetLead && (
+        <div className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-4 py-3 bg-amber-50 border-b border-amber-200 flex items-center justify-between">
+              <div className="flex items-center gap-2 min-w-0">
+                <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 truncate">
+                    Autorização de Administrador
+                  </h3>
+                  <p className="text-[11px] text-amber-800 truncate">
+                    Devolver &ldquo;{returnTargetLead.clienteNome}&rdquo; para Prospecção
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !returningLead && setReturnTargetLead(null)}
+                aria-label="Fechar autorização"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async e => {
+                e.preventDefault();
+                if (!onReturnLeadToProspecting || !returnTargetLead) return;
+                setReturnError(null);
+                setReturningLead(true);
+                try {
+                  await onReturnLeadToProspecting(
+                    returnTargetLead,
+                    returnAdminEmail,
+                    returnAdminPin
+                  );
+                  setReturnTargetLead(null);
+                  setIsLeadModalOpen(false);
+                } catch (err: any) {
+                  setReturnError(err?.message || 'Aceite de administrador inválido.');
+                } finally {
+                  setReturningLead(false);
+                }
+              }}
+              className="p-4 space-y-3 text-xs"
+            >
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Esta ação remove a oportunidade do <strong>Funil</strong> e devolve o contato para a aba{' '}
+                <strong>Prospecção</strong> como <em>Não Contatado</em>. Um administrador precisa aprovar com e-mail e senha de 8 dígitos.
+              </p>
+
+              {returnError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 font-semibold">
+                  {returnError}
+                </div>
+              )}
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Administrador</label>
+                {adminUsers.length > 0 ? (
+                  <div className="relative">
+                    <select
+                      value={returnAdminEmail}
+                      onChange={e => setReturnAdminEmail(e.target.value)}
+                      className="w-full h-9 appearance-none bg-white border border-slate-300 rounded-lg pl-2.5 pr-7 text-xs font-semibold cursor-pointer"
+                    >
+                      {adminUsers.map(a => (
+                        <option key={a.email} value={a.email}>
+                          {a.nome} ({a.email})
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+                  </div>
+                ) : (
+                  <input
+                    type="email"
+                    required
+                    value={returnAdminEmail}
+                    onChange={e => setReturnAdminEmail(e.target.value)}
+                    placeholder="admin@beju.com.br"
+                    className="w-full h-9 px-3 bg-white border border-slate-300 rounded-lg"
+                  />
+                )}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Senha de 8 dígitos do Administrador
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  required
+                  autoFocus
+                  value={returnAdminPin}
+                  onChange={e => setReturnAdminPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                  placeholder="••••••••"
+                  className="w-full h-9 px-3 bg-white border border-slate-300 rounded-lg font-mono tracking-widest"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={returningLead}
+                  onClick={() => setReturnTargetLead(null)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={returningLead || returnAdminPin.length !== 8}
+                  className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-bold cursor-pointer"
+                >
+                  {returningLead ? 'Autorizando...' : 'Confirmar Devolução'}
+                </button>
               </div>
             </form>
           </div>

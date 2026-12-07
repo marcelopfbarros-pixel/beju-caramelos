@@ -15,10 +15,12 @@ import {
   List,
   Layers,
   Filter,
-  History
+  History,
+  RotateCcw
 } from 'lucide-react';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
+import { ColumnFilterSortHeader } from '../components/ColumnFilterSortHeader';
 import { SearchInput } from '../components/SearchInput';
 import { EstoqueReportModal } from '../components/EstoqueReportModal';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
@@ -79,7 +81,26 @@ export const EstoqueScreen: React.FC<EstoqueScreenProps> = ({
   const [groupBy, setGroupBy] = useState<'LOJA' | 'CATEGORIA' | 'SITUACAO' | 'NENHUM'>('LOJA');
   const { isGroupExpanded, toggleGroup } = useExpandedGroups(groupBy);
   const [statusFilter, setStatusFilter] = useState<'TODOS' | 'CRITICO' | 'OK' | 'COM_RESERVA'>('TODOS');
-  const [sortBy, setSortBy] = useState<'PRODUTO_ASC' | 'DISPONIVEL_ASC' | 'SALDO_ASC' | 'SALDO_DESC' | 'ATUALIZACAO_DESC'>('PRODUTO_ASC');
+  const [unitColumnFilter, setUnitColumnFilter] = useState<string>('TODOS');
+  const [categoryColumnFilter, setCategoryColumnFilter] = useState<string>('TODOS');
+  const [sortBy, setSortBy] = useState<
+    | 'PRODUTO_ASC'
+    | 'PRODUTO_DESC'
+    | 'SKU_ASC'
+    | 'SKU_DESC'
+    | 'LOJA_ASC'
+    | 'LOJA_DESC'
+    | 'CATEGORIA_ASC'
+    | 'CATEGORIA_DESC'
+    | 'DISPONIVEL_ASC'
+    | 'SALDO_ASC'
+    | 'SALDO_DESC'
+    | 'MINIMO_ASC'
+    | 'MINIMO_DESC'
+    | 'SITUACAO_ASC'
+    | 'SITUACAO_DESC'
+    | 'ATUALIZACAO_DESC'
+  >('PRODUTO_ASC');
   const [searchTerm, setSearchTerm] = useState('');
 
   const prodMap = useMemo(() => new Map(products.map(p => [p.id, p])), [products]);
@@ -92,13 +113,15 @@ export const EstoqueScreen: React.FC<EstoqueScreenProps> = ({
     return stock
       .filter(s => {
         if (activeUnitId !== 'all' && s.unidadeId !== activeUnitId) return false;
+        if (unitColumnFilter !== 'TODOS' && s.unidadeId !== unitColumnFilter) return false;
+        const prod = prodMap.get(s.produtoId);
+        if (categoryColumnFilter !== 'TODOS' && prod?.categoriaId !== categoryColumnFilter) return false;
         const isLow = isLowStockItem(s);
         const reserved = reservedMap.get(stockReservationKey(s.unidadeId, s.produtoId)) || 0;
         if (statusFilter === 'CRITICO' && !isLow) return false;
         if (statusFilter === 'OK' && isLow) return false;
         if (statusFilter === 'COM_RESERVA' && reserved <= 0) return false;
         if (q) {
-          const prod = prodMap.get(s.produtoId);
           const cat = prod ? catMap.get(prod.categoriaId) : undefined;
           const unit = unitMap.get(s.unidadeId);
           const match =
@@ -119,14 +142,43 @@ export const EstoqueScreen: React.FC<EstoqueScreenProps> = ({
         }
         if (sortBy === 'SALDO_ASC') return a.quantidadeAtual - b.quantidadeAtual;
         if (sortBy === 'SALDO_DESC') return b.quantidadeAtual - a.quantidadeAtual;
+        if (sortBy === 'MINIMO_ASC') return a.quantidadeMinima - b.quantidadeMinima;
+        if (sortBy === 'MINIMO_DESC') return b.quantidadeMinima - a.quantidadeMinima;
         if (sortBy === 'ATUALIZACAO_DESC') {
           return new Date(b.dataAtualizacao).getTime() - new Date(a.dataAtualizacao).getTime();
+        }
+        if (sortBy === 'PRODUTO_DESC') {
+          const pa = prodMap.get(a.produtoId)?.descricao || '';
+          const pb = prodMap.get(b.produtoId)?.descricao || '';
+          return pb.localeCompare(pa, 'pt-BR');
+        }
+        if (sortBy === 'SKU_ASC' || sortBy === 'SKU_DESC') {
+          const sa = prodMap.get(a.produtoId)?.sku || '';
+          const sb = prodMap.get(b.produtoId)?.sku || '';
+          return sortBy === 'SKU_ASC' ? sa.localeCompare(sb, 'pt-BR') : sb.localeCompare(sa, 'pt-BR');
+        }
+        if (sortBy === 'LOJA_ASC' || sortBy === 'LOJA_DESC') {
+          const ua = unitMap.get(a.unidadeId)?.nome || '';
+          const ub = unitMap.get(b.unidadeId)?.nome || '';
+          return sortBy === 'LOJA_ASC' ? ua.localeCompare(ub, 'pt-BR') : ub.localeCompare(ua, 'pt-BR');
+        }
+        if (sortBy === 'CATEGORIA_ASC' || sortBy === 'CATEGORIA_DESC') {
+          const pa = prodMap.get(a.produtoId);
+          const pb = prodMap.get(b.produtoId);
+          const ca = (pa && catMap.get(pa.categoriaId)?.nome) || '';
+          const cb = (pb && catMap.get(pb.categoriaId)?.nome) || '';
+          return sortBy === 'CATEGORIA_ASC' ? ca.localeCompare(cb, 'pt-BR') : cb.localeCompare(ca, 'pt-BR');
+        }
+        if (sortBy === 'SITUACAO_ASC' || sortBy === 'SITUACAO_DESC') {
+          const la = isLowStockItem(a) ? 0 : 1;
+          const lb = isLowStockItem(b) ? 0 : 1;
+          return sortBy === 'SITUACAO_ASC' ? la - lb : lb - la;
         }
         const pa = prodMap.get(a.produtoId)?.descricao || '';
         const pb = prodMap.get(b.produtoId)?.descricao || '';
         return pa.localeCompare(pb, 'pt-BR');
       });
-  }, [stock, activeUnitId, statusFilter, sortBy, searchTerm, prodMap, catMap, unitMap, reservedMap]);
+  }, [stock, activeUnitId, unitColumnFilter, categoryColumnFilter, statusFilter, sortBy, searchTerm, prodMap, catMap, unitMap, reservedMap]);
 
   const groupedStock = useMemo(() => {
     if (groupBy === 'NENHUM') {
@@ -157,9 +209,15 @@ export const EstoqueScreen: React.FC<EstoqueScreenProps> = ({
   const hideSituacao = groupBy === 'SITUACAO';
   const visibleColumnCount = 8 - (hideLoja ? 1 : 0) - (hideCategoria ? 1 : 0) - (hideSituacao ? 1 : 0);
 
-  const hasActiveFilters = statusFilter !== 'TODOS' || searchTerm.trim() !== '';
+  const hasActiveFilters =
+    statusFilter !== 'TODOS' ||
+    unitColumnFilter !== 'TODOS' ||
+    categoryColumnFilter !== 'TODOS' ||
+    searchTerm.trim() !== '';
   const handleResetFilters = () => {
     setStatusFilter('TODOS');
+    setUnitColumnFilter('TODOS');
+    setCategoryColumnFilter('TODOS');
     setSearchTerm('');
   };
 
@@ -400,6 +458,14 @@ export const EstoqueScreen: React.FC<EstoqueScreenProps> = ({
       COM_RESERVA: 'Com Reserva',
     };
     const parts = [statusLabels[statusFilter] || statusFilter];
+    if (unitColumnFilter !== 'TODOS') {
+      const uName = units.find(u => u.id === unitColumnFilter)?.nome || unitColumnFilter;
+      parts.push(`Loja: ${uName}`);
+    }
+    if (categoryColumnFilter !== 'TODOS') {
+      const cName = categories.find(c => c.id === categoryColumnFilter)?.nome || categoryColumnFilter;
+      parts.push(`Cat: ${cName}`);
+    }
     if (searchTerm.trim()) {
       parts.push(`Busca: "${searchTerm.trim()}"`);
     }
@@ -509,39 +575,96 @@ export const EstoqueScreen: React.FC<EstoqueScreenProps> = ({
 
       {/* Filter & Grouping Bar */}
       <div className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center justify-between md:bg-white/70 md:border-b md:border-[#e2e8f0] md:px-6 md:py-2.5 md:gap-3 print:hidden">
-        <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex items-center w-full md:w-auto min-w-0 overflow-hidden">
-          <HybridFilterSort
-            filterLabel="Situação:"
-            filterValue={statusFilter}
-            onFilterChange={(v) => setStatusFilter(v as 'TODOS' | 'CRITICO' | 'OK' | 'COM_RESERVA')}
-            filterActive={statusFilter !== 'TODOS'}
-            filterOptions={[
-              { value: 'TODOS', label: 'Todas' },
-              { value: 'CRITICO', label: 'Reposição Necessária' },
-              { value: 'OK', label: 'Abastecido' },
-              { value: 'COM_RESERVA', label: 'Com Reserva' }
-            ]}
-            sortValue={sortBy}
-            onSortChange={(v) => setSortBy(v as 'PRODUTO_ASC' | 'DISPONIVEL_ASC' | 'SALDO_ASC' | 'SALDO_DESC' | 'ATUALIZACAO_DESC')}
-            sortOptions={[
-              { value: 'PRODUTO_ASC', label: 'Produto (A-Z)' },
-              { value: 'DISPONIVEL_ASC', label: 'Menor Disponível' },
-              { value: 'SALDO_ASC', label: 'Menor Saldo' },
-              { value: 'SALDO_DESC', label: 'Maior Saldo' },
-              { value: 'ATUALIZACAO_DESC', label: 'Atualização Recente' }
-            ]}
-            groupValue={groupBy}
-            onGroupChange={(v) => setGroupBy(v as 'LOJA' | 'CATEGORIA' | 'SITUACAO' | 'NENHUM')}
-            groupOptions={[
-              { value: 'LOJA', label: 'Loja / Unidade' },
-              { value: 'CATEGORIA', label: 'Categoria' },
-              { value: 'SITUACAO', label: 'Situação' },
-              { value: 'NENHUM', label: 'Sem Agrupamento' }
-            ]}
-            hasActiveFilters={hasActiveFilters}
-            onResetFilters={handleResetFilters}
-          />
-        </div>
+        {viewMode === 'CARDS' ? (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex items-center w-full md:w-auto min-w-0 overflow-hidden">
+            <HybridFilterSort
+              filterLabel="Situação:"
+              filterValue={statusFilter}
+              onFilterChange={(v) => setStatusFilter(v as 'TODOS' | 'CRITICO' | 'OK' | 'COM_RESERVA')}
+              filterActive={statusFilter !== 'TODOS'}
+              filterOptions={[
+                { value: 'TODOS', label: 'Todas' },
+                { value: 'CRITICO', label: 'Reposição Necessária' },
+                { value: 'OK', label: 'Abastecido' },
+                { value: 'COM_RESERVA', label: 'Com Reserva' }
+              ]}
+              sortValue={sortBy}
+              onSortChange={(v) => setSortBy(v as typeof sortBy)}
+              sortOptions={[
+                { value: 'PRODUTO_ASC', label: 'Produto (A-Z)' },
+                { value: 'PRODUTO_DESC', label: 'Produto (Z-A)' },
+                { value: 'DISPONIVEL_ASC', label: 'Menor Disponível' },
+                { value: 'SALDO_ASC', label: 'Menor Saldo' },
+                { value: 'SALDO_DESC', label: 'Maior Saldo' },
+                { value: 'ATUALIZACAO_DESC', label: 'Atualização Recente' }
+              ]}
+              groupValue={groupBy}
+              onGroupChange={(v) => setGroupBy(v as 'LOJA' | 'CATEGORIA' | 'SITUACAO' | 'NENHUM')}
+              groupOptions={[
+                { value: 'LOJA', label: 'Loja / Unidade' },
+                { value: 'CATEGORIA', label: 'Categoria' },
+                { value: 'SITUACAO', label: 'Situação' },
+                { value: 'NENHUM', label: 'Sem Agrupamento' }
+              ]}
+              hasActiveFilters={hasActiveFilters}
+              onResetFilters={handleResetFilters}
+            />
+          </div>
+        ) : (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 w-full md:w-auto min-w-0">
+            <div
+              className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+              title="Agrupar por"
+            >
+              <Layers className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <select
+                value={groupBy}
+                onChange={(e) => setGroupBy(e.target.value as 'LOJA' | 'CATEGORIA' | 'SITUACAO' | 'NENHUM')}
+                aria-label="Agrupar por"
+                className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+              >
+                <option value="LOJA">Loja / Unidade</option>
+                <option value="CATEGORIA">Categoria</option>
+                <option value="SITUACAO">Situação</option>
+                <option value="NENHUM">Sem Agrupamento</option>
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            {hideSituacao && (
+              <div
+                className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+                title="Situação"
+              >
+                <Filter className={`w-3.5 h-3.5 shrink-0 ${statusFilter !== 'TODOS' ? 'text-blue-600' : 'text-slate-500'}`} />
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as 'TODOS' | 'CRITICO' | 'OK' | 'COM_RESERVA')}
+                  aria-label="Filtrar situação"
+                  className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+                >
+                  <option value="TODOS">Todas Situações</option>
+                  <option value="CRITICO">Reposição Necessária</option>
+                  <option value="OK">Abastecido</option>
+                  <option value="COM_RESERVA">Com Reserva</option>
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+              </div>
+            )}
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                title="Limpar filtros"
+                className="inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Limpar filtros</span>
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 w-full md:flex-1 md:min-w-[140px] md:max-w-xs">
           <SearchInput
@@ -743,13 +866,120 @@ export const EstoqueScreen: React.FC<EstoqueScreenProps> = ({
           <table className="w-full text-left text-xs border-collapse">
             <thead className="sticky top-0 z-10 bg-[#f8f9ff] border-b border-[#e2e8f0] text-[11px] font-mono font-semibold uppercase text-slate-500 tracking-wider">
               <tr>
-                {!hideLoja && <th className="py-3 px-4">Loja / Unidade</th>}
-                <th className="py-3 px-4">SKU</th>
-                <th className="py-3 px-4">Produto</th>
-                {!hideCategoria && <th className="py-3 px-4">Categoria</th>}
-                <th className="py-3 px-4 text-center">Saldo Atual</th>
-                <th className="py-3 px-4 text-center">Estoque Mínimo</th>
-                {!hideSituacao && <th className="py-3 px-4 text-center">Situação</th>}
+                {!hideLoja && (
+                  <th className="py-3 px-4">
+                    <ColumnFilterSortHeader
+                      label="Loja / Unidade"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'LOJA_ASC', label: 'Loja (A-Z)', direction: 'asc' },
+                        { value: 'LOJA_DESC', label: 'Loja (Z-A)', direction: 'desc' },
+                      ]}
+                      filterTitle="Loja / Unidade"
+                      filterValue={unitColumnFilter}
+                      onFilterChange={setUnitColumnFilter}
+                      filterOptions={[
+                        { value: 'TODOS', label: 'Todas as Unidades' },
+                        ...units.map(u => ({ value: u.id, label: u.nome })),
+                      ]}
+                    />
+                  </th>
+                )}
+                <th className="py-3 px-4">
+                  <ColumnFilterSortHeader
+                    label="SKU"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                    sortOptions={[
+                      { value: 'SKU_ASC', label: 'SKU (A-Z)', direction: 'asc' },
+                      { value: 'SKU_DESC', label: 'SKU (Z-A)', direction: 'desc' },
+                    ]}
+                  />
+                </th>
+                <th className="py-3 px-4">
+                  <ColumnFilterSortHeader
+                    label="Produto"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                    sortOptions={[
+                      { value: 'PRODUTO_ASC', label: 'Produto (A-Z)', direction: 'asc' },
+                      { value: 'PRODUTO_DESC', label: 'Produto (Z-A)', direction: 'desc' },
+                    ]}
+                    searchValue={searchTerm}
+                    searchPlaceholder="Produto, SKU ou unidade..."
+                    onSearchChange={setSearchTerm}
+                  />
+                </th>
+                {!hideCategoria && (
+                  <th className="py-3 px-4">
+                    <ColumnFilterSortHeader
+                      label="Categoria"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'CATEGORIA_ASC', label: 'Categoria (A-Z)', direction: 'asc' },
+                        { value: 'CATEGORIA_DESC', label: 'Categoria (Z-A)', direction: 'desc' },
+                      ]}
+                      filterTitle="Categoria"
+                      filterValue={categoryColumnFilter}
+                      onFilterChange={setCategoryColumnFilter}
+                      filterOptions={[
+                        { value: 'TODOS', label: 'Todas Categorias' },
+                        ...categories.map(c => ({ value: c.id, label: c.nome })),
+                      ]}
+                    />
+                  </th>
+                )}
+                <th className="py-3 px-4 text-center">
+                  <ColumnFilterSortHeader
+                    label="Saldo Atual"
+                    align="center"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                    sortOptions={[
+                      { value: 'SALDO_ASC', label: 'Menor Saldo ↑', direction: 'asc' },
+                      { value: 'SALDO_DESC', label: 'Maior Saldo ↓', direction: 'desc' },
+                      { value: 'DISPONIVEL_ASC', label: 'Menor Disponível', direction: 'custom' },
+                      { value: 'ATUALIZACAO_DESC', label: 'Atualização Recente', direction: 'custom' },
+                    ]}
+                  />
+                </th>
+                <th className="py-3 px-4 text-center">
+                  <ColumnFilterSortHeader
+                    label="Estoque Mínimo"
+                    align="center"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                    sortOptions={[
+                      { value: 'MINIMO_ASC', label: 'Menor Mínimo ↑', direction: 'asc' },
+                      { value: 'MINIMO_DESC', label: 'Maior Mínimo ↓', direction: 'desc' },
+                    ]}
+                  />
+                </th>
+                {!hideSituacao && (
+                  <th className="py-3 px-4 text-center">
+                    <ColumnFilterSortHeader
+                      label="Situação"
+                      align="center"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'SITUACAO_ASC', label: 'Crítico primeiro', direction: 'asc' },
+                        { value: 'SITUACAO_DESC', label: 'Abastecido primeiro', direction: 'desc' },
+                      ]}
+                      filterTitle="Situação"
+                      filterValue={statusFilter}
+                      onFilterChange={(v) => setStatusFilter(v as 'TODOS' | 'CRITICO' | 'OK' | 'COM_RESERVA')}
+                      filterOptions={[
+                        { value: 'TODOS', label: 'Todas' },
+                        { value: 'CRITICO', label: 'Reposição Necessária' },
+                        { value: 'OK', label: 'Abastecido' },
+                        { value: 'COM_RESERVA', label: 'Com Reserva' },
+                      ]}
+                    />
+                  </th>
+                )}
                 <th className="py-3 px-4 text-right print:hidden">Ações</th>
               </tr>
             </thead>
