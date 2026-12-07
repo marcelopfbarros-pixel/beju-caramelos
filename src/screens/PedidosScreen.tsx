@@ -46,6 +46,7 @@ import {
 } from '../utils/bonificacao';
 import { 
   AlarmClock,
+  Calendar,
   Plus, 
   FileSpreadsheet, 
   Download, 
@@ -141,6 +142,28 @@ function formatDateKeyBR(dateKey?: string): string {
   return `${d}/${m}/${y}`;
 }
 
+function matchesDateRange(dateKey: string, startDate: string, endDate: string): boolean {
+  if (!startDate && !endDate) return true;
+  if (!dateKey) return false;
+  if (startDate && endDate && startDate > endDate) return false;
+  if (startDate && dateKey < startDate) return false;
+  if (endDate && dateKey > endDate) return false;
+  return true;
+}
+
+function formatCustomRangeLabel(prefix: string, startDate: string, endDate: string): string {
+  if (startDate && endDate) {
+    return `${prefix}: ${formatDateKeyBR(startDate)}–${formatDateKeyBR(endDate)}`;
+  }
+  if (startDate) {
+    return `${prefix}: a partir de ${formatDateKeyBR(startDate)}`;
+  }
+  if (endDate) {
+    return `${prefix}: até ${formatDateKeyBR(endDate)}`;
+  }
+  return `${prefix}: Período`;
+}
+
 function combineOrderDateWithLocalTime(dateKey: string, existingIso?: string): string {
   const localExisting = existingIso ? toLocalDateTimeInput(existingIso) : '';
   const hhmm =
@@ -157,7 +180,8 @@ type PedidosOrderDateFilter =
   | 'HOJE'
   | 'ULTIMOS_7_DIAS'
   | 'ULTIMOS_30_DIAS'
-  | 'MES_ATUAL';
+  | 'MES_ATUAL'
+  | 'PERIODO';
 
 type PedidosDeliveryDateFilter =
   | 'TODOS'
@@ -165,7 +189,8 @@ type PedidosDeliveryDateFilter =
   | 'HOJE'
   | 'AMANHA'
   | 'PROXIMOS_7_DIAS'
-  | 'MES_ATUAL';
+  | 'MES_ATUAL'
+  | 'PERIODO';
 
 export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   orders,
@@ -190,7 +215,17 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     () => requestedStatusFilter?.status || 'SEM_ENTREGUES'
   );
   const [orderDateFilter, setOrderDateFilter] = useState<PedidosOrderDateFilter>('TODOS');
+  const [orderDateStart, setOrderDateStart] = useState<string>('');
+  const [orderDateEnd, setOrderDateEnd] = useState<string>('');
   const [deliveryDateFilter, setDeliveryDateFilter] = useState<PedidosDeliveryDateFilter>('TODOS');
+  const [deliveryDateStart, setDeliveryDateStart] = useState<string>('');
+  const [deliveryDateEnd, setDeliveryDateEnd] = useState<string>('');
+  const isOrderDateRangeInvalid =
+    orderDateFilter === 'PERIODO' &&
+    Boolean(orderDateStart && orderDateEnd && orderDateStart > orderDateEnd);
+  const isDeliveryDateRangeInvalid =
+    deliveryDateFilter === 'PERIODO' &&
+    Boolean(deliveryDateStart && deliveryDateEnd && deliveryDateStart > deliveryDateEnd);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [sortBy, setSortBy] = useState<'ENTREGA_ASC' | 'ENTREGA_DESC' | 'URGENCIA' | 'DATA_PEDIDO_DESC' | 'DATA_PEDIDO_ASC' | 'VALOR_DESC' | 'CLIENTE_ASC'>('ENTREGA_ASC');
   const [groupBy, setGroupBy] = useState<'NENHUM' | 'MODALIDADE' | 'LOJA_ORIGEM' | 'DATA_ENTREGA' | 'STATUS' | 'PAGAMENTO'>('LOJA_ORIGEM');
@@ -442,6 +477,8 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
           ? Boolean(orderKey) && orderKey >= days7AgoKey && orderKey <= todayKey
           : orderDateFilter === 'ULTIMOS_30_DIAS'
           ? Boolean(orderKey) && orderKey >= days30AgoKey && orderKey <= todayKey
+          : orderDateFilter === 'PERIODO'
+          ? matchesDateRange(orderKey, orderDateStart, orderDateEnd)
           : orderKey.startsWith(currentMonthPrefix);
 
       const deliveryKey = o.dataHoraEntrega
@@ -458,6 +495,8 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
           ? deliveryKey === tomorrowKey
           : deliveryDateFilter === 'PROXIMOS_7_DIAS'
           ? Boolean(deliveryKey) && deliveryKey >= todayKey && deliveryKey <= next7EndKey
+          : deliveryDateFilter === 'PERIODO'
+          ? matchesDateRange(deliveryKey, deliveryDateStart, deliveryDateEnd)
           : deliveryKey.startsWith(currentMonthPrefix);
 
       const searchDigits = searchTerm.replace(/\D/g, '');
@@ -780,7 +819,11 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
       setStatusFilter(requestedStatusFilter.status);
     }
     setOrderDateFilter('TODOS');
+    setOrderDateStart('');
+    setOrderDateEnd('');
     setDeliveryDateFilter('TODOS');
+    setDeliveryDateStart('');
+    setDeliveryDateEnd('');
     if (requestedStatusFilter.searchTerm !== undefined) {
       setSearchTerm(requestedStatusFilter.searchTerm);
     }
@@ -1264,8 +1307,31 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   const handleResetFilters = () => {
     setStatusFilter('SEM_ENTREGUES');
     setOrderDateFilter('TODOS');
+    setOrderDateStart('');
+    setOrderDateEnd('');
     setDeliveryDateFilter('TODOS');
+    setDeliveryDateStart('');
+    setDeliveryDateEnd('');
     setSearchTerm('');
+  };
+
+  const orderDateLabels: Record<PedidosOrderDateFilter, string> = {
+    TODOS: '',
+    HOJE: 'Pedido: Hoje',
+    ULTIMOS_7_DIAS: 'Pedido: Últimos 7d',
+    ULTIMOS_30_DIAS: 'Pedido: Últimos 30d',
+    MES_ATUAL: 'Pedido: Mês Atual',
+    PERIODO: formatCustomRangeLabel('Pedido', orderDateStart, orderDateEnd),
+  };
+
+  const deliveryDateLabels: Record<PedidosDeliveryDateFilter, string> = {
+    TODOS: '',
+    ATRASADOS: 'Entrega: Atrasados',
+    HOJE: 'Entrega: Hoje',
+    AMANHA: 'Entrega: Amanhã',
+    PROXIMOS_7_DIAS: 'Entrega: Próx. 7d',
+    MES_ATUAL: 'Entrega: Mês Atual',
+    PERIODO: formatCustomRangeLabel('Entrega', deliveryDateStart, deliveryDateEnd),
   };
 
   const activeFilterBadgeText = (() => {
@@ -1279,21 +1345,6 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
       EM_ROTA: 'Em Rota',
       ENTREGUE: 'Entregue',
       CANCELADO: 'Cancelado',
-    };
-    const orderDateLabels: Record<PedidosOrderDateFilter, string> = {
-      TODOS: '',
-      HOJE: 'Pedido: Hoje',
-      ULTIMOS_7_DIAS: 'Pedido: Últimos 7d',
-      ULTIMOS_30_DIAS: 'Pedido: Últimos 30d',
-      MES_ATUAL: 'Pedido: Mês Atual',
-    };
-    const deliveryDateLabels: Record<PedidosDeliveryDateFilter, string> = {
-      TODOS: '',
-      ATRASADOS: 'Entrega: Atrasados',
-      HOJE: 'Entrega: Hoje',
-      AMANHA: 'Entrega: Amanhã',
-      PROXIMOS_7_DIAS: 'Entrega: Próx. 7d',
-      MES_ATUAL: 'Entrega: Mês Atual',
     };
     const parts = [statusLabels[statusFilter] || statusFilter];
     if (orderDateFilter !== 'TODOS') {
@@ -1437,7 +1488,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
 
       {/* Filters & Search */}
       <div className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center justify-between md:bg-white/70 md:border-b md:border-[#e2e8f0] md:px-4 lg:px-5 md:py-2 md:gap-2 print:hidden">
-        <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex items-center w-full md:w-auto md:max-w-full min-w-0 overflow-hidden">
+        <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full md:w-auto md:max-w-full min-w-0 overflow-hidden">
           {/* Hybrid Status Filter & Sort */}
           <HybridFilterSort
             dateLabel="Data do Pedido:"
@@ -1450,6 +1501,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
               { value: 'ULTIMOS_7_DIAS', label: 'Pedido: Últimos 7d' },
               { value: 'ULTIMOS_30_DIAS', label: 'Pedido: Últimos 30d' },
               { value: 'MES_ATUAL', label: 'Pedido: Mês Atual' },
+              { value: 'PERIODO', label: 'Pedido: Período (De–Até)' },
             ]}
             secondDateLabel="Data da Entrega:"
             secondDateValue={deliveryDateFilter}
@@ -1462,6 +1514,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
               { value: 'AMANHA', label: 'Entrega: Amanhã' },
               { value: 'PROXIMOS_7_DIAS', label: 'Entrega: Próx. 7 dias' },
               { value: 'MES_ATUAL', label: 'Entrega: Mês Atual' },
+              { value: 'PERIODO', label: 'Entrega: Período (De–Até)' },
             ]}
             filterLabel="Status:"
             filterValue={statusFilter}
@@ -1502,6 +1555,148 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
             hasActiveFilters={hasActiveFilters}
             onResetFilters={handleResetFilters}
           />
+          {orderDateFilter === 'PERIODO' && (
+            <div
+              className={`flex flex-col sm:flex-row sm:items-center gap-1.5 w-full sm:w-auto max-w-full min-w-0 px-2 py-1.5 sm:py-0 sm:h-9 rounded-lg border ${
+                isOrderDateRangeInvalid
+                  ? 'border-rose-300 bg-rose-50/70'
+                  : 'border-blue-300 bg-blue-50/70'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5 shrink-0">
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-800 whitespace-nowrap">
+                  <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  <span>Pedido:</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderDateFilter('TODOS');
+                    setOrderDateStart('');
+                    setOrderDateEnd('');
+                  }}
+                  title="Limpar período do pedido"
+                  aria-label="Limpar período do pedido"
+                  className="sm:hidden p-0.5 text-slate-500 hover:text-rose-600 rounded cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 w-full sm:w-auto min-w-0">
+                <label className="flex items-center gap-1 min-w-0">
+                  <span className="text-[10px] font-semibold text-slate-600 shrink-0">De</span>
+                  <input
+                    type="date"
+                    value={orderDateStart}
+                    max={orderDateEnd || undefined}
+                    onChange={(e) => setOrderDateStart(e.target.value)}
+                    aria-label="Data inicial do pedido"
+                    className="w-full sm:w-[126px] min-w-0 max-w-full h-7 px-1.5 rounded border border-blue-200 bg-white text-[11px] font-mono font-semibold text-slate-800 focus:outline-none focus:border-blue-500"
+                  />
+                </label>
+                <label className="flex items-center gap-1 min-w-0">
+                  <span className="text-[10px] font-semibold text-slate-600 shrink-0">Até</span>
+                  <input
+                    type="date"
+                    value={orderDateEnd}
+                    min={orderDateStart || undefined}
+                    onChange={(e) => setOrderDateEnd(e.target.value)}
+                    aria-label="Data final do pedido"
+                    className="w-full sm:w-[126px] min-w-0 max-w-full h-7 px-1.5 rounded border border-blue-200 bg-white text-[11px] font-mono font-semibold text-slate-800 focus:outline-none focus:border-blue-500"
+                  />
+                </label>
+              </div>
+              {isOrderDateRangeInvalid && (
+                <span className="text-[10px] font-bold text-rose-600 whitespace-nowrap">
+                  Início &gt; Fim
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setOrderDateFilter('TODOS');
+                  setOrderDateStart('');
+                  setOrderDateEnd('');
+                }}
+                title="Limpar período do pedido"
+                aria-label="Limpar período do pedido"
+                className="hidden sm:inline-flex p-0.5 text-slate-500 hover:text-rose-600 rounded shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+          {deliveryDateFilter === 'PERIODO' && (
+            <div
+              className={`flex flex-col sm:flex-row sm:items-center gap-1.5 w-full sm:w-auto max-w-full min-w-0 px-2 py-1.5 sm:py-0 sm:h-9 rounded-lg border ${
+                isDeliveryDateRangeInvalid
+                  ? 'border-rose-300 bg-rose-50/70'
+                  : 'border-emerald-300 bg-emerald-50/70'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5 shrink-0">
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 whitespace-nowrap">
+                  <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>Entrega:</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeliveryDateFilter('TODOS');
+                    setDeliveryDateStart('');
+                    setDeliveryDateEnd('');
+                  }}
+                  title="Limpar período de entrega"
+                  aria-label="Limpar período de entrega"
+                  className="sm:hidden p-0.5 text-slate-500 hover:text-rose-600 rounded cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 w-full sm:w-auto min-w-0">
+                <label className="flex items-center gap-1 min-w-0">
+                  <span className="text-[10px] font-semibold text-slate-600 shrink-0">De</span>
+                  <input
+                    type="date"
+                    value={deliveryDateStart}
+                    max={deliveryDateEnd || undefined}
+                    onChange={(e) => setDeliveryDateStart(e.target.value)}
+                    aria-label="Data inicial da entrega"
+                    className="w-full sm:w-[126px] min-w-0 max-w-full h-7 px-1.5 rounded border border-emerald-200 bg-white text-[11px] font-mono font-semibold text-slate-800 focus:outline-none focus:border-emerald-500"
+                  />
+                </label>
+                <label className="flex items-center gap-1 min-w-0">
+                  <span className="text-[10px] font-semibold text-slate-600 shrink-0">Até</span>
+                  <input
+                    type="date"
+                    value={deliveryDateEnd}
+                    min={deliveryDateStart || undefined}
+                    onChange={(e) => setDeliveryDateEnd(e.target.value)}
+                    aria-label="Data final da entrega"
+                    className="w-full sm:w-[126px] min-w-0 max-w-full h-7 px-1.5 rounded border border-emerald-200 bg-white text-[11px] font-mono font-semibold text-slate-800 focus:outline-none focus:border-emerald-500"
+                  />
+                </label>
+              </div>
+              {isDeliveryDateRangeInvalid && (
+                <span className="text-[10px] font-bold text-rose-600 whitespace-nowrap">
+                  Início &gt; Fim
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setDeliveryDateFilter('TODOS');
+                  setDeliveryDateStart('');
+                  setDeliveryDateEnd('');
+                }}
+                title="Limpar período de entrega"
+                aria-label="Limpar período de entrega"
+                className="hidden sm:inline-flex p-0.5 text-slate-500 hover:text-rose-600 rounded shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Search */}
@@ -1533,7 +1728,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
           <PrintReportHeader
             title="Pedidos"
             badge="Pedidos"
-            subtitle={
+            subtitle={[
               groupBy === 'MODALIDADE'
                 ? `Agrupado por Entrega / Retirada • ${filteredOrders.length} pedido(s)`
                 : groupBy === 'LOJA_ORIGEM'
@@ -1544,8 +1739,12 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                 ? `Agrupado por Status • ${filteredOrders.length} pedido(s)`
                 : groupBy === 'PAGAMENTO'
                 ? `Agrupado por Status de Pagamento • ${filteredOrders.length} pedido(s)`
-                : `${filteredOrders.length} pedido(s)`
-            }
+                : `${filteredOrders.length} pedido(s)`,
+              orderDateFilter !== 'TODOS' ? orderDateLabels[orderDateFilter] : '',
+              deliveryDateFilter !== 'TODOS' ? deliveryDateLabels[deliveryDateFilter] : '',
+            ]
+              .filter(Boolean)
+              .join(' • ')}
           />
           <table className="w-full text-left text-xs border-collapse">
             <thead className="sticky top-0 z-10 bg-[#f8f9ff] border-b border-[#e2e8f0] text-[10px] font-mono font-semibold uppercase text-slate-500 tracking-tight">
