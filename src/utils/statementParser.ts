@@ -121,7 +121,7 @@ export function parseFlexibleDateToIso(val: unknown): string | null {
   const s = String(val ?? '').trim();
   if (!s) return null;
 
-  // YYYYMMDD (OFX DTPOSTED: e.g. 20261126142200[-3:BRT])
+  // YYYYMMDD (OFX DTPOSTED: e.g. 20261126142200 with tz -3 BRT)
   const ofxMatch = /^(\d{4})(\d{2})(\d{2})/.exec(s);
   if (ofxMatch) {
     return `${ofxMatch[1]}-${ofxMatch[2]}-${ofxMatch[3]}`;
@@ -165,7 +165,7 @@ function extractPayerFromMemo(memo: string, nameTag: string): string {
     return cleanName.toUpperCase();
   }
   const m = memo
-    .replace(/^pix\s*(recebido|transf|transferencia)\s*[-:•]?\s*/i, '')
+    .replace(/^pix\s*(recebido|transf|transferencia)\s*[•:-]?\s*/i, '')
     .trim();
   return (m || memo || 'PAGADOR NÃO IDENTIFICADO').toUpperCase();
 }

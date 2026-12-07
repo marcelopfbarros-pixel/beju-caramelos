@@ -69,6 +69,7 @@ import {
 } from '../utils/deliveryTimeRange';
 import { computeReservedStockMap, getUnitProductAvailability } from '../utils/stockAvailability';
 import { filterProductsForCardapio } from '../utils/cardapioVisibility';
+import { parseBirthdayDdMmToDate } from '../utils/crmEngine';
 
 interface CardapioDigitalScreenProps {
   products: Product[];
@@ -110,7 +111,11 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
   const urlUnitId = useMemo(() => {
     const raw = new URLSearchParams(window.location.search).get('unidade');
     if (!raw) return null;
-    return units.some(u => u.id === raw && u.ativo) ? raw : null;
+    const norm = raw.trim().toLowerCase();
+    const matched = units.find(
+      u => u.ativo && (u.id === raw || u.codigo.trim().toLowerCase() === norm)
+    );
+    return matched ? matched.id : null;
   }, [units]);
 
   const activeDigitalMenus = useMemo(
@@ -131,6 +136,13 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
       ) || null
     );
   }, [activeDigitalMenus]);
+
+  const urlCampanhaCodigo = useMemo(() => {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('campanha') || params.get('utm_campaign') || '';
+    const cleaned = raw.trim().toUpperCase().slice(0, 60);
+    return cleaned || undefined;
+  }, []);
 
   const reservedStockMap = useMemo(
     () => (orders.length > 0 ? computeReservedStockMap(orders) : publicReservedStock || new Map<string, number>()),
@@ -232,6 +244,8 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
   const [formaPagamento, setFormaPagamento] = useState<PaymentMethod>('pix');
   const [trocoPara, setTrocoPara] = useState<string>('');
   const [observacoes, setObservacoes] = useState<string>('');
+  const [dataNascimentoInput, setDataNascimentoInput] = useState<string>('');
+  const [aceitaCampanhasWhatsapp, setAceitaCampanhasWhatsapp] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
   const [trackingCopied, setTrackingCopied] = useState<boolean>(false);
@@ -739,9 +753,12 @@ ${order.tipoEntrega === 'DELIVERY' ? `*Taxa de Entrega${distanceKm > 0 ? ` (~${d
       formaPagamento,
       trocoPara: formaPagamento === 'dinheiro' && trocoPara ? Number(trocoPara) : undefined,
       observacoes: observacoes.trim() || 'Pedido realizado pelo Cardápio Digital IA',
+      campanhaCodigo: urlCampanhaCodigo,
       itens: cartItems
     };
 
+    const parsedBirthday = parseBirthdayDdMmToDate(dataNascimentoInput);
+    const nowIso = new Date().toISOString();
     const customerRecord: Customer = {
       id: `cli-${Date.now()}`,
       nome: clienteNome.trim(),
@@ -749,7 +766,11 @@ ${order.tipoEntrega === 'DELIVERY' ? `*Taxa de Entrega${distanceKm > 0 ? ` (~${d
       cep: cep ? formatCep(cep) : undefined,
       endereco: enderecoCompleto.trim(),
       detalheEntrega: detalheEntrega.trim() || undefined,
-      createdAt: new Date().toISOString()
+      createdAt: nowIso,
+      dataNascimento: parsedBirthday,
+      aceitaCampanhasWhatsapp,
+      optinMarketingEm: aceitaCampanhasWhatsapp ? nowIso : undefined,
+      optinMarketingOrigem: aceitaCampanhasWhatsapp ? 'CARDAPIO_DIGITAL' : undefined,
     };
 
     let savedOrder: Order | void;
@@ -1693,6 +1714,40 @@ ${order.tipoEntrega === 'DELIVERY' ? `*Taxa de Entrega${distanceKm > 0 ? ` (~${d
                 />
               </div>
             )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">
+                  Aniversário (DD/MM) <span className="text-slate-400 font-normal">— opcional</span>
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={5}
+                  value={dataNascimentoInput}
+                  onChange={e => {
+                    const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
+                    const formatted = digits.length > 2 ? `${digits.slice(0, 2)}/${digits.slice(2)}` : digits;
+                    setDataNascimentoInput(formatted);
+                  }}
+                  placeholder="Ex: 15/08"
+                  className="w-full bg-white border border-slate-300 rounded-lg p-2 font-mono"
+                />
+              </div>
+              <div className="flex items-end">
+                <label className="flex items-start gap-2 p-2 rounded-lg bg-emerald-50/60 border border-emerald-200/80 cursor-pointer w-full">
+                  <input
+                    type="checkbox"
+                    checked={aceitaCampanhasWhatsapp}
+                    onChange={e => setAceitaCampanhasWhatsapp(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600 shrink-0"
+                  />
+                  <span className="text-[11px] text-slate-700 leading-snug">
+                    Aceito receber novidades e mimos da Beju Caramelos no WhatsApp
+                  </span>
+                </label>
+              </div>
+            </div>
 
             <div className="text-xs">
               <label className="font-semibold text-slate-700 block mb-1">Observações do Pedido</label>

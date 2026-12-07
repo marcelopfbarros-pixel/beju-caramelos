@@ -1,5 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { UserProfile, StoreUnit, Category, DigitalMenu, DeliveryFeeZone, Product, Order, StockItem, StockMovement, Customer, ProductionOrder, MonthlyRevenueGoals, CardapioIntroConfig, CardapioThankYouConfig, OrderFinancialRecord, FinancialPaymentChannel, DatabaseEnvironment } from '../types';
+import { UserProfile, StoreUnit, Category, DigitalMenu, DeliveryFeeZone, Product, Order, StockItem, StockMovement, Customer, ProductionOrder, MonthlyRevenueGoals, CardapioIntroConfig, CardapioThankYouConfig, OrderFinancialRecord, FinancialPaymentChannel, DatabaseEnvironment, CrmLead, CrmInteraction, CrmStageConfig, CrmReguasConfig, SidebarScreenId } from '../types';
+import { CRM_REGUAS_CONFIG_KEY, CRM_STAGES_CONFIG_KEY } from '../utils/crmEngine';
+import {
+  ALL_SIDEBAR_SCREENS,
+  canAccessScreen,
+  canDisableUserConfiguracoes,
+  canDisableUserCrm,
+  getEffectiveAllowedScreens,
+} from '../utils/permissions';
 import { filterProductsForCardapio } from '../utils/cardapioVisibility';
 import {
   DATABASE_ENV_CONFIG_KEY,
@@ -55,7 +63,8 @@ import {
   DEFAULT_ORDER_SUMMARY_TEMPLATE,
   DEFAULT_PIX_INSTRUCTION_TEXT,
   DEFAULT_ROUTE_WHATSAPP_TEMPLATE,
-  WA_SETTINGS_UPDATED_EVENT
+  WA_SETTINGS_UPDATED_EVENT,
+  openWhatsAppUrl
 } from '../services/whatsappAutomationService';
 
 interface ConfiguracoesScreenProps {
@@ -74,6 +83,11 @@ interface ConfiguracoesScreenProps {
   onSaveUserProfile: (profile: UserProfile) => void;
   onSaveUser: (user: UserProfile) => void;
   onToggleUserActive: (userId: string, ativo: boolean) => void;
+  onToggleUserCrm?: (userId: string, crmHabilitado: boolean) => void;
+  crmLeads?: CrmLead[];
+  crmInteractions?: CrmInteraction[];
+  crmStagesConfig?: CrmStageConfig[];
+  crmReguasConfig?: CrmReguasConfig;
   onRestoreFullBackup: (data: FullBackupPayload) => void;
   isSupabaseOnline: boolean;
   onSyncSupabase?: () => Promise<void> | void;
@@ -112,6 +126,11 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
   onSaveUserProfile,
   onSaveUser,
   onToggleUserActive,
+  onToggleUserCrm,
+  crmLeads = [],
+  crmInteractions = [],
+  crmStagesConfig,
+  crmReguasConfig,
   onRestoreFullBackup,
   isSupabaseOnline,
   onSyncSupabase,
@@ -192,9 +211,12 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
     unidadesPermitidas: units.map(u => u.id)
   });
 
-  // Associação de lojas por usuário
+  // Associação de lojas e telas por usuário
   const [selectedAssocUserId, setSelectedAssocUserId] = useState<string>('');
+  const [selectedScreenUserId, setSelectedScreenUserId] = useState<string>('');
   const [exportingBackup, setExportingBackup] = useState<'XLSX' | 'JSON' | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
   const [lastBackupMeta, setLastBackupMeta] = useState<LastBackupMeta | null>(() => {
     try {
       const raw = localStorage.getItem('juju_last_backup_meta');
@@ -220,6 +242,16 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
       setSelectedAssocUserId(users[0].id || users[0].email);
     }
   }, [users, selectedAssocUserId]);
+
+  useEffect(() => {
+    if (!selectedScreenUserId && users.length > 0) {
+      const otherUser = users.find(
+        u => u.email.toLowerCase() !== (userProfile.email || '').toLowerCase()
+      );
+      const initial = otherUser || users[0];
+      setSelectedScreenUserId(initial.id || initial.email);
+    }
+  }, [users, selectedScreenUserId, userProfile.email]);
   const [mockLoading, setMockLoading] = useState<'populate' | 'clean' | null>(null);
   const [mockMessage, setMockMessage] = useState<string | null>(null);
   const [confirmCleanMock, setConfirmCleanMock] = useState(false);
@@ -401,7 +433,9 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
       unidadePadraoId: units[0]?.id || '',
       autenticadoGoogle: false,
       ativo: true,
-      unidadesPermitidas: units.map(u => u.id)
+      crmHabilitado: true,
+      unidadesPermitidas: units.map(u => u.id),
+      telasPermitidas: undefined
     });
     setShowUserModal(true);
   };
@@ -411,7 +445,9 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
     setUserForm({
       ...u,
       ativo: u.ativo !== false,
-      unidadesPermitidas: u.unidadesPermitidas || []
+      crmHabilitado: u.role === 'CONFEITEIRO' ? false : u.crmHabilitado !== false,
+      unidadesPermitidas: u.unidadesPermitidas || [],
+      telasPermitidas: Array.isArray(u.telasPermitidas) ? [...u.telasPermitidas] : undefined
     });
     setShowUserModal(true);
   };
@@ -427,14 +463,87 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
       alert('A senha deve conter exatamente 8 números (ex: 12345678).');
       return;
     }
+    const nextCrm = userForm.role === 'CONFEITEIRO' ? false : userForm.crmHabilitado !== false;
+    const nextAtivo = userForm.ativo !== false;
+    if (
+      editingUser &&
+      editingUser.role === 'ADMIN' &&
+      editingUser.ativo !== false &&
+      editingUser.crmHabilitado !== false &&
+      !canDisableUserCrm(editingUser, users) &&
+      (userForm.role !== 'ADMIN' || !nextAtivo || !nextCrm)
+    ) {
+      alert('Pelo menos um administrador ativo deve manter acesso ao CRM.');
+      return;
+    }
+    const nextHasConfigAccess = canAccessScreen(userForm.role, 'configuracoes', userForm.telasPermitidas);
+    if (
+      editingUser &&
+      !canDisableUserConfiguracoes(editingUser, users) &&
+      (!nextAtivo || !nextHasConfigAccess)
+    ) {
+      alert('Pelo menos um administrador ativo deve manter acesso à tela de Configurações.');
+      return;
+    }
     onSaveUser({
       ...userForm,
+      crmHabilitado: nextCrm,
+      telasPermitidas: Array.isArray(userForm.telasPermitidas) ? userForm.telasPermitidas : undefined,
       senha: pwd.length === 8 ? pwd : editingUser?.senha
     });
     setShowUserModal(false);
   };
 
   const selectedAssocUser = users.find(u => (u.id || u.email) === selectedAssocUserId) || users[0];
+  const selectedScreenUser = users.find(u => (u.id || u.email) === selectedScreenUserId) || users[0];
+
+  const isConfigLockedForUser = (targetUser: UserProfile): boolean => {
+    const isSelf =
+      targetUser.email.trim().toLowerCase() === (userProfile.email || '').trim().toLowerCase();
+    if (isSelf && targetUser.role === 'ADMIN') return true;
+    return !canDisableUserConfiguracoes(targetUser, users);
+  };
+
+  const handleToggleUserScreen = (targetUser: UserProfile, screenId: SidebarScreenId) => {
+    const currentScreens = getEffectiveAllowedScreens(targetUser.role, targetUser.telasPermitidas);
+    const hasScreen = currentScreens.includes(screenId);
+    if (hasScreen && screenId === 'configuracoes' && isConfigLockedForUser(targetUser)) {
+      alert('Pelo menos um administrador ativo (e o seu próprio acesso) deve manter a tela Configurações habilitada.');
+      return;
+    }
+    const nextScreens = hasScreen
+      ? currentScreens.filter(id => id !== screenId)
+      : [...currentScreens, screenId];
+    onSaveUser({
+      ...targetUser,
+      telasPermitidas: nextScreens
+    });
+  };
+
+  const handleBulkUserScreens = (
+    targetUser: UserProfile,
+    mode: 'ALL' | 'NONE' | 'DEFAULT'
+  ) => {
+    if (mode === 'DEFAULT') {
+      onSaveUser({
+        ...targetUser,
+        telasPermitidas: undefined
+      });
+      return;
+    }
+    if (mode === 'ALL') {
+      onSaveUser({
+        ...targetUser,
+        telasPermitidas: ALL_SIDEBAR_SCREENS.map(s => s.id)
+      });
+      return;
+    }
+    const keepConfig = isConfigLockedForUser(targetUser);
+    onSaveUser({
+      ...targetUser,
+      telasPermitidas: keepConfig ? ['configuracoes'] : []
+    });
+  };
 
   const handleToggleUnitAssociation = (unitId: string) => {
     if (!selectedAssocUser) return;
@@ -472,7 +581,9 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
       cardapio_thankyou_config: cardapioThankYouConfig,
       [PUBLIC_CHECKOUT_OPTIONS_CONFIG_KEY]: extractPublicCheckoutOptions(waSettings),
       [WHATSAPP_TEMPLATES_CONFIG_KEY]: extractWhatsAppTemplatesConfig(waSettings),
-      [DATABASE_ENV_CONFIG_KEY]: databaseEnvironment
+      [DATABASE_ENV_CONFIG_KEY]: databaseEnvironment,
+      ...(crmStagesConfig ? { [CRM_STAGES_CONFIG_KEY]: crmStagesConfig } : {}),
+      ...(crmReguasConfig ? { [CRM_REGUAS_CONFIG_KEY]: crmReguasConfig } : {}),
     };
 
     if (!isSupabaseOnline) {
@@ -489,6 +600,8 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
         users,
         financialRecords,
         financialChannels,
+        crmLeads,
+        crmInteractions,
         appConfigs: localAppConfigs,
         deliveryFeeZones: deliveryFeeZones.map(z => ({
           id: z.id,
@@ -517,7 +630,19 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
       dbFinRecs,
       dbFinChs,
       dbAppConfigs,
-      dbDeliveryZones
+      dbDeliveryZones,
+      dbCrmLeads,
+      dbCrmInteractions,
+      dbCrmProspects,
+      dbCrmProspectQueue,
+      dbExtratosImportados,
+      dbExtratoLancamentos,
+      dbExtratoVinculos,
+      dbConciliacaoPeriodos,
+      dbAvisosAtividade,
+      dbConfigAssistente,
+      dbWhatsappConversas,
+      dbWhatsappMensagens
     ] = await Promise.all([
       SupabaseService.getUnits().catch(() => units),
       SupabaseService.getCategories().catch(() => categories),
@@ -532,7 +657,19 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
       SupabaseService.getOrderFinancialRecords().catch(() => financialRecords),
       SupabaseService.getFinancialPaymentChannels().catch(() => financialChannels),
       SupabaseService.getAllAppConfigs().catch(() => localAppConfigs),
-      SupabaseService.getDeliveryFeeZones().catch(() => [])
+      SupabaseService.getDeliveryFeeZones().catch(() => []),
+      SupabaseService.getCrmLeads().catch(() => crmLeads),
+      SupabaseService.getCrmInteractions().catch(() => crmInteractions),
+      SupabaseService.getCrmProspects().catch(() => []),
+      SupabaseService.getCrmProspectQueue().catch(() => []),
+      SupabaseService.getRawTableForBackup('extratos_importados').catch(() => []),
+      SupabaseService.getRawTableForBackup('extrato_lancamentos').catch(() => []),
+      SupabaseService.getRawTableForBackup('extrato_conciliacao_vinculos').catch(() => []),
+      SupabaseService.getRawTableForBackup('conciliacao_periodos_fechados').catch(() => []),
+      SupabaseService.getRawTableForBackup('avisos_atividade').catch(() => []),
+      SupabaseService.getRawTableForBackup('config_assistente').catch(() => []),
+      SupabaseService.getRawTableForBackup('whatsapp_conversas').catch(() => []),
+      SupabaseService.getRawTableForBackup('whatsapp_mensagens').catch(() => [])
     ]);
 
     return {
@@ -548,8 +685,20 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
       users: dbUsers.length ? dbUsers : users,
       financialRecords: dbFinRecs.length ? dbFinRecs : financialRecords,
       financialChannels: dbFinChs.length ? dbFinChs : financialChannels,
+      crmLeads: dbCrmLeads.length ? dbCrmLeads : crmLeads,
+      crmInteractions: dbCrmInteractions.length ? dbCrmInteractions : crmInteractions,
       appConfigs: Object.keys(dbAppConfigs).length ? dbAppConfigs : localAppConfigs,
-      deliveryFeeZones: dbDeliveryZones
+      deliveryFeeZones: dbDeliveryZones,
+      crmProspects: dbCrmProspects,
+      crmProspectQueue: dbCrmProspectQueue,
+      extratosImportados: dbExtratosImportados,
+      extratoLancamentos: dbExtratoLancamentos,
+      extratoConciliacaoVinculos: dbExtratoVinculos,
+      conciliacaoPeriodosFechados: dbConciliacaoPeriodos,
+      avisosAtividade: dbAvisosAtividade,
+      configAssistente: dbConfigAssistente,
+      whatsappConversas: dbWhatsappConversas,
+      whatsappMensagens: dbWhatsappMensagens
     };
   };
 
@@ -567,8 +716,20 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
       (payload.users?.length || 0) +
       (payload.financialChannels?.length || 0) +
       (payload.financialRecords?.length || 0) +
+      (payload.crmLeads?.length || 0) +
+      (payload.crmInteractions?.length || 0) +
       Object.keys(payload.appConfigs || {}).length +
-      (payload.deliveryFeeZones?.length || 0);
+      (payload.deliveryFeeZones?.length || 0) +
+      (payload.crmProspects?.length || 0) +
+      (payload.crmProspectQueue?.length || 0) +
+      (payload.extratosImportados?.length || 0) +
+      (payload.extratoLancamentos?.length || 0) +
+      (payload.extratoConciliacaoVinculos?.length || 0) +
+      (payload.conciliacaoPeriodosFechados?.length || 0) +
+      (payload.avisosAtividade?.length || 0) +
+      (payload.configAssistente?.length || 0) +
+      (payload.whatsappConversas?.length || 0) +
+      (payload.whatsappMensagens?.length || 0);
 
     const meta: LastBackupMeta = {
       exportedAt: new Date().toISOString(),
@@ -587,10 +748,13 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
         console.warn('Não foi possível registrar last_backup_meta no Supabase:', err)
       );
     }
+    return totalRecords;
   };
 
   const handleExportFullBackup = async () => {
     setExportingBackup('XLSX');
+    setBackupError(null);
+    setBackupFeedback(null);
     try {
       const payload = await buildBackupPayload();
       ExcelService.exportFullBackup(
@@ -607,9 +771,29 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
         payload.stockMovements || [],
         payload.appConfigs || {},
         payload.deliveryFeeZones || [],
-        payload.digitalMenus || []
+        payload.digitalMenus || [],
+        payload.crmLeads || [],
+        payload.crmInteractions || [],
+        {
+          crmProspects: payload.crmProspects,
+          crmProspectQueue: payload.crmProspectQueue,
+          extratosImportados: payload.extratosImportados,
+          extratoLancamentos: payload.extratoLancamentos,
+          extratoConciliacaoVinculos: payload.extratoConciliacaoVinculos,
+          conciliacaoPeriodosFechados: payload.conciliacaoPeriodosFechados,
+          avisosAtividade: payload.avisosAtividade,
+          configAssistente: payload.configAssistente,
+          whatsappConversas: payload.whatsappConversas,
+          whatsappMensagens: payload.whatsappMensagens,
+        }
       );
-      recordBackupMeta('XLSX', payload);
+      const total = recordBackupMeta('XLSX', payload);
+      setBackupFeedback(`Planilha .xlsx exportada com sucesso (${total} registros em todas as tabelas).`);
+    } catch (err: any) {
+      console.error('Erro ao exportar backup .xlsx:', err);
+      const msg = err?.message ? String(err.message) : 'Erro inesperado ao gerar planilha .xlsx.';
+      setBackupError(`Falha ao exportar .xlsx: ${msg}`);
+      alert(`Não foi possível gerar o backup .xlsx:\n${msg}`);
     } finally {
       setExportingBackup(null);
     }
@@ -617,10 +801,18 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
 
   const handleExportFullBackupJson = async () => {
     setExportingBackup('JSON');
+    setBackupError(null);
+    setBackupFeedback(null);
     try {
       const payload = await buildBackupPayload();
       ExcelService.exportFullBackupJson(payload, userProfile.nome || userProfile.email || 'Operador');
-      recordBackupMeta('JSON', payload);
+      const total = recordBackupMeta('JSON', payload);
+      setBackupFeedback(`Snapshot .json exportado com sucesso (${total} registros sem truncamento).`);
+    } catch (err: any) {
+      console.error('Erro ao exportar backup .json:', err);
+      const msg = err?.message ? String(err.message) : 'Erro inesperado ao gerar snapshot .json.';
+      setBackupError(`Falha ao exportar .json: ${msg}`);
+      alert(`Não foi possível gerar o snapshot .json:\n${msg}`);
     } finally {
       setExportingBackup(null);
     }
@@ -1131,15 +1323,69 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                         </div>
 
                         <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/70 min-w-0">
-                          <div className="flex items-center gap-1.5 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                             <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-bold shrink-0">
                               {u.role}
                             </span>
                             <span className="text-[11px] text-slate-600 truncate" title={unitName}>
                               {unitName}
                             </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold shrink-0 ${
+                                Array.isArray(u.telasPermitidas)
+                                  ? 'bg-brand-50 text-brand-700 border border-brand-200'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                              title="Telas habilitadas no menu lateral"
+                            >
+                              {getEffectiveAllowedScreens(u.role, u.telasPermitidas).length}/{ALL_SIDEBAR_SCREENS.length} telas
+                            </span>
                           </div>
-                          <div className="inline-flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          <div className="inline-flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                            {(() => {
+                              const isLockedChef = u.role === 'CONFEITEIRO';
+                              const crmOn = isLockedChef ? false : u.crmHabilitado !== false;
+                              const isLastAdminWithCrm = u.role === 'ADMIN' && crmOn && !canDisableUserCrm(u, users);
+                              const isLocked = isLockedChef || isLastAdminWithCrm;
+                              const tip = isLockedChef
+                                ? 'Confeiteiro não possui acesso à tela de Clientes/CRM'
+                                : isLastAdminWithCrm
+                                ? 'Pelo menos um administrador ativo deve manter acesso ao CRM'
+                                : crmOn
+                                ? 'Ocultar CRM para este usuário'
+                                : 'Mostrar CRM para este usuário';
+                              return (
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={crmOn}
+                                  disabled={isLocked}
+                                  onClick={() => onToggleUserCrm?.(u.id || u.email, !crmOn)}
+                                  title={tip}
+                                  aria-label={`CRM Visível para ${u.nome}`}
+                                  className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full border text-[10px] font-bold transition-colors ${
+                                    isLocked
+                                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                                      : crmOn
+                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100 cursor-pointer'
+                                      : 'bg-white text-slate-500 border-slate-300 hover:bg-slate-50 cursor-pointer'
+                                  }`}
+                                >
+                                  <span>CRM</span>
+                                  <span
+                                    className={`w-5 h-3 rounded-full relative transition-colors ${
+                                      crmOn ? 'bg-emerald-600' : 'bg-slate-300'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`absolute top-0.5 w-2 h-2 rounded-full bg-white transition-all ${
+                                        crmOn ? 'left-2.5' : 'left-0.5'
+                                      }`}
+                                    />
+                                  </span>
+                                </button>
+                              );
+                            })()}
                             <button
                               onClick={() => onToggleUserActive(u.id || u.email, !isActive)}
                               title={isActive ? 'Desativar usuário' : 'Ativar usuário'}
@@ -1168,14 +1414,16 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                     <th className="py-2.5 px-3">E-mail</th>
                     <th className="py-2.5 px-3">Cargo</th>
                     <th className="py-2.5 px-3">Unidade Padrão</th>
+                    <th className="py-2.5 px-3">Telas Menu</th>
                     <th className="py-2.5 px-3">Status</th>
+                    <th className="py-2.5 px-3 text-center">CRM Visível</th>
                     <th className="py-2.5 px-3 text-right">Ações</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {users.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-6 text-center text-slate-400">
+                      <td colSpan={8} className="py-6 text-center text-slate-400">
                         Nenhum usuário cadastrado. Clique em "Incluir Usuário" para adicionar.
                       </td>
                     </tr>
@@ -1212,11 +1460,68 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                           </td>
                           <td className="py-2.5 px-3 text-slate-600">{unitName}</td>
                           <td className="py-2.5 px-3">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold ${
+                                Array.isArray(u.telasPermitidas)
+                                  ? 'bg-brand-50 text-brand-700 border border-brand-200'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {Array.isArray(u.telasPermitidas) ? 'Custom' : 'Padrão'} · {getEffectiveAllowedScreens(u.role, u.telasPermitidas).length}/{ALL_SIDEBAR_SCREENS.length}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3">
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                               isActive ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'
                             }`}>
                               {isActive ? 'Ativo' : 'Inativo'}
                             </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-center" onClick={(e) => e.stopPropagation()}>
+                            {(() => {
+                              const isLockedChef = u.role === 'CONFEITEIRO';
+                              const crmOn = isLockedChef ? false : u.crmHabilitado !== false;
+                              const isLastAdminWithCrm = u.role === 'ADMIN' && crmOn && !canDisableUserCrm(u, users);
+                              const isLocked = isLockedChef || isLastAdminWithCrm;
+                              const tip = isLockedChef
+                                ? 'Confeiteiro não possui acesso à tela de Clientes/CRM'
+                                : isLastAdminWithCrm
+                                ? 'Pelo menos um administrador ativo deve manter acesso ao CRM'
+                                : crmOn
+                                ? 'Ocultar CRM para este usuário'
+                                : 'Mostrar CRM para este usuário';
+                              return (
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={crmOn}
+                                  disabled={isLocked}
+                                  onClick={() => onToggleUserCrm?.(u.id || u.email, !crmOn)}
+                                  title={tip}
+                                  aria-label={`CRM Visível para ${u.nome}`}
+                                  className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full border text-[10px] font-bold transition-colors ${
+                                    isLocked
+                                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                                      : crmOn
+                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100 cursor-pointer'
+                                      : 'bg-white text-slate-500 border-slate-300 hover:bg-slate-50 cursor-pointer'
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-6 h-3.5 rounded-full relative transition-colors ${
+                                      crmOn ? 'bg-emerald-600' : 'bg-slate-300'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`absolute top-0.5 w-2.5 h-2.5 rounded-full bg-white transition-all ${
+                                        crmOn ? 'left-3' : 'left-0.5'
+                                      }`}
+                                    />
+                                  </span>
+                                  <span>{crmOn ? 'Sim' : 'Não'}</span>
+                                </button>
+                              );
+                            })()}
                           </td>
                           <td className="py-2.5 px-3 text-right" onClick={(e) => e.stopPropagation()}>
                             <div className="inline-flex items-center gap-1.5">
@@ -1241,6 +1546,141 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                 </tbody>
               </table>
             </div>
+            )}
+
+            {/* Controle de Acesso às Telas do Menu Lateral */}
+            {isAdmin && users.length > 0 && selectedScreenUser && (
+              <div className="pt-5 border-t border-slate-200 space-y-4 w-full max-w-full min-w-0 overflow-hidden">
+                <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-xs font-bold text-slate-900">
+                        Acesso às Telas do Menu Lateral
+                      </h3>
+                      <span
+                        className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${
+                          Array.isArray(selectedScreenUser.telasPermitidas)
+                            ? 'bg-brand-100 text-brand-800'
+                            : 'bg-blue-100 text-blue-800'
+                        }`}
+                      >
+                        {Array.isArray(selectedScreenUser.telasPermitidas)
+                          ? `Personalizado (${getEffectiveAllowedScreens(selectedScreenUser.role, selectedScreenUser.telasPermitidas).length}/${ALL_SIDEBAR_SCREENS.length})`
+                          : `Padrão do Cargo (${getEffectiveAllowedScreens(selectedScreenUser.role, selectedScreenUser.telasPermitidas).length}/${ALL_SIDEBAR_SCREENS.length})`}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Habilite ou desabilite individualmente quais opções do menu lateral esquerdo cada usuário pode visualizar e acessar.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 shrink-0">
+                    <div className="relative flex items-center w-full sm:w-64">
+                      <select
+                        value={selectedScreenUser.id || selectedScreenUser.email}
+                        onChange={(e) => setSelectedScreenUserId(e.target.value)}
+                        aria-label="Selecionar usuário para configurar telas"
+                        className="w-full h-9 appearance-none bg-slate-50 border border-slate-300 rounded-lg pl-3 pr-8 py-1 text-xs leading-normal font-semibold text-slate-800 cursor-pointer"
+                      >
+                        {users.map(u => (
+                          <option key={u.id || u.email} value={u.id || u.email}>
+                            {u.nome} ({u.role}){u.email.toLowerCase() === (userProfile.email || '').toLowerCase() ? ' — Você' : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleBulkUserScreens(selectedScreenUser, 'ALL')}
+                    className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold transition-colors cursor-pointer"
+                  >
+                    Habilitar Todas
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleBulkUserScreens(selectedScreenUser, 'NONE')}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold transition-colors cursor-pointer"
+                  >
+                    Desabilitar Todas
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!Array.isArray(selectedScreenUser.telasPermitidas)}
+                    onClick={() => handleBulkUserScreens(selectedScreenUser, 'DEFAULT')}
+                    className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 disabled:opacity-50 disabled:cursor-not-allowed text-blue-800 text-[11px] font-semibold transition-colors cursor-pointer"
+                  >
+                    Restaurar Padrão do Cargo ({selectedScreenUser.role})
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {ALL_SIDEBAR_SCREENS.map(screen => {
+                    const effectiveScreens = getEffectiveAllowedScreens(
+                      selectedScreenUser.role,
+                      selectedScreenUser.telasPermitidas
+                    );
+                    const isEnabled = effectiveScreens.includes(screen.id);
+                    const isLockedConfig =
+                      screen.id === 'configuracoes' &&
+                      isEnabled &&
+                      isConfigLockedForUser(selectedScreenUser);
+
+                    return (
+                      <button
+                        key={screen.id}
+                        type="button"
+                        role="switch"
+                        aria-checked={isEnabled}
+                        disabled={isLockedConfig}
+                        onClick={() => handleToggleUserScreen(selectedScreenUser, screen.id)}
+                        title={
+                          isLockedConfig
+                            ? 'Mantenha ao menos um administrador ativo com acesso a Configurações'
+                            : isEnabled
+                            ? `Desabilitar ${screen.label} para ${selectedScreenUser.nome}`
+                            : `Habilitar ${screen.label} para ${selectedScreenUser.nome}`
+                        }
+                        className={`flex items-center justify-between gap-2 p-3 rounded-xl border text-left transition-colors ${
+                          isLockedConfig
+                            ? 'border-slate-200 bg-slate-100/80 opacity-75 cursor-not-allowed'
+                            : isEnabled
+                            ? 'border-emerald-200 bg-emerald-50/40 hover:bg-emerald-50 cursor-pointer'
+                            : 'border-slate-200 bg-slate-50/60 hover:bg-slate-100/70 cursor-pointer'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-900 truncate">
+                            {screen.label}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            {isLockedConfig
+                              ? 'Obrigatório para admin ativo'
+                              : isEnabled
+                              ? 'Habilitada no menu'
+                              : 'Oculta no menu'}
+                          </div>
+                        </div>
+                        <span
+                          className={`w-8 h-4.5 rounded-full relative transition-colors shrink-0 ${
+                            isEnabled ? 'bg-emerald-600' : 'bg-slate-300'
+                          }`}
+                        >
+                          <span
+                            className={`absolute top-0.5 w-3.5 h-3.5 rounded-full bg-white transition-all shadow-2xs ${
+                              isEnabled ? 'left-4' : 'left-0.5'
+                            }`}
+                          />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             )}
           </div>
         )}
@@ -2203,8 +2643,18 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                   <h4 className="text-xs font-bold text-slate-900">Exportar Backup Completo (.json / .xlsx)</h4>
                 </div>
                 <p className="text-[11px] text-slate-600 leading-relaxed">
-                  Inclui <strong>Lojas, Categorias, Produtos, Clientes, Pedidos (+ pagamento/sinal), Estoque, Movimentações, Ordens de Produção, Usuários, Financeiro/NF, Configurações e Taxas por Bairro</strong>.
+                  Inclui todas as 28 tabelas do banco: <strong>Lojas, Categorias, Cardápios, Produtos, Clientes, Pedidos (+ Itens), Estoque, Movimentações, Ordens de Produção (+ Itens), Usuários, Financeiro/NF, Extratos e Conciliação, CRM (Leads, Interações, Prospects e Fila), Avisos, Assistente IA, WhatsApp, Configurações e Taxas por Bairro</strong>. Campos acima de 32 mil caracteres (ex.: fotos base64) são truncados apenas no <code>.xlsx</code>; para cópia íntegra sem truncamento, use <strong>Snapshot (.json)</strong>.
                 </p>
+                {backupError && (
+                  <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700">
+                    {backupError}
+                  </div>
+                )}
+                {backupFeedback && (
+                  <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-700">
+                    {backupFeedback}
+                  </div>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -2326,7 +2776,7 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                   onClick={() => {
                     const url = `${window.location.origin}/?cardapio=1`;
                     const msg = `🍰 *Cardápio Digital — Beju Caramelos*\nFaça sua encomenda online com nosso Assistente IA e cálculo automático de entrega:\n${url}`;
-                    window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+                    openWhatsAppUrl(undefined, msg);
                   }}
                   className="flex items-center justify-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold cursor-pointer"
                 >
@@ -2793,6 +3243,57 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
         {/* SEÇÃO WHATSAPP */}
         {activeTab === 'whatsapp' && (
           <div className="space-y-6 w-full max-w-full min-w-0">
+            {/* Card 0: Preferência local de abertura do WhatsApp neste computador */}
+            <div className="bg-white border border-[#e2e8f0] rounded-xl p-4 sm:p-6 shadow-xs space-y-3 w-full max-w-full min-w-0 overflow-hidden">
+              <div className="border-b border-slate-100 pb-3">
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <MessageSquare className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>Modo de Abertura do WhatsApp (neste computador)</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Define se os botões de WhatsApp abrem diretamente o aplicativo instalado (<code className="bg-slate-100 px-1 rounded border border-slate-200">whatsapp://</code>) ou o WhatsApp Web no navegador. Salvo apenas neste dispositivo.
+                </p>
+              </div>
+              <div
+                role="group"
+                aria-label="Modo de Abertura do WhatsApp"
+                className="grid grid-cols-2 w-full sm:max-w-md rounded-lg border border-slate-200 bg-white p-1 shadow-2xs"
+              >
+                <button
+                  type="button"
+                  aria-pressed={waSettings.openMode !== 'WEB'}
+                  onClick={() => {
+                    const next = { ...waSettings, openMode: 'APP' as const };
+                    setWaSettings(next);
+                    saveWhatsAppAutomationSettings(next);
+                  }}
+                  className={`px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-bold leading-tight text-center rounded-md transition-colors cursor-pointer ${
+                    waSettings.openMode !== 'WEB'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  App WhatsApp (Desktop)
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={waSettings.openMode === 'WEB'}
+                  onClick={() => {
+                    const next = { ...waSettings, openMode: 'WEB' as const };
+                    setWaSettings(next);
+                    saveWhatsAppAutomationSettings(next);
+                  }}
+                  className={`px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-bold leading-tight text-center rounded-md transition-colors cursor-pointer ${
+                    waSettings.openMode === 'WEB'
+                      ? 'bg-slate-900 text-white shadow-2xs'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  WhatsApp Web (Navegador)
+                </button>
+              </div>
+            </div>
+
             {/* Card 1: Opções de Link de Rastreio & QR Code Dinâmico PIX */}
             <div className="bg-white border border-[#e2e8f0] rounded-xl p-4 sm:p-6 shadow-xs space-y-4 w-full max-w-full min-w-0 overflow-hidden">
               <div className="border-b border-slate-100 pb-3">
@@ -3253,6 +3754,104 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                   Usuário Ativo no Sistema
                 </label>
               </div>
+              {(() => {
+                const isLockedChef = userForm.role === 'CONFEITEIRO';
+                const crmChecked = isLockedChef ? false : userForm.crmHabilitado !== false;
+                const isLastAdminWithCrm = Boolean(
+                  editingUser &&
+                    editingUser.role === 'ADMIN' &&
+                    editingUser.ativo !== false &&
+                    editingUser.crmHabilitado !== false &&
+                    userForm.role === 'ADMIN' &&
+                    crmChecked &&
+                    !canDisableUserCrm(editingUser, users)
+                );
+                return (
+                  <div className="flex items-start gap-2 pt-0.5">
+                    <input
+                      type="checkbox"
+                      id="user-crm-habilitado"
+                      disabled={isLockedChef || isLastAdminWithCrm}
+                      checked={crmChecked}
+                      onChange={e => setUserForm({ ...userForm, crmHabilitado: e.target.checked })}
+                      className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600 disabled:opacity-50"
+                    />
+                    <label htmlFor="user-crm-habilitado" className="font-semibold text-slate-700 cursor-pointer leading-snug">
+                      <span>Acesso ao CRM (Funil, Regras e Resultados)</span>
+                      {isLastAdminWithCrm && (
+                        <span className="block text-[10px] font-normal text-slate-500">
+                          Pelo menos um administrador ativo deve manter acesso ao CRM.
+                        </span>
+                      )}
+                      {isLockedChef && (
+                        <span className="block text-[10px] font-normal text-slate-500">
+                          Confeiteiro não acessa a tela de Clientes/CRM.
+                        </span>
+                      )}
+                    </label>
+                  </div>
+                );
+              })()}
+              {(() => {
+                const effectiveModalScreens = getEffectiveAllowedScreens(
+                  userForm.role,
+                  userForm.telasPermitidas
+                );
+                const isLockedConfig =
+                  editingUser
+                    ? isConfigLockedForUser({ ...editingUser, ...userForm })
+                    : false;
+                return (
+                  <div className="pt-2 border-t border-slate-100 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-700">
+                        Telas do Menu Lateral ({effectiveModalScreens.length}/{ALL_SIDEBAR_SCREENS.length})
+                      </span>
+                      {Array.isArray(userForm.telasPermitidas) && (
+                        <button
+                          type="button"
+                          onClick={() => setUserForm({ ...userForm, telasPermitidas: undefined })}
+                          className="text-[11px] font-semibold text-brand-600 hover:underline cursor-pointer"
+                        >
+                          Restaurar padrão ({userForm.role})
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {ALL_SIDEBAR_SCREENS.map(screen => {
+                        const checked = effectiveModalScreens.includes(screen.id);
+                        const locked = screen.id === 'configuracoes' && checked && isLockedConfig;
+                        return (
+                          <label
+                            key={screen.id}
+                            className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] font-medium transition-colors ${
+                              locked
+                                ? 'border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed'
+                                : checked
+                                ? 'border-emerald-200 bg-emerald-50/50 text-slate-800 cursor-pointer'
+                                : 'border-slate-200 bg-white text-slate-500 cursor-pointer'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={locked}
+                              onChange={() => {
+                                const next = checked
+                                  ? effectiveModalScreens.filter(id => id !== screen.id)
+                                  : [...effectiveModalScreens, screen.id];
+                                setUserForm({ ...userForm, telasPermitidas: next });
+                              }}
+                              className="w-3.5 h-3.5 rounded border-slate-300 text-emerald-600 disabled:opacity-50"
+                            />
+                            <span className="truncate">{screen.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
               <div className="pt-2.5 sm:pt-3 border-t border-slate-100 flex justify-end gap-2">
                 <button
                   type="button"

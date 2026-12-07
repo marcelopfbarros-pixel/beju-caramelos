@@ -1,15 +1,93 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Customer, Order, OrderStatus, Product, StoreUnit } from '../types';
-import { Users, Plus, Search, Phone, MapPin, Trash2, X, Save, Printer, Download, LayoutGrid, List, Loader2, ChevronDown, ChevronRight, ShoppingBag, Truck, Store, Clock, ExternalLink, DollarSign } from 'lucide-react';
+import {
+  CrmInteraction,
+  CrmLead,
+  CrmProspect,
+  CrmProspectQueueItem,
+  CrmProspectQueueStatus,
+  CrmProspeccaoConfig,
+  CrmReguasConfig,
+  CrmSpecialDate,
+  CrmStageConfig,
+  Customer,
+  FinancialPaymentChannel,
+  Order,
+  OrderFinancialRecord,
+  OrderStatus,
+  Product,
+  StoreUnit,
+  UserProfile,
+} from '../types';
+import {
+  Users,
+  Plus,
+  Search,
+  Phone,
+  MapPin,
+  Trash2,
+  X,
+  Save,
+  Printer,
+  Download,
+  LayoutGrid,
+  List,
+  Loader2,
+  ChevronDown,
+  ChevronRight,
+  ShoppingBag,
+  Truck,
+  Store,
+  Clock,
+  ExternalLink,
+  DollarSign,
+  Kanban,
+  MessageSquare,
+  BarChart3,
+  Settings,
+  Cake,
+  Send,
+  Sparkles,
+  Layers,
+  RotateCcw,
+} from 'lucide-react';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
+import { ColumnFilterSortHeader } from '../components/ColumnFilterSortHeader';
 import { SearchInput } from '../components/SearchInput';
 import { ClientesReportModal } from '../components/ClientesReportModal';
+import { CrmConfigModal } from '../components/CrmConfigModal';
+import { CrmInteractionsTimeline } from '../components/CrmInteractionsTimeline';
+import { CrmKanbanTab } from '../components/CrmKanbanTab';
+import { CrmProspeccaoTab } from '../components/CrmProspeccaoTab';
+import { CrmReguasTab } from '../components/CrmReguasTab';
+import { CrmRoiTab } from '../components/CrmRoiTab';
+import { ImportarProspectsModal } from '../components/ImportarProspectsModal';
 import { formatCurrencyBR } from '../components/CurrencyInput';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
-import { normalizePhoneForWhatsApp, resolveOrderUnit } from '../services/whatsappAutomationService';
+import {
+  buildWhatsAppUrl,
+  normalizePhoneForWhatsApp,
+  openWhatsAppUrl,
+  resolveOrderUnit,
+} from '../services/whatsappAutomationService';
 import { formatDeliveryTimeRange } from '../utils/deliveryTimeRange';
 import { extractNeighborhoodFromAddress } from '../utils/orderRegion';
+import { canAccessCrm, canConfigureCrm, canDeleteCrmRecords } from '../utils/permissions';
+import {
+  DEFAULT_CRM_PROSPECCAO_CONFIG,
+  DEFAULT_CRM_REGUAS_CONFIG,
+  DEFAULT_CRM_STAGES,
+  FIXED_STAGE_LOST,
+  FIXED_STAGE_WON,
+  buildPlaybookQueue,
+  classifyCustomerRfm,
+  computeClosedLoopAttribution,
+  computeCustomerStats,
+  computeKanbanMetrics,
+  formatBirthdayDisplayBR,
+  getUpcomingBirthdayDays,
+  parseBirthdayDdMmToDate,
+} from '../utils/crmEngine';
 import {
   PAYMENT_STATUS_BADGE_CLASSES,
   PAYMENT_STATUS_LABELS,
@@ -25,15 +103,53 @@ import {
   CepAddressResult
 } from '../services/cepService';
 
+export type ClientesSectionTab = 'BASE' | 'PROSPECCAO' | 'KANBAN' | 'REGUAS' | 'ROI';
+
 interface ClientesScreenProps {
   customers: Customer[];
   orders?: Order[];
   products?: Product[];
   units?: StoreUnit[];
+  userProfile?: UserProfile;
+  activeUnitId?: string;
+  crmLeads?: CrmLead[];
+  crmInteractions?: CrmInteraction[];
+  crmStages?: CrmStageConfig[];
+  crmReguasConfig?: CrmReguasConfig;
+  crmProspects?: CrmProspect[];
+  crmProspectQueue?: CrmProspectQueueItem[];
+  crmProspeccaoConfig?: CrmProspeccaoConfig;
+  financialRecords?: OrderFinancialRecord[];
+  financialChannels?: FinancialPaymentChannel[];
+  requestedTab?: { tab: ClientesSectionTab; nonce: number } | null;
+  onConsumeRequestedTab?: () => void;
   onSaveCustomer: (customer: Customer) => void;
   onDeleteCustomer: (customerId: string) => void;
   onOpenOrderInPedidos?: (order: Order) => void;
   onOpenCustomerOrdersInPedidos?: (customer: Customer) => void;
+  onSaveCrmLead?: (lead: CrmLead) => Promise<CrmLead | void> | CrmLead | void;
+  onDeleteCrmLead?: (leadId: string) => Promise<void> | void;
+  onSaveCrmInteraction?: (interaction: CrmInteraction) => Promise<CrmInteraction | void> | CrmInteraction | void;
+  onDeleteCrmInteraction?: (interactionId: string) => Promise<void> | void;
+  onVerifyPin?: (pin: string) => Promise<boolean> | boolean;
+  onSaveCrmStages?: (stages: CrmStageConfig[], migrateFromStageKeys?: string[]) => void;
+  onSaveCrmReguas?: (config: CrmReguasConfig) => void;
+  onSaveCrmProspeccaoConfig?: (config: CrmProspeccaoConfig) => void;
+  onBulkImportProspects?: (
+    rows: Array<Omit<CrmProspect, 'id' | 'createdAt' | 'updatedAt'>>,
+    options?: { overwriteDuplicates?: boolean }
+  ) => Promise<void>;
+  onSaveCrmProspect?: (prospect: CrmProspect) => Promise<CrmProspect | void> | CrmProspect | void;
+  onDeleteCrmProspect?: (prospectId: string) => Promise<void> | void;
+  onBulkDeleteCrmProspects?: (prospectIds: string[]) => Promise<void> | void;
+  onEnqueueProspectBatch?: (items: Array<Omit<CrmProspectQueueItem, 'id' | 'createdAt'>>, updatedProspects: CrmProspect[]) => Promise<void>;
+  onUpdateProspectQueueItem?: (item: CrmProspectQueueItem) => Promise<CrmProspectQueueItem | void> | CrmProspectQueueItem | void;
+  onBulkUpdateProspectQueueStatus?: (ids: string[], status: CrmProspectQueueStatus) => Promise<void>;
+  onDeleteProspectQueueItems?: (ids: string[]) => Promise<void>;
+  onPromoteProspectToLead?: (prospect: CrmProspect) => Promise<void>;
+  adminUsers?: Array<{ nome: string; email: string }>;
+  onReturnLeadToProspecting?: (lead: CrmLead, adminEmail: string, adminPin: string) => Promise<void>;
+  onConvertLeadToOrder?: (lead: CrmLead) => void;
 }
 
 const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
@@ -74,19 +190,95 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
   orders = [],
   products = [],
   units = [],
+  userProfile,
+  activeUnitId = 'TODAS',
+  crmLeads = [],
+  crmInteractions = [],
+  crmStages = DEFAULT_CRM_STAGES,
+  crmReguasConfig = DEFAULT_CRM_REGUAS_CONFIG,
+  crmProspects = [],
+  crmProspectQueue = [],
+  crmProspeccaoConfig = DEFAULT_CRM_PROSPECCAO_CONFIG,
+  financialRecords = [],
+  financialChannels = [],
+  requestedTab,
+  onConsumeRequestedTab,
   onSaveCustomer,
   onDeleteCustomer,
   onOpenOrderInPedidos,
-  onOpenCustomerOrdersInPedidos
+  onOpenCustomerOrdersInPedidos,
+  onSaveCrmLead,
+  onDeleteCrmLead,
+  onSaveCrmInteraction,
+  onDeleteCrmInteraction,
+  onVerifyPin,
+  onSaveCrmStages,
+  onSaveCrmReguas,
+  onSaveCrmProspeccaoConfig,
+  onBulkImportProspects,
+  onSaveCrmProspect,
+  onDeleteCrmProspect,
+  onBulkDeleteCrmProspects,
+  onEnqueueProspectBatch,
+  onUpdateProspectQueueItem,
+  onBulkUpdateProspectQueueStatus,
+  onDeleteProspectQueueItems,
+  onPromoteProspectToLead,
+  adminUsers = [],
+  onReturnLeadToProspecting,
+  onConvertLeadToOrder,
 }) => {
+  const crmAllowed = canAccessCrm(userProfile);
+  const canConfigCrm = Boolean(userProfile && canConfigureCrm(userProfile.role));
+  const [activeSection, setActiveSection] = useState<ClientesSectionTab>('BASE');
+  const [isCrmConfigOpen, setIsCrmConfigOpen] = useState(false);
+  const [isImportProspectsOpen, setIsImportProspectsOpen] = useState(false);
+  const [kanbanCreateSignal, setKanbanCreateSignal] = useState(0);
+
+  useEffect(() => {
+    if (!crmAllowed && activeSection !== 'BASE') {
+      setActiveSection('BASE');
+    }
+    if (activeSection !== 'KANBAN') {
+      setKanbanCreateSignal(0);
+    }
+  }, [crmAllowed, activeSection]);
+
+  useEffect(() => {
+    if (!requestedTab || !crmAllowed) return;
+    setActiveSection(requestedTab.tab);
+    onConsumeRequestedTab?.();
+  }, [requestedTab, crmAllowed, onConsumeRequestedTab]);
+
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState<'TABLE' | 'CARDS'>(() =>
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'CARDS' : 'TABLE'
   );
+  const [reguasViewMode, setReguasViewMode] = useState<'BOARD' | 'CARDS' | 'TABLE'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'CARDS' : 'BOARD'
+  );
+  const [prospeccaoViewMode, setProspeccaoViewMode] = useState<'BOARD' | 'CARDS' | 'TABLE'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'CARDS' : 'BOARD'
+  );
+  const [kanbanViewMode, setKanbanViewMode] = useState<'BOARD' | 'CARDS' | 'TABLE'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'CARDS' : 'BOARD'
+  );
   const [groupBy, setGroupBy] = useState<'PENDENCIA' | 'REGIAO' | 'INICIAL' | 'NENHUM'>('PENDENCIA');
   const { isGroupExpanded, toggleGroup } = useExpandedGroups(groupBy);
   const [openOrdersFilter, setOpenOrdersFilter] = useState<'TODOS' | 'COM_ABERTOS' | 'COM_SALDO' | 'SEM_ABERTOS' | 'RECORRENTES'>('TODOS');
-  const [sortBy, setSortBy] = useState<'PROXIMA_ENTREGA' | 'ABERTOS_DESC' | 'FATURAMENTO_DESC' | 'ULTIMO_PEDIDO_DESC' | 'NOME_ASC'>('PROXIMA_ENTREGA');
+  const [sortBy, setSortBy] = useState<
+    | 'PROXIMA_ENTREGA'
+    | 'ABERTOS_DESC'
+    | 'ABERTOS_ASC'
+    | 'FATURAMENTO_DESC'
+    | 'ULTIMO_PEDIDO_DESC'
+    | 'NOME_ASC'
+    | 'NOME_DESC'
+    | 'TELEFONE_ASC'
+    | 'TELEFONE_DESC'
+    | 'ENDERECO_ASC'
+    | 'ENDERECO_DESC'
+  >('PROXIMA_ENTREGA');
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [viewingOrdersCustomer, setViewingOrdersCustomer] = useState<Customer | null>(null);
@@ -107,6 +299,10 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
     detalheEntrega: '',
     observacoes: ''
   });
+  const [birthdayInput, setBirthdayInput] = useState('');
+  const [tagsInput, setTagsInput] = useState('');
+  const [newSpecialLabel, setNewSpecialLabel] = useState('');
+  const [newSpecialMesDia, setNewSpecialMesDia] = useState('');
   const [cepLoading, setCepLoading] = useState(false);
   const [cepMessage, setCepMessage] = useState<string | null>(null);
   const [addressCandidates, setAddressCandidates] = useState<CepAddressResult[]>([]);
@@ -298,8 +494,11 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           if (da !== db) return da - db;
           return a.nome.localeCompare(b.nome, 'pt-BR');
         }
-        if (sortBy === 'ABERTOS_DESC') {
-          const diff = getOpenOrdersCount(b) - getOpenOrdersCount(a);
+        if (sortBy === 'ABERTOS_DESC' || sortBy === 'ABERTOS_ASC') {
+          const diff =
+            sortBy === 'ABERTOS_DESC'
+              ? getOpenOrdersCount(b) - getOpenOrdersCount(a)
+              : getOpenOrdersCount(a) - getOpenOrdersCount(b);
           if (diff !== 0) return diff;
           return a.nome.localeCompare(b.nome, 'pt-BR');
         }
@@ -314,6 +513,19 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           const tsB = customerStatsById.get(b.id)?.lastOrderTs || 0;
           if (tsB !== tsA) return tsB - tsA;
           return a.nome.localeCompare(b.nome, 'pt-BR');
+        }
+        if (sortBy === 'NOME_DESC') {
+          return b.nome.localeCompare(a.nome, 'pt-BR');
+        }
+        if (sortBy === 'TELEFONE_ASC' || sortBy === 'TELEFONE_DESC') {
+          return sortBy === 'TELEFONE_ASC'
+            ? (a.telefone || '').localeCompare(b.telefone || '', 'pt-BR')
+            : (b.telefone || '').localeCompare(a.telefone || '', 'pt-BR');
+        }
+        if (sortBy === 'ENDERECO_ASC' || sortBy === 'ENDERECO_DESC') {
+          return sortBy === 'ENDERECO_ASC'
+            ? (a.endereco || '').localeCompare(b.endereco || '', 'pt-BR')
+            : (b.endereco || '').localeCompare(a.endereco || '', 'pt-BR');
         }
         return a.nome.localeCompare(b.nome, 'pt-BR');
       });
@@ -355,8 +567,16 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
       cep: '',
       endereco: '',
       detalheEntrega: '',
-      observacoes: ''
+      observacoes: '',
+      aceitaCampanhasWhatsapp: false,
+      datasEspeciais: [],
+      tags: [],
+      preferencias: '',
     });
+    setBirthdayInput('');
+    setTagsInput('');
+    setNewSpecialLabel('');
+    setNewSpecialMesDia('');
     setCepMessage(null);
     setAddressCandidates([]);
     setIsModalOpen(true);
@@ -364,6 +584,10 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
 
   const handleOpenEdit = (customer: Customer) => {
     setEditingCustomer({ ...customer });
+    setBirthdayInput(formatBirthdayDisplayBR(customer.dataNascimento));
+    setTagsInput((customer.tags || []).join(', '));
+    setNewSpecialLabel('');
+    setNewSpecialMesDia('');
     setCepMessage(null);
     setAddressCandidates([]);
     setIsModalOpen(true);
@@ -451,7 +675,18 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
       return;
     }
 
+    const parsedBirthday = crmAllowed
+      ? parseBirthdayDdMmToDate(birthdayInput)
+      : editingCustomer.dataNascimento;
+    const parsedTags = crmAllowed
+      ? tagsInput
+          .split(',')
+          .map(t => t.trim())
+          .filter(Boolean)
+      : editingCustomer.tags;
+
     onSaveCustomer({
+      ...editingCustomer,
       id: editingCustomer.id || `cli-${Date.now()}`,
       nome: editingCustomer.nome.trim(),
       telefone: editingCustomer.telefone.trim(),
@@ -459,10 +694,108 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
       endereco: editingCustomer.endereco?.trim() || '',
       detalheEntrega: editingCustomer.detalheEntrega?.trim() || undefined,
       observacoes: editingCustomer.observacoes?.trim() || undefined,
-      createdAt: editingCustomer.createdAt || new Date().toISOString()
+      createdAt: editingCustomer.createdAt || new Date().toISOString(),
+      dataNascimento: parsedBirthday,
+      datasEspeciais: editingCustomer.datasEspeciais,
+      tags: parsedTags,
+      preferencias: editingCustomer.preferencias?.trim() || undefined,
+      aceitaCampanhasWhatsapp: Boolean(editingCustomer.aceitaCampanhasWhatsapp),
     });
     setIsModalOpen(false);
   };
+
+  const effectiveUserProfile: UserProfile = userProfile || {
+    email: '',
+    nome: 'Equipe',
+    avatarUrl: '',
+    role: 'ATENDIMENTO',
+    unidadePadraoId: units[0]?.id || '',
+    autenticadoGoogle: false,
+    crmHabilitado: true,
+  };
+
+  const leadCountByStage = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const l of crmLeads) {
+      if (l.etapa === FIXED_STAGE_WON || l.etapa === FIXED_STAGE_LOST) continue;
+      map.set(l.etapa, (map.get(l.etapa) || 0) + 1);
+    }
+    return map;
+  }, [crmLeads]);
+
+  const activeBadgeText = useMemo(() => {
+    if (!crmAllowed || activeSection === 'BASE') {
+      const filterLabels: Record<string, string> = {
+        TODOS: 'Todos',
+        COM_ABERTOS: 'Com Pedidos Abertos',
+        COM_SALDO: 'Com Saldo a Pagar',
+        SEM_ABERTOS: 'Sem Pedidos Abertos',
+        RECORRENTES: 'Recorrentes (2+ pedidos)',
+      };
+      const parts = [filterLabels[openOrdersFilter] || openOrdersFilter];
+      if (searchTerm.trim()) {
+        parts.push(`Busca: "${searchTerm.trim()}"`);
+      }
+      return `${filtered.length} clientes • ${parts.join(' • ')}`;
+    }
+    if (activeSection === 'PROSPECCAO') {
+      const pending = crmProspects.filter(p => p.status === 'NAO_CONTATADO').length;
+      return `${pending} pendentes • ${crmProspects.length} prospects`;
+    }
+    if (activeSection === 'KANBAN') {
+      const m = computeKanbanMetrics(crmLeads, crmStages);
+      return `${m.openCount} em negociação • R$ ${formatCurrencyBR(m.openValue)}`;
+    }
+    if (activeSection === 'REGUAS') {
+      const allowedUnitIds =
+        effectiveUserProfile.role === 'ADMIN'
+          ? units.map(u => u.id)
+          : Array.isArray(effectiveUserProfile.unidadesPermitidas) && effectiveUserProfile.unidadesPermitidas.length > 0
+          ? effectiveUserProfile.unidadesPermitidas
+          : units.map(u => u.id);
+      const q = buildPlaybookQueue({
+        customers,
+        orders,
+        interactions: crmInteractions,
+        reguasConfig: crmReguasConfig,
+        financialRecords,
+        financialChannels,
+        allowedUnitIds,
+        activeUnitId,
+      });
+      const ready = q.filter(i => i.eligibility === 'READY').length;
+      const activeTotal = q.filter(i => i.eligibility !== 'OPTED_OUT').length;
+      return `${ready} prontos • ${activeTotal} na fila`;
+    }
+    const attr = computeClosedLoopAttribution({
+      interactions: crmInteractions,
+      orders,
+      customers,
+      reguasConfig: crmReguasConfig,
+      financialRecords,
+      financialChannels,
+      activeUnitId,
+    });
+    return `${attr.totalPedidos} pedidos • R$ ${formatCurrencyBR(attr.totalVendas)}`;
+  }, [
+    crmAllowed,
+    activeSection,
+    openOrdersFilter,
+    searchTerm,
+    filtered.length,
+    crmProspects,
+    crmLeads,
+    crmStages,
+    effectiveUserProfile,
+    units,
+    customers,
+    orders,
+    crmInteractions,
+    crmReguasConfig,
+    financialRecords,
+    financialChannels,
+    activeUnitId,
+  ]);
 
   const renderCustomerOrdersHistory = (customer: Customer, mode: 'TABLE' | 'CARDS') => {
     const customerOrders = allOrdersByCustomerId.get(customer.id) || [];
@@ -667,130 +1000,445 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
   };
 
   return (
-    <div className="flex-1 min-w-0 flex flex-col h-full bg-[#f8f9ff] overflow-hidden">
+    <div className="flex-1 min-w-0 w-full flex flex-col h-full bg-[#f8f9ff] overflow-hidden">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-6 md:py-4 md:gap-4 print:hidden">
+      <div className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-4 lg:px-6 md:py-3 md:gap-3 print:hidden">
         <div className="bg-white border-b border-[#e2e8f0] px-3 py-2.5 md:p-0 md:bg-transparent md:border-b-0 min-w-0">
           <h1 className="text-xl font-bold text-[#0f172a] font-sans flex flex-wrap items-center gap-2 min-w-0">
             <span>Clientes</span>
-            {(() => {
-              const filterLabels: Record<string, string> = {
-                TODOS: 'Todos',
-                COM_ABERTOS: 'Com Pedidos Abertos',
-                COM_SALDO: 'Com Saldo a Pagar',
-                SEM_ABERTOS: 'Sem Pedidos Abertos',
-                RECORRENTES: 'Recorrentes (2+ pedidos)',
-              };
-              const parts = [filterLabels[openOrdersFilter] || openOrdersFilter];
-              if (searchTerm.trim()) {
-                parts.push(`Busca: "${searchTerm.trim()}"`);
-              }
-              const badgeText = `${filtered.length} clientes • ${parts.join(' • ')}`;
-              return (
-                <span
-                  className="text-xs font-mono font-semibold px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 max-w-full truncate"
-                  title={badgeText}
-                >
-                  {badgeText}
-                </span>
-              );
-            })()}
+            <span
+              className="text-xs font-mono font-semibold px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 max-w-full truncate"
+              title={activeBadgeText}
+            >
+              {activeBadgeText}
+            </span>
           </h1>
         </div>
 
-        <div className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2">
-          <div className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0" role="group" aria-label="Modo de visualização">
+        <div className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 min-w-0">
+          {crmAllowed && (
+            <div
+              role="tablist"
+              aria-label="Seções de Clientes e CRM"
+              className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto sm:h-8 items-center rounded-lg bg-slate-100 p-0.5 border border-slate-200 gap-0.5 shrink-0"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSection === 'BASE'}
+                title="Base de Clientes"
+                onClick={() => setActiveSection('BASE')}
+                className={`h-7 sm:h-full px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                  activeSection === 'BASE' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5 shrink-0 text-sky-600" />
+                <span>Base</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSection === 'PROSPECCAO'}
+                title="Prospecção Ativa (.xlsx / Cadência)"
+                onClick={() => setActiveSection('PROSPECCAO')}
+                className={`h-7 sm:h-full px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                  activeSection === 'PROSPECCAO' ? 'bg-white text-teal-800 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Send className="w-3.5 h-3.5 shrink-0 text-teal-600" />
+                <span>Prospecção</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSection === 'KANBAN'}
+                title="Funil"
+                onClick={() => setActiveSection('KANBAN')}
+                className={`h-7 sm:h-full px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                  activeSection === 'KANBAN' ? 'bg-white text-amber-800 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Kanban className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                <span>Funil</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSection === 'REGUAS'}
+                title="Pós-venda & Retenção"
+                onClick={() => setActiveSection('REGUAS')}
+                className={`h-7 sm:h-full px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                  activeSection === 'REGUAS' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                <span>Pós-venda</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSection === 'ROI'}
+                title="Resultados & Retenção"
+                onClick={() => setActiveSection('ROI')}
+                className={`h-7 sm:h-full px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                  activeSection === 'ROI' ? 'bg-white text-purple-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <BarChart3 className="w-3.5 h-3.5 shrink-0 text-purple-600" />
+                <span>Resultados</span>
+              </button>
+            </div>
+          )}
+
+          {activeSection === 'BASE' && (
+            <div className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0" role="group" aria-label="Modo de visualização">
+              <button
+                type="button"
+                onClick={() => setViewMode('CARDS')}
+                title="Cards"
+                aria-label="Cards"
+                className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors ${
+                  viewMode === 'CARDS' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('TABLE')}
+                title="Tabela"
+                aria-label="Tabela"
+                className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors ${
+                  viewMode === 'TABLE' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {crmAllowed && activeSection === 'PROSPECCAO' && (
+            <div className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0" role="group" aria-label="Modo de visualização Prospecção">
+              <button
+                type="button"
+                onClick={() => setProspeccaoViewMode('BOARD')}
+                title="Quadro"
+                aria-label="Quadro"
+                className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  prospeccaoViewMode === 'BOARD' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <Kanban className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setProspeccaoViewMode('CARDS')}
+                title="Cards"
+                aria-label="Cards"
+                className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  prospeccaoViewMode === 'CARDS' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setProspeccaoViewMode('TABLE')}
+                title="Tabela"
+                aria-label="Tabela"
+                className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  prospeccaoViewMode === 'TABLE' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {crmAllowed && activeSection === 'KANBAN' && (
+            <div className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0" role="group" aria-label="Modo de visualização Funil">
+              <button
+                type="button"
+                onClick={() => setKanbanViewMode('BOARD')}
+                title="Quadro"
+                aria-label="Quadro"
+                className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  kanbanViewMode === 'BOARD' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <Kanban className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setKanbanViewMode('CARDS')}
+                title="Cards"
+                aria-label="Cards"
+                className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  kanbanViewMode === 'CARDS' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setKanbanViewMode('TABLE')}
+                title="Tabela"
+                aria-label="Tabela"
+                className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  kanbanViewMode === 'TABLE' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {crmAllowed && activeSection === 'REGUAS' && (
+            <div className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0" role="group" aria-label="Modo de visualização Pós-venda">
+              <button
+                type="button"
+                onClick={() => setReguasViewMode('BOARD')}
+                title="Quadro"
+                aria-label="Quadro"
+                className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  reguasViewMode === 'BOARD' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <Kanban className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setReguasViewMode('CARDS')}
+                title="Cards"
+                aria-label="Cards"
+                className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  reguasViewMode === 'CARDS' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setReguasViewMode('TABLE')}
+                title="Tabela"
+                aria-label="Tabela"
+                className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  reguasViewMode === 'TABLE' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {(activeSection === 'BASE' || (crmAllowed && activeSection === 'PROSPECCAO')) && (
             <button
               type="button"
-              onClick={() => setViewMode('CARDS')}
-              title="Cards"
-              aria-label="Cards"
-              className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors ${
-                viewMode === 'CARDS' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-              }`}
+              onClick={() => setIsReportModalOpen(true)}
+              title="Exportar Relatório de Clientes (PDF / XLSX)"
+              aria-label="Exportar Relatório de Clientes (PDF / XLSX)"
+              className="flex items-center justify-center h-8 w-8 p-0 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors shadow-xs cursor-pointer"
             >
-              <LayoutGrid className="w-3.5 h-3.5" />
+              <Download className="w-4 h-4 text-slate-500" />
             </button>
+          )}
+
+          {(activeSection === 'BASE' || (crmAllowed && activeSection === 'PROSPECCAO')) && (
+            <button
+              onClick={handleOpenNew}
+              title="Novo Cliente"
+              aria-label="Novo Cliente"
+              className="flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3.5 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-all shadow-sm cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span className="hidden md:inline">Cliente</span>
+            </button>
+          )}
+
+          {crmAllowed && activeSection === 'KANBAN' && (
             <button
               type="button"
-              onClick={() => setViewMode('TABLE')}
-              title="Tabela"
-              aria-label="Tabela"
-              className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors ${
-                viewMode === 'TABLE' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-              }`}
+              onClick={() => setKanbanCreateSignal(s => s + 1)}
+              title="Nova Oportunidade"
+              aria-label="Nova Oportunidade"
+              className="flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3.5 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-all shadow-sm cursor-pointer"
             >
-              <List className="w-3.5 h-3.5" />
+              <Plus className="w-4 h-4" />
+              <span className="hidden md:inline">Oportunidade</span>
             </button>
-          </div>
+          )}
 
-          <button
-            type="button"
-            onClick={() => setIsReportModalOpen(true)}
-            title="Exportar Relatório de Clientes (PDF / XLSX)"
-            aria-label="Exportar Relatório de Clientes (PDF / XLSX)"
-            className="flex items-center justify-center h-8 w-8 p-0 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors shadow-xs cursor-pointer"
-          >
-            <Download className="w-4 h-4 text-slate-500" />
-          </button>
-
-          <button
-            onClick={handleOpenNew}
-            title="Novo Cliente"
-            aria-label="Novo Cliente"
-            className="flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3.5 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-all shadow-sm"
-          >
-            <Plus className="w-4 h-4" />
-            <span className="hidden md:inline">Cliente</span>
-          </button>
+          {crmAllowed && canConfigCrm && (
+            <button
+              type="button"
+              onClick={() => setIsCrmConfigOpen(true)}
+              title="Configurar CRM"
+              aria-label="Configurar CRM"
+              className="flex items-center justify-center h-8 w-8 p-0 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors shadow-xs cursor-pointer"
+            >
+              <Settings className="w-4 h-4 text-slate-600" />
+            </button>
+          )}
 
           <button
             onClick={() => window.print()}
             title="Imprimir"
             aria-label="Imprimir"
-            className="flex items-center justify-center h-8 w-8 p-0 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors shadow-xs"
+            className="flex items-center justify-center h-8 w-8 p-0 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors shadow-xs cursor-pointer"
           >
             <Printer className="w-4 h-4" />
           </button>
         </div>
       </div>
 
+      {crmAllowed && activeSection === 'PROSPECCAO' ? (
+        <CrmProspeccaoTab
+          prospects={crmProspects}
+          queueItems={crmProspectQueue}
+          config={crmProspeccaoConfig}
+          userProfile={effectiveUserProfile}
+          viewMode={prospeccaoViewMode}
+          onOpenImportModal={() => setIsImportProspectsOpen(true)}
+          onSaveProspect={onSaveCrmProspect || (async () => undefined)}
+          onDeleteProspect={onDeleteCrmProspect || (async () => undefined)}
+          onBulkDeleteProspects={onBulkDeleteCrmProspects}
+          onEnqueueBatch={onEnqueueProspectBatch || (async () => undefined)}
+          onUpdateQueueItem={onUpdateProspectQueueItem || (async () => undefined)}
+          onBulkUpdateQueueStatus={onBulkUpdateProspectQueueStatus || (async () => undefined)}
+          onDeleteQueueItems={onDeleteProspectQueueItems}
+          onPromoteToFunnel={onPromoteProspectToLead || (async () => undefined)}
+        />
+      ) : crmAllowed && activeSection === 'KANBAN' ? (
+        <CrmKanbanTab
+          leads={crmLeads}
+          stages={crmStages}
+          units={units}
+          customers={customers}
+          orders={orders}
+          interactions={crmInteractions}
+          userProfile={effectiveUserProfile}
+          activeUnitId={activeUnitId}
+          viewMode={kanbanViewMode}
+          createSignal={kanbanCreateSignal}
+          onSaveLead={onSaveCrmLead || (async () => undefined)}
+          onDeleteLead={onDeleteCrmLead || (async () => undefined)}
+          onSaveInteraction={onSaveCrmInteraction || (async () => undefined)}
+          onDeleteInteraction={onDeleteCrmInteraction}
+          onVerifyPin={onVerifyPin}
+          adminUsers={adminUsers}
+          onReturnLeadToProspecting={onReturnLeadToProspecting}
+          onConvertLeadToOrder={onConvertLeadToOrder || (() => undefined)}
+        />
+      ) : crmAllowed && activeSection === 'REGUAS' ? (
+        <CrmReguasTab
+          customers={customers}
+          orders={orders}
+          products={products}
+          units={units}
+          interactions={crmInteractions}
+          reguasConfig={crmReguasConfig}
+          financialRecords={financialRecords}
+          financialChannels={financialChannels}
+          userProfile={effectiveUserProfile}
+          activeUnitId={activeUnitId}
+          viewMode={reguasViewMode}
+          onSaveCustomer={onSaveCustomer}
+          onEditCustomer={handleOpenEdit}
+          editingCustomerId={isModalOpen ? editingCustomer.id : undefined}
+          onSaveInteraction={onSaveCrmInteraction || (async () => undefined)}
+        />
+      ) : crmAllowed && activeSection === 'ROI' ? (
+        <CrmRoiTab
+          customers={customers}
+          orders={orders}
+          interactions={crmInteractions}
+          reguasConfig={crmReguasConfig}
+          financialRecords={financialRecords}
+          financialChannels={financialChannels}
+          units={units}
+          userProfile={effectiveUserProfile}
+          activeUnitId={activeUnitId}
+          prospects={crmProspects}
+          queueItems={crmProspectQueue}
+          leads={crmLeads}
+          stages={crmStages}
+        />
+      ) : (
+      <>
+
       {/* Search & Filter Bar */}
       <div className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center justify-between md:bg-white/70 md:border-b md:border-[#e2e8f0] md:px-6 md:py-2.5 md:gap-3 print:hidden">
-        <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex items-center w-full md:w-auto min-w-0 overflow-hidden">
-          <HybridFilterSort
-            filterLabel="Pedidos:"
-            filterValue={openOrdersFilter}
-            onFilterChange={(v) => setOpenOrdersFilter(v as 'TODOS' | 'COM_ABERTOS' | 'COM_SALDO' | 'SEM_ABERTOS' | 'RECORRENTES')}
-            filterActive={openOrdersFilter !== 'TODOS'}
-            filterOptions={[
-              { value: 'TODOS', label: 'Todos' },
-              { value: 'COM_ABERTOS', label: 'Com Pedidos Abertos' },
-              { value: 'COM_SALDO', label: 'Com Saldo a Pagar' },
-              { value: 'SEM_ABERTOS', label: 'Sem Pedidos Abertos' },
-              { value: 'RECORRENTES', label: 'Recorrentes (2+ pedidos)' }
-            ]}
-            sortValue={sortBy}
-            onSortChange={(v) => setSortBy(v as 'PROXIMA_ENTREGA' | 'ABERTOS_DESC' | 'FATURAMENTO_DESC' | 'ULTIMO_PEDIDO_DESC' | 'NOME_ASC')}
-            sortOptions={[
-              { value: 'PROXIMA_ENTREGA', label: 'Data/Turno Entrega ↑' },
-              { value: 'ABERTOS_DESC', label: 'Mais Pedidos Abertos' },
-              { value: 'FATURAMENTO_DESC', label: 'Maior Faturamento' },
-              { value: 'ULTIMO_PEDIDO_DESC', label: 'Último Pedido ↓' },
-              { value: 'NOME_ASC', label: 'Nome (A-Z)' }
-            ]}
-            groupValue={groupBy}
-            onGroupChange={(v) => setGroupBy(v as 'PENDENCIA' | 'REGIAO' | 'INICIAL' | 'NENHUM')}
-            groupOptions={[
-              { value: 'PENDENCIA', label: 'Pedidos em Aberto' },
-              { value: 'REGIAO', label: 'Bairro / Região' },
-              { value: 'INICIAL', label: 'Letra Inicial' },
-              { value: 'NENHUM', label: 'Sem Agrupamento' }
-            ]}
-            hasActiveFilters={hasActiveFilters}
-            onResetFilters={handleResetFilters}
-          />
-        </div>
+        {viewMode === 'CARDS' ? (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex items-center w-full md:w-auto min-w-0 overflow-hidden">
+            <HybridFilterSort
+              filterLabel="Pedidos:"
+              filterValue={openOrdersFilter}
+              onFilterChange={(v) => setOpenOrdersFilter(v as 'TODOS' | 'COM_ABERTOS' | 'COM_SALDO' | 'SEM_ABERTOS' | 'RECORRENTES')}
+              filterActive={openOrdersFilter !== 'TODOS'}
+              filterOptions={[
+                { value: 'TODOS', label: 'Todos' },
+                { value: 'COM_ABERTOS', label: 'Com Pedidos Abertos' },
+                { value: 'COM_SALDO', label: 'Com Saldo a Pagar' },
+                { value: 'SEM_ABERTOS', label: 'Sem Pedidos Abertos' },
+                { value: 'RECORRENTES', label: 'Recorrentes (2+ pedidos)' }
+              ]}
+              sortValue={sortBy}
+              onSortChange={(v) => setSortBy(v as typeof sortBy)}
+              sortOptions={[
+                { value: 'PROXIMA_ENTREGA', label: 'Data/Turno Entrega ↑' },
+                { value: 'ABERTOS_DESC', label: 'Mais Pedidos Abertos' },
+                { value: 'ABERTOS_ASC', label: 'Menos Pedidos Abertos' },
+                { value: 'FATURAMENTO_DESC', label: 'Maior Faturamento' },
+                { value: 'ULTIMO_PEDIDO_DESC', label: 'Último Pedido ↓' },
+                { value: 'NOME_ASC', label: 'Nome (A-Z)' },
+                { value: 'NOME_DESC', label: 'Nome (Z-A)' }
+              ]}
+              groupValue={groupBy}
+              onGroupChange={(v) => setGroupBy(v as 'PENDENCIA' | 'REGIAO' | 'INICIAL' | 'NENHUM')}
+              groupOptions={[
+                { value: 'PENDENCIA', label: 'Pedidos em Aberto' },
+                { value: 'REGIAO', label: 'Bairro / Região' },
+                { value: 'INICIAL', label: 'Letra Inicial' },
+                { value: 'NENHUM', label: 'Sem Agrupamento' }
+              ]}
+              hasActiveFilters={hasActiveFilters}
+              onResetFilters={handleResetFilters}
+            />
+          </div>
+        ) : (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 w-full md:w-auto min-w-0">
+            <div
+              className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+              title="Agrupar por"
+            >
+              <Layers className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <select
+                value={groupBy}
+                onChange={(e) => setGroupBy(e.target.value as 'PENDENCIA' | 'REGIAO' | 'INICIAL' | 'NENHUM')}
+                aria-label="Agrupar por"
+                className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+              >
+                <option value="PENDENCIA">Pedidos em Aberto</option>
+                <option value="REGIAO">Bairro / Região</option>
+                <option value="INICIAL">Letra Inicial</option>
+                <option value="NENHUM">Sem Agrupamento</option>
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                title="Limpar filtros"
+                className="inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Limpar filtros</span>
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 w-full md:flex-1 md:min-w-[140px] md:max-w-xs">
           <SearchInput
@@ -920,10 +1568,12 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
                             <div className="flex items-center gap-1.5 text-xs font-mono text-slate-700">
                               {normalizePhoneForWhatsApp(customer.telefone) ? (
                                 <a
-                                  href={`https://wa.me/${normalizePhoneForWhatsApp(customer.telefone)}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  onClick={(e) => e.stopPropagation()}
+                                  href={buildWhatsAppUrl(customer.telefone)}
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    openWhatsAppUrl(customer.telefone);
+                                  }}
                                   title="Abrir conversa no WhatsApp"
                                   className="inline-flex items-center gap-1.5 text-emerald-700 hover:text-emerald-800 hover:underline"
                                 >
@@ -951,6 +1601,37 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
                             {customer.observacoes && (
                               <p className="text-[11px] text-slate-500 italic">{customer.observacoes}</p>
                             )}
+                            {crmAllowed && (() => {
+                              const stats = computeCustomerStats(customer, orders, financialRecords, financialChannels);
+                              const seg = stats.ordersCount > 0 ? classifyCustomerRfm(stats, crmReguasConfig) : null;
+                              const bday = getUpcomingBirthdayDays(customer.dataNascimento, customer.datasEspeciais);
+                              return (
+                                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                  {seg === 'VIP' && (
+                                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200">
+                                      <Sparkles className="w-2.5 h-2.5" />
+                                      VIP
+                                    </span>
+                                  )}
+                                  {seg === 'EM_RISCO' && (
+                                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                                      Em Risco
+                                    </span>
+                                  )}
+                                  {bday && bday.daysUntil <= 7 && (
+                                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-pink-100 text-pink-800 border border-pink-200">
+                                      <Cake className="w-2.5 h-2.5" />
+                                      {bday.isToday ? 'Hoje!' : `Em ${bday.daysUntil}d`}
+                                    </span>
+                                  )}
+                                  {customer.aceitaCampanhasWhatsapp && !customer.optoutMarketingEm && (
+                                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                      Aceita Campanhas
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
                           {isCustomerExpanded && renderCustomerOrdersHistory(customer, 'CARDS')}
                           <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2" onClick={(e) => e.stopPropagation()}>
@@ -1002,10 +1683,67 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           <table className="w-full text-left border-collapse">
             <thead className="sticky top-0 z-10 bg-slate-50/95 border-b border-slate-200 text-[11px] font-mono uppercase tracking-wider text-slate-500">
               <tr>
-                <th className="py-3 px-4 font-semibold">Nome</th>
-                <th className="py-3 px-4 font-semibold">Telefone / WhatsApp</th>
-                <th className="py-3 px-4 font-semibold">Endereço Padrão</th>
-                <th className="py-3 px-4 font-semibold text-center">Pedidos Abertos</th>
+                <th className="py-3 px-4 font-semibold">
+                  <ColumnFilterSortHeader
+                    label="Nome"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                    sortOptions={[
+                      { value: 'NOME_ASC', label: 'Nome (A-Z)', direction: 'asc' },
+                      { value: 'NOME_DESC', label: 'Nome (Z-A)', direction: 'desc' },
+                      { value: 'FATURAMENTO_DESC', label: 'Maior Faturamento', direction: 'custom' },
+                      { value: 'ULTIMO_PEDIDO_DESC', label: 'Último Pedido ↓', direction: 'custom' },
+                    ]}
+                    searchValue={searchTerm}
+                    searchPlaceholder="Nome, telefone ou endereço..."
+                    onSearchChange={setSearchTerm}
+                  />
+                </th>
+                <th className="py-3 px-4 font-semibold">
+                  <ColumnFilterSortHeader
+                    label="Telefone / WhatsApp"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                    sortOptions={[
+                      { value: 'TELEFONE_ASC', label: 'Telefone ↑', direction: 'asc' },
+                      { value: 'TELEFONE_DESC', label: 'Telefone ↓', direction: 'desc' },
+                    ]}
+                  />
+                </th>
+                <th className="py-3 px-4 font-semibold">
+                  <ColumnFilterSortHeader
+                    label="Endereço Padrão"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                    sortOptions={[
+                      { value: 'ENDERECO_ASC', label: 'Endereço (A-Z)', direction: 'asc' },
+                      { value: 'ENDERECO_DESC', label: 'Endereço (Z-A)', direction: 'desc' },
+                    ]}
+                  />
+                </th>
+                <th className="py-3 px-4 font-semibold text-center">
+                  <ColumnFilterSortHeader
+                    label="Pedidos Abertos"
+                    align="center"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                    sortOptions={[
+                      { value: 'PROXIMA_ENTREGA', label: 'Data/Turno Entrega ↑', direction: 'asc' },
+                      { value: 'ABERTOS_DESC', label: 'Mais Pedidos Abertos', direction: 'desc' },
+                      { value: 'ABERTOS_ASC', label: 'Menos Pedidos Abertos', direction: 'asc' },
+                    ]}
+                    filterTitle="Pedidos"
+                    filterValue={openOrdersFilter}
+                    onFilterChange={(v) => setOpenOrdersFilter(v as 'TODOS' | 'COM_ABERTOS' | 'COM_SALDO' | 'SEM_ABERTOS' | 'RECORRENTES')}
+                    filterOptions={[
+                      { value: 'TODOS', label: 'Todos' },
+                      { value: 'COM_ABERTOS', label: 'Com Pedidos Abertos' },
+                      { value: 'COM_SALDO', label: 'Com Saldo a Pagar' },
+                      { value: 'SEM_ABERTOS', label: 'Sem Pedidos Abertos' },
+                      { value: 'RECORRENTES', label: 'Recorrentes (2+ pedidos)' },
+                    ]}
+                  />
+                </th>
                 <th className="py-3 px-4 font-semibold">Observações</th>
                 <th className="py-3 px-4 font-semibold text-right print:hidden">Ações</th>
               </tr>
@@ -1098,10 +1836,12 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
                         <td className="py-3.5 px-4 font-mono text-slate-700">
                           {normalizePhoneForWhatsApp(customer.telefone) ? (
                             <a
-                              href={`https://wa.me/${normalizePhoneForWhatsApp(customer.telefone)}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
+                              href={buildWhatsAppUrl(customer.telefone)}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                openWhatsAppUrl(customer.telefone);
+                              }}
                               title="Abrir conversa no WhatsApp"
                               className="inline-flex items-center gap-1.5 text-emerald-700 hover:text-emerald-800 hover:underline"
                             >
@@ -1186,9 +1926,12 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
         </div>
       </div>
 
+      </>
+      )}
+
       {/* Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center z-[60] p-2 sm:p-4">
+        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center z-[70] p-2 sm:p-4">
           <form onSubmit={handleSave} className="bg-white rounded-xl sm:rounded-2xl shadow-2xl w-full max-w-md max-h-[94dvh] sm:max-h-[92dvh] flex flex-col overflow-hidden border border-slate-200">
             <div className="px-3.5 py-2.5 sm:px-6 sm:py-4 bg-[#f8f9ff] border-b border-slate-200 flex items-center justify-between shrink-0">
               <h3 className="text-sm font-bold text-slate-900">
@@ -1336,6 +2079,174 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
                   className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2.5"
                 />
               </div>
+
+              {crmAllowed && (
+                <div className="pt-2.5 border-t border-slate-200 space-y-2.5">
+                  <div className="text-[11px] font-mono font-bold uppercase tracking-wider text-emerald-800">
+                    Relacionamento &amp; Campanhas (CRM)
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-0.5">
+                        Aniversário
+                      </label>
+                      <input
+                        type="text"
+                        value={birthdayInput}
+                        onChange={(e) => setBirthdayInput(e.target.value)}
+                        placeholder="Ex: 15/08 ou 15/08/1990"
+                        className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-0.5">
+                        Tags (separadas por vírgula)
+                      </label>
+                      <input
+                        type="text"
+                        value={tagsInput}
+                        onChange={(e) => setTagsInput(e.target.value)}
+                        placeholder="Ex: Corporativo, Sem Glúten, VIP"
+                        className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-0.5">Preferências</label>
+                    <input
+                      type="text"
+                      value={editingCustomer.preferencias || ''}
+                      onChange={(e) => setEditingCustomer({ ...editingCustomer, preferencias: e.target.value })}
+                      placeholder="Ex: Ama Red Velvet, prefere entrega pela manhã..."
+                      className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="font-semibold text-slate-700 block">Datas Especiais</label>
+                    {(editingCustomer.datasEspeciais || []).length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {(editingCustomer.datasEspeciais || []).map((sd: CrmSpecialDate) => (
+                          <span
+                            key={sd.id}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-pink-50 text-pink-800 border border-pink-200 text-[10px] font-semibold"
+                          >
+                            <span>{sd.label} ({sd.mesDia.split('-').reverse().join('/')})</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingCustomer(prev => ({
+                                  ...prev,
+                                  datasEspeciais: (prev.datasEspeciais || []).filter(item => item.id !== sd.id),
+                                }))
+                              }
+                              className="text-pink-600 hover:text-rose-700 cursor-pointer"
+                              aria-label={`Remover ${sd.label}`}
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={newSpecialLabel}
+                        onChange={(e) => setNewSpecialLabel(e.target.value)}
+                        placeholder="Ex: Bodas, Aniv. Filho"
+                        className="flex-1 bg-white border border-slate-300 rounded-lg p-1.5 text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={newSpecialMesDia}
+                        onChange={(e) => setNewSpecialMesDia(e.target.value)}
+                        placeholder="DD/MM"
+                        maxLength={5}
+                        className="w-20 bg-white border border-slate-300 rounded-lg p-1.5 text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const m = /^(\d{1,2})\/(\d{1,2})$/.exec(newSpecialMesDia.trim());
+                          if (!newSpecialLabel.trim() || !m) {
+                            alert('Informe a descrição e a data no formato DD/MM.');
+                            return;
+                          }
+                          const dd = String(Number(m[1])).padStart(2, '0');
+                          const mm = String(Number(m[2])).padStart(2, '0');
+                          const next: CrmSpecialDate = {
+                            id: `sd-${Date.now()}`,
+                            label: newSpecialLabel.trim(),
+                            mesDia: `${mm}-${dd}`,
+                          };
+                          setEditingCustomer(prev => ({
+                            ...prev,
+                            datasEspeciais: [...(prev.datasEspeciais || []), next],
+                          }));
+                          setNewSpecialLabel('');
+                          setNewSpecialMesDia('');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 font-semibold text-xs cursor-pointer"
+                      >
+                        + Data
+                      </button>
+                    </div>
+                  </div>
+
+                  <label className="flex items-start gap-2 p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingCustomer.aceitaCampanhasWhatsapp) && !editingCustomer.optoutMarketingEm}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        const nowIso = new Date().toISOString();
+                        setEditingCustomer(prev => ({
+                          ...prev,
+                          aceitaCampanhasWhatsapp: checked,
+                          optinMarketingEm: checked ? prev.optinMarketingEm || nowIso : prev.optinMarketingEm,
+                          optinMarketingOrigem: checked ? prev.optinMarketingOrigem || 'MANUAL_OPERADOR' : prev.optinMarketingOrigem,
+                          optoutMarketingEm: checked ? undefined : nowIso,
+                        }));
+                      }}
+                      className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600"
+                    />
+                    <span className="text-[11px] text-slate-700 leading-snug">
+                      <strong className="text-emerald-900">Aceita Campanhas no WhatsApp</strong>
+                      {editingCustomer.optinMarketingEm && (
+                        <span className="block text-[10px] text-slate-500 font-mono">
+                          Aceite em {new Date(editingCustomer.optinMarketingEm).toLocaleDateString('pt-BR')}
+                          {editingCustomer.optinMarketingOrigem ? ` (${editingCustomer.optinMarketingOrigem})` : ''}
+                        </span>
+                      )}
+                    </span>
+                  </label>
+
+                  {editingCustomer.id && (
+                    <CrmInteractionsTimeline
+                      interactions={crmInteractions.filter(i => i.clienteId === editingCustomer.id)}
+                      title="Histórico de Contatos (WhatsApp / CRM)"
+                      canDelete={canDeleteCrmRecords(effectiveUserProfile.role)}
+                      onDeleteInteraction={onDeleteCrmInteraction}
+                      onVerifyPin={onVerifyPin}
+                      onAddManualNote={async (summary) => {
+                        const nowIso = new Date().toISOString();
+                        await onSaveCrmInteraction?.({
+                          id: `crm-int-${Date.now()}`,
+                          clienteId: editingCustomer.id!,
+                          tipo: 'FOLLOW_UP_LEAD',
+                          canal: 'WHATSAPP',
+                          mensagemResumo: summary,
+                          operadorNome: effectiveUserProfile.nome,
+                          createdAt: nowIso,
+                        });
+                      }}
+                    />
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="px-3.5 py-2.5 sm:px-6 sm:py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
@@ -1369,7 +2280,7 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
         return (
           <div
             onClick={() => setViewingOrdersCustomer(null)}
-            className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center z-[60] p-2 sm:p-4"
+            className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center z-[70] p-2 sm:p-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
@@ -1386,9 +2297,11 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
                   <div className="flex flex-wrap items-center gap-2 text-[11px]">
                     {waDigits ? (
                       <a
-                        href={`https://wa.me/${waDigits}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                        href={buildWhatsAppUrl(viewingOrdersCustomer.telefone)}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          openWhatsAppUrl(viewingOrdersCustomer.telefone);
+                        }}
                         className="inline-flex items-center gap-1 font-mono text-emerald-700 hover:underline"
                       >
                         <Phone className="w-3 h-3" />
@@ -1613,6 +2526,31 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
         initialGroupBy={groupBy}
         searchTerm={searchTerm}
       />
+
+      {crmAllowed && (
+        <ImportarProspectsModal
+          isOpen={isImportProspectsOpen}
+          onClose={() => setIsImportProspectsOpen(false)}
+          existingProspects={crmProspects}
+          customers={customers}
+          operatorName={effectiveUserProfile.nome}
+          onConfirmImport={onBulkImportProspects || (async () => undefined)}
+        />
+      )}
+
+      {crmAllowed && canConfigCrm && (
+        <CrmConfigModal
+          isOpen={isCrmConfigOpen}
+          onClose={() => setIsCrmConfigOpen(false)}
+          stages={crmStages}
+          reguasConfig={crmReguasConfig}
+          prospeccaoConfig={crmProspeccaoConfig}
+          leadCountByStage={leadCountByStage}
+          onSaveStages={onSaveCrmStages || (() => undefined)}
+          onSaveReguas={onSaveCrmReguas || (() => undefined)}
+          onSaveProspeccao={onSaveCrmProspeccaoConfig}
+        />
+      )}
     </div>
   );
 };

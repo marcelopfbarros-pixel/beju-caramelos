@@ -9,9 +9,10 @@ import {
   getOrderPaidAmount,
   getOrderRemainingAmount,
 } from '../utils/paymentStatus';
-import { Printer, Clock, MapPin, Phone, CheckCircle, Tag, LayoutGrid, List, Layers, MessageSquare, ChevronDown, ChevronRight, X, Download } from 'lucide-react';
+import { Printer, Clock, MapPin, Phone, CheckCircle, Tag, LayoutGrid, List, Layers, MessageSquare, ChevronDown, ChevronRight, X, Download, Calendar, Filter, RotateCcw } from 'lucide-react';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
+import { ColumnFilterSortHeader } from '../components/ColumnFilterSortHeader';
 import { SearchInput } from '../components/SearchInput';
 import { EntregasReportModal } from '../components/EntregasReportModal';
 import { formatCurrencyBR } from '../components/CurrencyInput';
@@ -73,7 +74,20 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
   const [labelColorMode, setLabelColorMode] = useState<'COLOR' | 'BW'>('COLOR');
   const [dateFilterMode, setDateFilterMode] = useState<'TODAS' | 'ATRASADOS' | 'HOJE' | 'AMANHA' | 'PROXIMOS_7_DIAS' | 'DATA'>('TODAS');
   const [statusFilter, setStatusFilter] = useState<'SEM_ENTREGUES' | 'SO_ENTREGUES' | 'SEM_FILTRO'>('SEM_ENTREGUES');
-  const [sortBy, setSortBy] = useState<'ENTREGA_ASC' | 'ENTREGA_DESC' | 'VALOR_DESC' | 'CLIENTE_ASC'>('ENTREGA_ASC');
+  const [sortBy, setSortBy] = useState<
+    | 'ENTREGA_ASC'
+    | 'ENTREGA_DESC'
+    | 'VALOR_DESC'
+    | 'VALOR_ASC'
+    | 'CLIENTE_ASC'
+    | 'CLIENTE_DESC'
+    | 'PEDIDO_ASC'
+    | 'PEDIDO_DESC'
+    | 'ENDERECO_ASC'
+    | 'ENDERECO_DESC'
+    | 'STATUS_ASC'
+    | 'STATUS_DESC'
+  >('ENTREGA_ASC');
   const [searchTerm, setSearchTerm] = useState('');
   const [customDate, setCustomDate] = useState<string>(getLocalDateKey(new Date().toISOString()));
   const [viewMode, setViewMode] = useState<'CARDS' | 'TABLE'>('CARDS');
@@ -150,6 +164,29 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
       }
       if (sortBy === 'VALOR_DESC') {
         return b.valorTotal - a.valorTotal;
+      }
+      if (sortBy === 'VALOR_ASC') {
+        return a.valorTotal - b.valorTotal;
+      }
+      if (sortBy === 'CLIENTE_DESC') {
+        return b.clienteNome.localeCompare(a.clienteNome, 'pt-BR');
+      }
+      if (sortBy === 'PEDIDO_ASC') {
+        return a.numeroPedido.localeCompare(b.numeroPedido, 'pt-BR');
+      }
+      if (sortBy === 'PEDIDO_DESC') {
+        return b.numeroPedido.localeCompare(a.numeroPedido, 'pt-BR');
+      }
+      if (sortBy === 'ENDERECO_ASC') {
+        return (a.enderecoEntrega || '').localeCompare(b.enderecoEntrega || '', 'pt-BR');
+      }
+      if (sortBy === 'ENDERECO_DESC') {
+        return (b.enderecoEntrega || '').localeCompare(a.enderecoEntrega || '', 'pt-BR');
+      }
+      if (sortBy === 'STATUS_ASC' || sortBy === 'STATUS_DESC') {
+        const idxA = ALLOWED_DELIVERY_STATUSES.indexOf(a.status);
+        const idxB = ALLOWED_DELIVERY_STATUSES.indexOf(b.status);
+        return sortBy === 'STATUS_ASC' ? idxA - idxB : idxB - idxA;
       }
       return a.clienteNome.localeCompare(b.clienteNome, 'pt-BR');
     });
@@ -451,62 +488,157 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
 
       {/* Filter, Sort, Group & Search Bar */}
       <div className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center justify-between md:bg-white/70 md:border-b md:border-[#e2e8f0] md:px-6 md:py-2.5 md:gap-2.5 print:hidden">
-        <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 w-full md:w-auto min-w-0 overflow-hidden">
-          <HybridFilterSort
-            dateLabel="Data da Entrega:"
-            dateValue={dateFilterMode}
-            onDateChange={(v) => setDateFilterMode(v as 'TODAS' | 'ATRASADOS' | 'HOJE' | 'AMANHA' | 'PROXIMOS_7_DIAS' | 'DATA')}
-            dateActive={dateFilterMode !== 'TODAS'}
-            dateOptions={[
-              { value: 'TODAS', label: 'Todo o Período' },
-              { value: 'ATRASADOS', label: 'Atrasados' },
-              { value: 'HOJE', label: 'Hoje' },
-              { value: 'AMANHA', label: 'Amanhã' },
-              { value: 'PROXIMOS_7_DIAS', label: 'Próx. 7 dias' },
-              { value: 'DATA', label: 'Data Específica' }
-            ]}
-            filterLabel="Status:"
-            filterValue={statusFilter}
-            onFilterChange={(v) => setStatusFilter(v as 'SEM_ENTREGUES' | 'SO_ENTREGUES' | 'SEM_FILTRO')}
-            filterActive={statusFilter !== 'SEM_ENTREGUES'}
-            filterOptions={[
-              { value: 'SEM_ENTREGUES', label: 'Sem Entregues' },
-              { value: 'SO_ENTREGUES', label: 'Só Entregues' },
-              { value: 'SEM_FILTRO', label: 'Todas' }
-            ]}
-            sortValue={sortBy}
-            onSortChange={(v) => setSortBy(v as 'ENTREGA_ASC' | 'ENTREGA_DESC' | 'VALOR_DESC' | 'CLIENTE_ASC')}
-            sortOptions={[
-              { value: 'ENTREGA_ASC', label: 'Data/Turno Entrega ↑' },
-              { value: 'ENTREGA_DESC', label: 'Data/Turno Entrega ↓' },
-              { value: 'VALOR_DESC', label: 'Maior Valor' },
-              { value: 'CLIENTE_ASC', label: 'Cliente (A-Z)' }
-            ]}
-            groupValue={groupBy}
-            onGroupChange={(v) => setGroupBy(v as 'LOJA_DATA_TURNO' | 'LOJA' | 'REGIAO' | 'STATUS' | 'NENHUM')}
-            groupOptions={[
-              { value: 'LOJA_DATA_TURNO', label: 'Loja/Unidade → Data/Turno' },
-              { value: 'LOJA', label: 'Loja / Unidade' },
-              { value: 'REGIAO', label: 'Bairro / Região' },
-              { value: 'STATUS', label: 'Status' },
-              { value: 'NENHUM', label: 'Sem Agrupamento' }
-            ]}
-            hasActiveFilters={hasActiveFilters}
-            onResetFilters={handleResetFilters}
-          />
-          {dateFilterMode === 'DATA' && (
-            <input
-              type="date"
-              value={customDate}
-              onChange={(e) => {
-                setCustomDate(e.target.value);
-                setDateFilterMode('DATA');
-              }}
-              aria-label="Selecionar data de entrega"
-              className="h-9 px-2 py-0 leading-normal rounded-lg text-xs font-mono border border-blue-500 bg-blue-50 text-blue-900 font-bold"
+        {viewMode === 'CARDS' ? (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 w-full md:w-auto min-w-0 overflow-hidden">
+            <HybridFilterSort
+              dateLabel="Data da Entrega:"
+              dateValue={dateFilterMode}
+              onDateChange={(v) => setDateFilterMode(v as 'TODAS' | 'ATRASADOS' | 'HOJE' | 'AMANHA' | 'PROXIMOS_7_DIAS' | 'DATA')}
+              dateActive={dateFilterMode !== 'TODAS'}
+              dateOptions={[
+                { value: 'TODAS', label: 'Todo o Período' },
+                { value: 'ATRASADOS', label: 'Atrasados' },
+                { value: 'HOJE', label: 'Hoje' },
+                { value: 'AMANHA', label: 'Amanhã' },
+                { value: 'PROXIMOS_7_DIAS', label: 'Próx. 7 dias' },
+                { value: 'DATA', label: 'Data Específica' }
+              ]}
+              filterLabel="Status:"
+              filterValue={statusFilter}
+              onFilterChange={(v) => setStatusFilter(v as 'SEM_ENTREGUES' | 'SO_ENTREGUES' | 'SEM_FILTRO')}
+              filterActive={statusFilter !== 'SEM_ENTREGUES'}
+              filterOptions={[
+                { value: 'SEM_ENTREGUES', label: 'Sem Entregues' },
+                { value: 'SO_ENTREGUES', label: 'Só Entregues' },
+                { value: 'SEM_FILTRO', label: 'Todas' }
+              ]}
+              sortValue={sortBy}
+              onSortChange={(v) => setSortBy(v as typeof sortBy)}
+              sortOptions={[
+                { value: 'ENTREGA_ASC', label: 'Data/Turno Entrega ↑' },
+                { value: 'ENTREGA_DESC', label: 'Data/Turno Entrega ↓' },
+                { value: 'VALOR_DESC', label: 'Maior Valor' },
+                { value: 'VALOR_ASC', label: 'Menor Valor' },
+                { value: 'CLIENTE_ASC', label: 'Cliente (A-Z)' },
+                { value: 'CLIENTE_DESC', label: 'Cliente (Z-A)' }
+              ]}
+              groupValue={groupBy}
+              onGroupChange={(v) => setGroupBy(v as 'LOJA_DATA_TURNO' | 'LOJA' | 'REGIAO' | 'STATUS' | 'NENHUM')}
+              groupOptions={[
+                { value: 'LOJA_DATA_TURNO', label: 'Loja/Unidade → Data/Turno' },
+                { value: 'LOJA', label: 'Loja / Unidade' },
+                { value: 'REGIAO', label: 'Bairro / Região' },
+                { value: 'STATUS', label: 'Status' },
+                { value: 'NENHUM', label: 'Sem Agrupamento' }
+              ]}
+              hasActiveFilters={hasActiveFilters}
+              onResetFilters={handleResetFilters}
             />
-          )}
-        </div>
+            {dateFilterMode === 'DATA' && (
+              <input
+                type="date"
+                value={customDate}
+                onChange={(e) => {
+                  setCustomDate(e.target.value);
+                  setDateFilterMode('DATA');
+                }}
+                aria-label="Selecionar data de entrega"
+                className="h-9 px-2 py-0 leading-normal rounded-lg text-xs font-mono border border-blue-500 bg-blue-50 text-blue-900 font-bold"
+              />
+            )}
+          </div>
+        ) : (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 w-full md:w-auto min-w-0">
+            <div
+              className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+              title="Agrupar por"
+            >
+              <Layers className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <select
+                value={groupBy}
+                onChange={(e) => setGroupBy(e.target.value as 'LOJA_DATA_TURNO' | 'LOJA' | 'REGIAO' | 'STATUS' | 'NENHUM')}
+                aria-label="Agrupar por"
+                className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+              >
+                <option value="LOJA_DATA_TURNO">Loja/Unidade → Data/Turno</option>
+                <option value="LOJA">Loja / Unidade</option>
+                <option value="REGIAO">Bairro / Região</option>
+                <option value="STATUS">Status</option>
+                <option value="NENHUM">Sem Agrupamento</option>
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            {hideEntrega && (
+              <>
+                <div
+                  className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+                  title="Data da Entrega"
+                >
+                  <Calendar className={`w-3.5 h-3.5 shrink-0 ${dateFilterMode !== 'TODAS' ? 'text-blue-600' : 'text-slate-500'}`} />
+                  <select
+                    value={dateFilterMode}
+                    onChange={(e) => setDateFilterMode(e.target.value as 'TODAS' | 'ATRASADOS' | 'HOJE' | 'AMANHA' | 'PROXIMOS_7_DIAS' | 'DATA')}
+                    aria-label="Data da Entrega"
+                    className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+                  >
+                    <option value="TODAS">Todo o Período</option>
+                    <option value="ATRASADOS">Atrasados</option>
+                    <option value="HOJE">Hoje</option>
+                    <option value="AMANHA">Amanhã</option>
+                    <option value="PROXIMOS_7_DIAS">Próx. 7 dias</option>
+                    <option value="DATA">Data Específica</option>
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+                </div>
+                {dateFilterMode === 'DATA' && (
+                  <input
+                    type="date"
+                    value={customDate}
+                    onChange={(e) => {
+                      setCustomDate(e.target.value);
+                      setDateFilterMode('DATA');
+                    }}
+                    aria-label="Selecionar data de entrega"
+                    className="h-9 px-2 py-0 leading-normal rounded-lg text-xs font-mono border border-blue-500 bg-blue-50 text-blue-900 font-bold"
+                  />
+                )}
+              </>
+            )}
+
+            {hideStatus && (
+              <div
+                className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+                title="Status"
+              >
+                <Filter className={`w-3.5 h-3.5 shrink-0 ${statusFilter !== 'SEM_ENTREGUES' ? 'text-blue-600' : 'text-slate-500'}`} />
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as 'SEM_ENTREGUES' | 'SO_ENTREGUES' | 'SEM_FILTRO')}
+                  aria-label="Filtrar Status"
+                  className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+                >
+                  <option value="SEM_ENTREGUES">Sem Entregues</option>
+                  <option value="SO_ENTREGUES">Só Entregues</option>
+                  <option value="SEM_FILTRO">Todas</option>
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+              </div>
+            )}
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                title="Limpar filtros"
+                className="inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Limpar filtros</span>
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 w-full md:flex-1 md:min-w-[140px] md:max-w-xs">
           <SearchInput
@@ -790,12 +922,120 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
               <thead className="sticky top-0 z-10 bg-[#f8f9ff] border-b border-[#e2e8f0] text-[11px] font-mono font-semibold uppercase text-slate-500 tracking-wider">
                 <tr>
                   <th className="py-3 px-3 w-8 text-center">Rota</th>
-                  <th className="py-3 px-4">Pedido</th>
-                  <th className="py-3 px-4">Cliente</th>
-                  <th className="py-3 px-4">Endereço</th>
-                  {!hideEntrega && <th className="py-3 px-4">Entrega</th>}
-                  {!hideStatus && <th className="py-3 px-4">Status</th>}
-                  <th className="py-3 px-4 text-right">Total</th>
+                  <th className="py-3 px-4">
+                    <ColumnFilterSortHeader
+                      label="Pedido"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'PEDIDO_ASC', label: 'Pedido (A-Z)', direction: 'asc' },
+                        { value: 'PEDIDO_DESC', label: 'Pedido (Z-A)', direction: 'desc' },
+                      ]}
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <ColumnFilterSortHeader
+                      label="Cliente"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'CLIENTE_ASC', label: 'Cliente (A-Z)', direction: 'asc' },
+                        { value: 'CLIENTE_DESC', label: 'Cliente (Z-A)', direction: 'desc' },
+                      ]}
+                      searchValue={searchTerm}
+                      searchPlaceholder="Pedido, cliente ou endereço..."
+                      onSearchChange={setSearchTerm}
+                    />
+                  </th>
+                  <th className="py-3 px-4">
+                    <ColumnFilterSortHeader
+                      label="Endereço"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'ENDERECO_ASC', label: 'Endereço (A-Z)', direction: 'asc' },
+                        { value: 'ENDERECO_DESC', label: 'Endereço (Z-A)', direction: 'desc' },
+                      ]}
+                    />
+                  </th>
+                  {!hideEntrega && (
+                    <th className="py-3 px-4">
+                      <ColumnFilterSortHeader
+                        label="Entrega"
+                        sortValue={sortBy}
+                        onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                        sortOptions={[
+                          { value: 'ENTREGA_ASC', label: 'Data/Turno Entrega ↑', direction: 'asc' },
+                          { value: 'ENTREGA_DESC', label: 'Data/Turno Entrega ↓', direction: 'desc' },
+                        ]}
+                        filterTitle="Data da Entrega"
+                        filterValue={dateFilterMode}
+                        onFilterChange={(v) => setDateFilterMode(v as 'TODAS' | 'ATRASADOS' | 'HOJE' | 'AMANHA' | 'PROXIMOS_7_DIAS' | 'DATA')}
+                        filterOptions={[
+                          { value: 'TODAS', label: 'Todo o Período' },
+                          { value: 'ATRASADOS', label: 'Atrasados' },
+                          { value: 'HOJE', label: 'Hoje' },
+                          { value: 'AMANHA', label: 'Amanhã' },
+                          { value: 'PROXIMOS_7_DIAS', label: 'Próx. 7 dias' },
+                          { value: 'DATA', label: 'Data Específica' },
+                        ]}
+                        customFilterContent={
+                          dateFilterMode === 'DATA' ? (
+                            <div className="space-y-1">
+                              <span className="text-[10px] font-mono font-bold uppercase text-slate-400 block">
+                                Data específica
+                              </span>
+                              <input
+                                type="date"
+                                value={customDate}
+                                onChange={(e) => {
+                                  setCustomDate(e.target.value);
+                                  setDateFilterMode('DATA');
+                                }}
+                                aria-label="Selecionar data de entrega"
+                                className="w-full h-8 px-2 rounded-lg text-xs font-mono border border-blue-400 bg-blue-50 text-blue-900 font-bold"
+                              />
+                            </div>
+                          ) : undefined
+                        }
+                        isCustomFilterActive={dateFilterMode === 'DATA'}
+                      />
+                    </th>
+                  )}
+                  {!hideStatus && (
+                    <th className="py-3 px-4">
+                      <ColumnFilterSortHeader
+                        label="Status"
+                        sortValue={sortBy}
+                        onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                        sortOptions={[
+                          { value: 'STATUS_ASC', label: 'Pronto → Entregue', direction: 'asc' },
+                          { value: 'STATUS_DESC', label: 'Entregue → Pronto', direction: 'desc' },
+                        ]}
+                        filterTitle="Status"
+                        filterValue={statusFilter}
+                        filterDefaultValue="SEM_ENTREGUES"
+                        onFilterChange={(v) => setStatusFilter(v as 'SEM_ENTREGUES' | 'SO_ENTREGUES' | 'SEM_FILTRO')}
+                        filterOptions={[
+                          { value: 'SEM_ENTREGUES', label: 'Sem Entregues' },
+                          { value: 'SO_ENTREGUES', label: 'Só Entregues' },
+                          { value: 'SEM_FILTRO', label: 'Todas' },
+                        ]}
+                      />
+                    </th>
+                  )}
+                  <th className="py-3 px-4 text-right">
+                    <ColumnFilterSortHeader
+                      label="Total"
+                      align="right"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'VALOR_DESC', label: 'Maior Valor ↓', direction: 'desc' },
+                        { value: 'VALOR_ASC', label: 'Menor Valor ↑', direction: 'asc' },
+                      ]}
+                    />
+                  </th>
                   <th className="py-3 px-4 text-right">Ações</th>
                 </tr>
               </thead>

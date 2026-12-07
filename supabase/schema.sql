@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS public.pedidos (
     observacoes TEXT,
     detalhe_entrega TEXT,
     codigo_rastreio TEXT DEFAULT substring(replace(gen_random_uuid()::text, '-', ''), 1, 24),
+    campanha_codigo TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -141,6 +142,7 @@ CREATE TABLE IF NOT EXISTS public.usuarios_perfis (
     role VARCHAR(20) NOT NULL DEFAULT 'ATENDIMENTO' CHECK (role IN ('ADMIN', 'GERENTE', 'ATENDIMENTO', 'CONFEITEIRO')),
     unidade_padrao_id UUID REFERENCES public.empresas_unidades(id) ON DELETE SET NULL,
     ativo BOOLEAN NOT NULL DEFAULT TRUE,
+    crm_habilitado BOOLEAN NOT NULL DEFAULT TRUE,
     unidades_permitidas JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -278,5 +280,40 @@ CREATE TABLE IF NOT EXISTS public.taxas_entrega_bairros (
     taxa_entrega NUMERIC(10,2) NOT NULL DEFAULT 0,
     tempo_estimado_minutos INTEGER NOT NULL DEFAULT 45,
     ativo BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- CRM: Oportunidades (Funil de Vendas) e Interações
+CREATE TABLE IF NOT EXISTS public.crm_leads (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    cliente_id UUID REFERENCES public.clientes(id) ON DELETE SET NULL,
+    unidade_id UUID NOT NULL REFERENCES public.empresas_unidades(id) ON DELETE RESTRICT,
+    titulo TEXT NOT NULL,
+    cliente_nome TEXT NOT NULL,
+    cliente_telefone TEXT NOT NULL,
+    origem TEXT NOT NULL DEFAULT 'WHATSAPP',
+    etapa TEXT NOT NULL DEFAULT 'NOVO_CONTATO',
+    valor_estimado NUMERIC(10,2) NOT NULL DEFAULT 0 CHECK (valor_estimado >= 0),
+    data_evento DATE,
+    temperatura TEXT NOT NULL DEFAULT 'MORNO' CHECK (temperatura IN ('QUENTE', 'MORNO', 'FRIO')),
+    motivo_perda TEXT,
+    pedido_convertido_id UUID REFERENCES public.pedidos(id) ON DELETE SET NULL,
+    ultimo_contato_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    responsavel_nome TEXT,
+    observacoes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.crm_interacoes (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    cliente_id UUID NOT NULL REFERENCES public.clientes(id) ON DELETE CASCADE,
+    lead_id UUID REFERENCES public.crm_leads(id) ON DELETE SET NULL,
+    tipo TEXT NOT NULL,
+    canal TEXT NOT NULL DEFAULT 'WHATSAPP',
+    campanha_codigo TEXT,
+    mensagem_resumo TEXT,
+    csat_nota SMALLINT CHECK (csat_nota IS NULL OR (csat_nota >= 1 AND csat_nota <= 5)),
+    operador_nome TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

@@ -2,6 +2,8 @@ import {
   ActivityNoticeEvent,
   ActivityNoticeSeverity,
   ActivityNoticeType,
+  CrmLead,
+  Customer,
   Order,
   OrderFinancialRecord,
   Product,
@@ -12,6 +14,7 @@ import {
 import { ScreenId } from '../components/Sidebar';
 import { formatCurrencyBR } from '../components/CurrencyInput';
 import { getEffectiveInvoiceStatus, getEffectiveReconciliationStatus } from './financialReconciliation';
+import { FIXED_STAGE_LOST, FIXED_STAGE_WON, getUpcomingBirthdayDays } from './crmEngine';
 
 export const LARGE_ORDER_MIN_QTY = 10;
 export const LARGE_ORDER_MIN_VALUE = 300;
@@ -43,6 +46,7 @@ export interface AvisoFeedItem {
   targetScreen?: ScreenId;
   targetOrderId?: string;
   targetOrderStatus?: string;
+  targetClientesTab?: 'BASE' | 'KANBAN' | 'REGUAS' | 'ROI';
   isAutoDerived?: boolean;
 }
 
@@ -94,6 +98,10 @@ function getNoticeMeta(tipo: ActivityNoticeType): {
       return { category: 'EQUIPE', emoji: '🧁', badgeLabel: 'Equipe', tone: 'violet', targetScreen: 'configuracoes' };
     case 'NF_PENDENTE':
       return { category: 'ENCOMENDOES', emoji: '🧾', badgeLabel: 'Nota Fiscal', tone: 'sky', targetScreen: 'financeiro' };
+    case 'CRM_ANIVERSARIO':
+      return { category: 'ENCOMENDOES', emoji: '🎂', badgeLabel: 'Aniversário', tone: 'pink', targetScreen: 'clientes' };
+    case 'CRM_LEAD_PARADO':
+      return { category: 'ATRASADOS', emoji: '💬', badgeLabel: 'Funil Parado', tone: 'amber', targetScreen: 'clientes' };
     default:
       return { category: 'EQUIPE', emoji: '✨', badgeLabel: 'Novidade', tone: 'pink', targetScreen: 'pedidos' };
   }
@@ -111,6 +119,9 @@ export function buildAvisosFeed(params: {
   units: StoreUnit[];
   productionOrders: ProductionOrder[];
   financialRecords: OrderFinancialRecord[];
+  customers?: Customer[];
+  crmLeads?: CrmLead[];
+  crmEnabled?: boolean;
   window: AvisoWindow;
   nowMs?: number;
 }): AvisoFeedItem[] {
@@ -122,6 +133,9 @@ export function buildAvisosFeed(params: {
     units,
     productionOrders,
     financialRecords,
+    customers = [],
+    crmLeads = [],
+    crmEnabled = false,
     window,
     nowMs = Date.now(),
   } = params;
@@ -134,6 +148,9 @@ export function buildAvisosFeed(params: {
 
   // 1. Persisted user-action events within the active window
   for (const ev of events) {
+    if (!crmEnabled && (ev.tipo === 'CRM_ANIVERSARIO' || ev.tipo === 'CRM_LEAD_PARADO')) {
+      continue;
+    }
     const ts = new Date(ev.createdAt).getTime();
     if (Number.isNaN(ts) || ts < cutoffMs) continue;
     const meta = getNoticeMeta(ev.tipo);
@@ -394,6 +411,64 @@ export function buildAvisosFeed(params: {
       targetScreen: 'financeiro',
       isAutoDerived: true,
     });
+  }
+
+  // 8. CRM Radar (only when CRM is enabled for the active user)
+  if (crmEnabled) {
+    for (const c of customers) {
+      const bday = getUpcomingBirthdayDays(c.dataNascimento, c.datasEspeciais, nowMs);
+      if (!bday || !bday.isToday) continue;
+      const key = dedupKey('CRM_ANIVERSARIO', c.id);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+
+      items.push({
+        id: `auto-crm-bday-${c.id}`,
+        tipo: 'CRM_ANIVERSARIO',
+        category: 'ENCOMENDOES',
+        severidade: 'DESTAQUE',
+        emoji: '🎂',
+        badgeLabel: 'Aniversário',
+        tone: 'pink',
+        titulo: `Dia de parabéns! ${c.nome} celebra hoje`,
+        mensagem: `${bday.label} é hoje! Envie um mimo especial pelo WhatsApp na aba Pós-venda.`,
+        atorNome: 'Radar CRM',
+        createdAt: new Date(nowMs - 30_000).toISOString(),
+        targetScreen: 'clientes',
+        targetClientesTab: 'REGUAS',
+        isAutoDerived: true,
+      });
+    }
+
+    const STALE_MS = 48 * 60 * 60 * 1000;
+    for (const lead of crmLeads) {
+      if (lead.etapa === FIXED_STAGE_WON || lead.etapa === FIXED_STAGE_LOST) continue;
+      const lastIso = lead.ultimoContatoEm || lead.createdAt;
+      const lastTs = new Date(lastIso).getTime();
+      if (Number.isNaN(lastTs) || nowMs - lastTs <= STALE_MS) continue;
+      const key = dedupKey('CRM_LEAD_PARADO', lead.id);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+
+      const hours = Math.floor((nowMs - lastTs) / (60 * 60 * 1000));
+      const unitName = unitMap.get(lead.unidadeId)?.nome;
+      items.push({
+        id: `auto-crm-stale-${lead.id}`,
+        tipo: 'CRM_LEAD_PARADO',
+        category: 'ATRASADOS',
+        severidade: 'ALERTA',
+        emoji: '💬',
+        badgeLabel: 'Funil Parado',
+        tone: 'amber',
+        titulo: `Oportunidade esfriando! ${lead.titulo}`,
+        mensagem: `${lead.clienteNome} (R$ ${formatCurrencyBR(lead.valorEstimado)})${unitName ? ` • ${unitName}` : ''} sem retorno há ${hours}h.`,
+        atorNome: 'Radar CRM',
+        createdAt: lastIso,
+        targetScreen: 'clientes',
+        targetClientesTab: 'KANBAN',
+        isAutoDerived: true,
+      });
+    }
   }
 
   const severityRank: Record<ActivityNoticeSeverity, number> = {

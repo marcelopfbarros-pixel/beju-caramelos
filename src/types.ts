@@ -108,12 +108,14 @@ export interface Order {
   detalheEntrega?: string;
   motivoCancelamento?: string;
   trackingToken?: string;
+  campanhaCodigo?: string;
   itens: OrderItem[];
 }
 
 export interface SaveOrderOptions {
   skipStockMovement?: boolean;
   skipWhatsAppNotification?: boolean;
+  sourceLeadId?: string;
 }
 
 export interface StockItem {
@@ -162,6 +164,18 @@ export interface ProductionOrder {
   itens: ProductionItem[];
 }
 
+export type SidebarScreenId =
+  | 'pedidos'
+  | 'producao'
+  | 'estoque'
+  | 'entregas'
+  | 'financeiro'
+  | 'clientes'
+  | 'produtos'
+  | 'lojas'
+  | 'configuracoes'
+  | 'painel';
+
 export interface UserProfile {
   id?: string;
   email: string;
@@ -171,8 +185,16 @@ export interface UserProfile {
   unidadePadraoId: string;
   autenticadoGoogle: boolean;
   ativo?: boolean;
+  crmHabilitado?: boolean;
   unidadesPermitidas?: string[];
+  telasPermitidas?: SidebarScreenId[];
   senha?: string;
+}
+
+export interface CrmSpecialDate {
+  id: string;
+  label: string;
+  mesDia: string; // MM-DD
 }
 
 export interface Customer {
@@ -184,6 +206,15 @@ export interface Customer {
   detalheEntrega?: string;
   observacoes?: string;
   createdAt?: string;
+  dataNascimento?: string; // YYYY-MM-DD
+  datasEspeciais?: CrmSpecialDate[];
+  tags?: string[];
+  preferencias?: string;
+  aceitaCampanhasWhatsapp?: boolean;
+  optinMarketingEm?: string;
+  optinMarketingOrigem?: string;
+  optoutMarketingEm?: string;
+  ultimoContatoCrmEm?: string;
 }
 
 // Key format: "YYYY-MM" (e.g. "2026-11"), value: target revenue in BRL
@@ -332,6 +363,8 @@ export type ActivityNoticeType =
   | 'PEDIDO_BONIFICADO'
   | 'PRODUCAO_CANCELADA'
   | 'NF_PENDENTE'
+  | 'CRM_ANIVERSARIO'
+  | 'CRM_LEAD_PARADO'
   | 'OUTRO';
 
 export type ActivityNoticeSeverity = 'ALERTA' | 'DESTAQUE' | 'INFO';
@@ -395,4 +428,182 @@ export interface PublicOrderTracking {
     precoUnitario: number;
     subtotal: number;
   }>;
+}
+
+export interface CrmStageConfig {
+  key: string;
+  label: string;
+  probability: number;
+  active: boolean;
+  isFixedAnchor?: boolean;
+  isLostStage?: boolean;
+  order: number;
+}
+
+export type CrmPlaybookTriggerType =
+  | 'ANTES_ENTREGA'
+  | 'POS_ENTREGA'
+  | 'SEGUNDA_COMPRA'
+  | 'ANIVERSARIO'
+  | 'REATIVACAO'
+  | 'VIP'
+  | 'PERSONALIZADA';
+
+export interface CrmPlaybookConfig {
+  id: string;
+  nome: string;
+  triggerType: CrmPlaybookTriggerType;
+  triggerDays: number;
+  campanhaCodigo: string;
+  template: string;
+  active: boolean;
+  isTransactional?: boolean;
+  isSystem?: boolean;
+}
+
+export interface CrmReguasConfig {
+  cooldownDays: number;
+  vipMinOrders: number;
+  vipMinRevenue: number;
+  attributionWindowDays: number;
+  playbooks: CrmPlaybookConfig[];
+}
+
+export type CrmLeadOrigin =
+  | 'WHATSAPP'
+  | 'INSTAGRAM'
+  | 'INDICACAO'
+  | 'LOJA_FISICA'
+  | 'CARDAPIO_DIGITAL'
+  | 'OUTRO';
+
+export type CrmLeadTemperature = 'QUENTE' | 'MORNO' | 'FRIO';
+
+export interface CrmLead {
+  id: string;
+  clienteId?: string;
+  unidadeId: string;
+  titulo: string;
+  clienteNome: string;
+  clienteTelefone: string;
+  origem: CrmLeadOrigin;
+  etapa: string;
+  valorEstimado: number;
+  dataEvento?: string;
+  temperatura: CrmLeadTemperature;
+  motivoPerda?: string;
+  pedidoConvertidoId?: string;
+  ultimoContatoEm: string;
+  responsavelNome?: string;
+  observacoes?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type CrmInteractionType =
+  | 'FOLLOW_UP_LEAD'
+  | 'CAMPANHA'
+  | 'ANTES_ENTREGA'
+  | 'POS_ENTREGA'
+  | 'ANIVERSARIO'
+  | 'REATIVACAO'
+  | 'OPTIN'
+  | 'OPTOUT';
+
+export interface CrmInteraction {
+  id: string;
+  clienteId: string;
+  leadId?: string;
+  tipo: CrmInteractionType | string;
+  canal: 'WHATSAPP' | 'MANUAL' | string;
+  campanhaCodigo?: string;
+  mensagemResumo?: string;
+  csatNota?: number;
+  operadorNome: string;
+  anexoUrl?: string;
+  anexoNome?: string;
+  anexoMime?: string;
+  createdAt: string;
+}
+
+export type CrmRfmSegment = 'VIP' | 'RECORRENTE' | 'NOVO' | 'EM_RISCO' | 'INATIVO';
+
+export type CrmProspectStatus =
+  | 'NAO_CONTATADO'
+  | 'AGENDADO'
+  | 'CONTATADO'
+  | 'RESPONDEU'
+  | 'PROMOVIDO'
+  | 'NAO_CONTATAR';
+
+export interface CrmProspect {
+  id: string;
+  nome: string;
+  telefone: string;
+  telefoneNormalizado: string;
+  loteOrigem: string;
+  status: CrmProspectStatus;
+  templateId?: string;
+  ultimoContatoEm?: string;
+  leadConvertidoId?: string;
+  clienteExistenteId?: string;
+  observacoes?: string;
+  criadoPor?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface CrmProspectAttachment {
+  url: string;
+  nome: string;
+  mime: string;
+  incluirLinkNaMensagem?: boolean;
+}
+
+export interface CrmProspectTemplate {
+  id: string;
+  nome: string;
+  campanhaCodigo: string;
+  mensagem: string;
+  active: boolean;
+  anexo?: CrmProspectAttachment;
+}
+
+export interface CrmProspeccaoConfig {
+  dailyCap: number;
+  windowStartHHmm: string;
+  windowEndHHmm: string;
+  minIntervalMin: number;
+  maxIntervalMin: number;
+  templates: CrmProspectTemplate[];
+}
+
+export type CrmProspectQueueMode = 'ASSISTIDO' | 'API';
+
+export type CrmProspectQueueStatus =
+  | 'PENDENTE'
+  | 'PRONTO'
+  | 'ENVIADO'
+  | 'FALHOU'
+  | 'CANCELADO'
+  | 'PAUSADO';
+
+export interface CrmProspectQueueItem {
+  id: string;
+  prospectId: string;
+  loteEnvioId: string;
+  templateId: string;
+  campanhaCodigo: string;
+  mensagemRenderizada: string;
+  modoEnvio: CrmProspectQueueMode;
+  status: CrmProspectQueueStatus;
+  agendadoPara: string;
+  enviadoEm?: string;
+  tentativas: number;
+  erroUltimo?: string;
+  operadorNome: string;
+  anexoUrl?: string;
+  anexoNome?: string;
+  anexoMime?: string;
+  createdAt: string;
 }

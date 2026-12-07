@@ -9,9 +9,10 @@ import {
   ProductionShift, 
   ProductionStatus 
 } from '../types';
-import { ChefHat, Clock, Download, ArrowRight, ChevronRight, ChevronDown, Plus, X, Save, Trash2, Printer, LayoutGrid, Table as TableIcon } from 'lucide-react';
+import { ChefHat, Clock, Download, ArrowRight, ChevronRight, ChevronDown, Plus, X, Save, Trash2, Printer, LayoutGrid, Table as TableIcon, Layers, Filter, Calendar, RotateCcw } from 'lucide-react';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
+import { ColumnFilterSortHeader } from '../components/ColumnFilterSortHeader';
 import { SearchInput } from '../components/SearchInput';
 import { ProducaoReportModal } from '../components/ProducaoReportModal';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
@@ -60,8 +61,23 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
   const [selectedDateFilter, setSelectedDateFilter] = useState<'PROXIMOS_7_DIAS' | 'TODAS' | 'HOJE' | 'AMANHA'>('PROXIMOS_7_DIAS');
   const [selectedShift, setSelectedShift] = useState<'TODOS' | ProductionShift>('TODOS');
   const [stageFilter, setStageFilter] = useState<'TODOS' | ProductionStatus>('TODOS');
+  const [categoryFilter, setCategoryFilter] = useState<string>('TODOS');
+  const [destinoFilter, setDestinoFilter] = useState<string>('TODOS');
   const [searchTerm, setSearchTerm] = useState('');
-  const [sortBy, setSortBy] = useState<'DATA_TURNO_ASC' | 'DATA_TURNO_DESC' | 'QTD_DESC' | 'PRODUTO_ASC'>('DATA_TURNO_ASC');
+  const [sortBy, setSortBy] = useState<
+    | 'DATA_TURNO_ASC'
+    | 'DATA_TURNO_DESC'
+    | 'QTD_DESC'
+    | 'QTD_ASC'
+    | 'PRODUTO_ASC'
+    | 'PRODUTO_DESC'
+    | 'CATEGORIA_ASC'
+    | 'CATEGORIA_DESC'
+    | 'DESTINO_ASC'
+    | 'DESTINO_DESC'
+    | 'ESTAGIO_ASC'
+    | 'ESTAGIO_DESC'
+  >('DATA_TURNO_ASC');
   const [groupBy, setGroupBy] = useState<'NENHUM' | 'TURNO_DATA' | 'PRODUTO' | 'CATEGORIA' | 'LOJA_DESTINO'>('TURNO_DATA');
   const { isGroupExpanded, toggleGroup } = useExpandedGroups(groupBy);
   const [viewMode, setViewMode] = useState<'TABLE' | 'CARDS'>(() =>
@@ -217,6 +233,8 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
       .filter(item => {
         const matchesShift = selectedShift === 'TODOS' || item.turno === selectedShift;
         const matchesStage = stageFilter === 'TODOS' || item.status === stageFilter;
+        const matchesCategory = categoryFilter === 'TODOS' || item.categoriaNome === categoryFilter;
+        const matchesDestino = destinoFilter === 'TODOS' || item.lojasDestino.includes(destinoFilter);
         const matchesDate =
           selectedDateFilter === 'TODAS' ||
           (selectedDateFilter === 'PROXIMOS_7_DIAS' &&
@@ -231,7 +249,7 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
           item.categoriaNome.toLowerCase().includes(term) ||
           item.lojasDestino.some(l => l.toLowerCase().includes(term)) ||
           item.pedidosVinculados.some(o => o.numeroPedido.toLowerCase().includes(term));
-        return matchesShift && matchesStage && matchesDate && matchesSearch;
+        return matchesShift && matchesStage && matchesCategory && matchesDestino && matchesDate && matchesSearch;
       })
       .sort((a, b) => {
         if (sortBy === 'DATA_TURNO_ASC') {
@@ -247,9 +265,38 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
         if (sortBy === 'QTD_DESC') {
           return b.quantidadeTotal - a.quantidadeTotal;
         }
+        if (sortBy === 'QTD_ASC') {
+          return a.quantidadeTotal - b.quantidadeTotal;
+        }
+        if (sortBy === 'PRODUTO_DESC') {
+          return b.descricao.localeCompare(a.descricao, 'pt-BR');
+        }
+        if (sortBy === 'CATEGORIA_ASC') {
+          return a.categoriaNome.localeCompare(b.categoriaNome, 'pt-BR');
+        }
+        if (sortBy === 'CATEGORIA_DESC') {
+          return b.categoriaNome.localeCompare(a.categoriaNome, 'pt-BR');
+        }
+        if (sortBy === 'DESTINO_ASC' || sortBy === 'DESTINO_DESC') {
+          const dA = a.lojasDestino.join(', ');
+          const dB = b.lojasDestino.join(', ');
+          return sortBy === 'DESTINO_ASC'
+            ? dA.localeCompare(dB, 'pt-BR')
+            : dB.localeCompare(dA, 'pt-BR');
+        }
+        if (sortBy === 'ESTAGIO_ASC' || sortBy === 'ESTAGIO_DESC') {
+          const stageOrder: Record<ProductionStatus, number> = {
+            PLANEJADA: 0,
+            EM_PREPARO: 1,
+            CONCLUIDA: 2,
+            CANCELADA: 3,
+          };
+          const diff = stageOrder[a.status] - stageOrder[b.status];
+          return sortBy === 'ESTAGIO_ASC' ? diff : -diff;
+        }
         return a.descricao.localeCompare(b.descricao, 'pt-BR');
       });
-  }, [allConsolidatedItems, selectedShift, stageFilter, selectedDateFilter, searchTerm, sortBy, todayKey, tomorrowKey, next7DaysEndKey]);
+  }, [allConsolidatedItems, selectedShift, stageFilter, categoryFilter, destinoFilter, selectedDateFilter, searchTerm, sortBy, todayKey, tomorrowKey, next7DaysEndKey]);
 
   const [editingItem, setEditingItem] = useState<ConsolidatedProductionItem | null>(null);
   const [editForm, setEditForm] = useState<{
@@ -677,16 +724,34 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
     (hideCategoria ? 1 : 0) -
     (hideDestino ? 1 : 0);
 
+  const categoryFilterOptions = useMemo(() => {
+    const names = Array.from(new Set(allConsolidatedItems.map(i => i.categoriaNome).filter(Boolean))).sort((a, b) =>
+      a.localeCompare(b, 'pt-BR')
+    );
+    return [{ value: 'TODOS', label: 'Todas Categorias' }, ...names.map(n => ({ value: n, label: n }))];
+  }, [allConsolidatedItems]);
+
+  const destinoFilterOptions = useMemo(() => {
+    const names = Array.from(new Set(allConsolidatedItems.flatMap(i => i.lojasDestino).filter(Boolean))).sort((a, b) =>
+      a.localeCompare(b, 'pt-BR')
+    );
+    return [{ value: 'TODOS', label: 'Todos Destinos' }, ...names.map(n => ({ value: n, label: n }))];
+  }, [allConsolidatedItems]);
+
   const hasActiveFilters =
     selectedDateFilter !== 'PROXIMOS_7_DIAS' ||
     selectedShift !== 'TODOS' ||
     stageFilter !== 'TODOS' ||
+    categoryFilter !== 'TODOS' ||
+    destinoFilter !== 'TODOS' ||
     searchTerm.trim() !== '';
 
   const handleResetFilters = () => {
     setSelectedDateFilter('PROXIMOS_7_DIAS');
     setSelectedShift('TODOS');
     setStageFilter('TODOS');
+    setCategoryFilter('TODOS');
+    setDestinoFilter('TODOS');
     setSearchTerm('');
   };
 
@@ -708,6 +773,12 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
     }
     if (stageFilter !== 'TODOS') {
       parts.push(statusConfig[stageFilter]?.label || stageFilter);
+    }
+    if (categoryFilter !== 'TODOS') {
+      parts.push(`Cat: ${categoryFilter}`);
+    }
+    if (destinoFilter !== 'TODOS') {
+      parts.push(`Destino: ${destinoFilter}`);
     }
     if (searchTerm.trim()) {
       parts.push(`Busca: "${searchTerm.trim()}"`);
@@ -800,60 +871,140 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
 
       {/* Date, Shift, Stage Hybrid Filter + Sort + Search Bar */}
       <div className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center justify-between md:bg-white/70 md:border-b md:border-[#e2e8f0] md:px-4 lg:px-5 md:py-2 md:gap-2 print:hidden">
-        <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex items-center w-full md:w-auto md:max-w-full min-w-0 overflow-hidden">
-          <HybridFilterSort
-            dateLabel="Data:"
-            dateValue={selectedDateFilter}
-            onDateChange={(v) => setSelectedDateFilter(v as 'PROXIMOS_7_DIAS' | 'TODAS' | 'HOJE' | 'AMANHA')}
-            dateActive={selectedDateFilter !== 'PROXIMOS_7_DIAS'}
-            dateOptions={[
-              { value: 'PROXIMOS_7_DIAS', label: 'Próximos 7 dias' },
-              { value: 'HOJE', label: 'Hoje' },
-              { value: 'AMANHA', label: 'Amanhã' },
-              { value: 'TODAS', label: 'Todas as Datas' }
-            ]}
-            filterLabel="Turno:"
-            filterValue={selectedShift}
-            onFilterChange={(v) => setSelectedShift(v as 'TODOS' | ProductionShift)}
-            filterActive={selectedShift !== 'TODOS'}
-            filterOptions={[
-              { value: 'TODOS', label: 'Todos os Turnos' },
-              { value: 'MANHA', label: 'Manhã' },
-              { value: 'TARDE', label: 'Tarde' },
-              { value: 'NOITE', label: 'Noite' }
-            ]}
-            secondFilterLabel="Estágio Cozinha:"
-            secondFilterValue={stageFilter}
-            onSecondFilterChange={(v) => setStageFilter(v as 'TODOS' | ProductionStatus)}
-            secondFilterActive={stageFilter !== 'TODOS'}
-            secondFilterOptions={[
-              { value: 'TODOS', label: 'Todos Estágios' },
-              { value: 'PLANEJADA', label: 'Planejada' },
-              { value: 'EM_PREPARO', label: 'Em Preparo' },
-              { value: 'CONCLUIDA', label: 'Concluída' },
-              { value: 'CANCELADA', label: 'Cancelada' }
-            ]}
-            sortValue={sortBy}
-            onSortChange={(v) => setSortBy(v as 'DATA_TURNO_ASC' | 'DATA_TURNO_DESC' | 'QTD_DESC' | 'PRODUTO_ASC')}
-            sortOptions={[
-              { value: 'DATA_TURNO_ASC', label: 'Data/Turno ↑' },
-              { value: 'DATA_TURNO_DESC', label: 'Data/Turno ↓' },
-              { value: 'QTD_DESC', label: 'Maior Quantidade' },
-              { value: 'PRODUTO_ASC', label: 'Produto (A-Z)' }
-            ]}
-            groupValue={groupBy}
-            onGroupChange={(v) => setGroupBy(v as 'NENHUM' | 'TURNO_DATA' | 'PRODUTO' | 'CATEGORIA' | 'LOJA_DESTINO')}
-            groupOptions={[
-              { value: 'TURNO_DATA', label: 'Turno / Data' },
-              { value: 'PRODUTO', label: 'Produto' },
-              { value: 'CATEGORIA', label: 'Categoria' },
-              { value: 'LOJA_DESTINO', label: 'Loja Destino' },
-              { value: 'NENHUM', label: 'Sem Agrupamento' }
-            ]}
-            hasActiveFilters={hasActiveFilters}
-            onResetFilters={handleResetFilters}
-          />
-        </div>
+        {viewMode === 'CARDS' ? (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex items-center w-full md:w-auto md:max-w-full min-w-0 overflow-hidden">
+            <HybridFilterSort
+              dateLabel="Data:"
+              dateValue={selectedDateFilter}
+              onDateChange={(v) => setSelectedDateFilter(v as 'PROXIMOS_7_DIAS' | 'TODAS' | 'HOJE' | 'AMANHA')}
+              dateActive={selectedDateFilter !== 'PROXIMOS_7_DIAS'}
+              dateOptions={[
+                { value: 'PROXIMOS_7_DIAS', label: 'Próximos 7 dias' },
+                { value: 'HOJE', label: 'Hoje' },
+                { value: 'AMANHA', label: 'Amanhã' },
+                { value: 'TODAS', label: 'Todas as Datas' }
+              ]}
+              filterLabel="Turno:"
+              filterValue={selectedShift}
+              onFilterChange={(v) => setSelectedShift(v as 'TODOS' | ProductionShift)}
+              filterActive={selectedShift !== 'TODOS'}
+              filterOptions={[
+                { value: 'TODOS', label: 'Todos os Turnos' },
+                { value: 'MANHA', label: 'Manhã' },
+                { value: 'TARDE', label: 'Tarde' },
+                { value: 'NOITE', label: 'Noite' }
+              ]}
+              secondFilterLabel="Estágio Cozinha:"
+              secondFilterValue={stageFilter}
+              onSecondFilterChange={(v) => setStageFilter(v as 'TODOS' | ProductionStatus)}
+              secondFilterActive={stageFilter !== 'TODOS'}
+              secondFilterOptions={[
+                { value: 'TODOS', label: 'Todos Estágios' },
+                { value: 'PLANEJADA', label: 'Planejada' },
+                { value: 'EM_PREPARO', label: 'Em Preparo' },
+                { value: 'CONCLUIDA', label: 'Concluída' },
+                { value: 'CANCELADA', label: 'Cancelada' }
+              ]}
+              sortValue={sortBy}
+              onSortChange={(v) => setSortBy(v as typeof sortBy)}
+              sortOptions={[
+                { value: 'DATA_TURNO_ASC', label: 'Data/Turno ↑' },
+                { value: 'DATA_TURNO_DESC', label: 'Data/Turno ↓' },
+                { value: 'QTD_DESC', label: 'Maior Quantidade' },
+                { value: 'QTD_ASC', label: 'Menor Quantidade' },
+                { value: 'PRODUTO_ASC', label: 'Produto (A-Z)' },
+                { value: 'PRODUTO_DESC', label: 'Produto (Z-A)' }
+              ]}
+              groupValue={groupBy}
+              onGroupChange={(v) => setGroupBy(v as 'NENHUM' | 'TURNO_DATA' | 'PRODUTO' | 'CATEGORIA' | 'LOJA_DESTINO')}
+              groupOptions={[
+                { value: 'TURNO_DATA', label: 'Turno / Data' },
+                { value: 'PRODUTO', label: 'Produto' },
+                { value: 'CATEGORIA', label: 'Categoria' },
+                { value: 'LOJA_DESTINO', label: 'Loja Destino' },
+                { value: 'NENHUM', label: 'Sem Agrupamento' }
+              ]}
+              hasActiveFilters={hasActiveFilters}
+              onResetFilters={handleResetFilters}
+            />
+          </div>
+        ) : (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 w-full md:w-auto min-w-0">
+            <div
+              className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+              title="Agrupar por"
+            >
+              <Layers className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <select
+                value={groupBy}
+                onChange={(e) => setGroupBy(e.target.value as 'NENHUM' | 'TURNO_DATA' | 'PRODUTO' | 'CATEGORIA' | 'LOJA_DESTINO')}
+                aria-label="Agrupar por"
+                className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+              >
+                <option value="TURNO_DATA">Turno / Data</option>
+                <option value="PRODUTO">Produto</option>
+                <option value="CATEGORIA">Categoria</option>
+                <option value="LOJA_DESTINO">Loja Destino</option>
+                <option value="NENHUM">Sem Agrupamento</option>
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            {hideTurnoData && (
+              <>
+                <div
+                  className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+                  title="Data"
+                >
+                  <Calendar className={`w-3.5 h-3.5 shrink-0 ${selectedDateFilter !== 'PROXIMOS_7_DIAS' ? 'text-blue-600' : 'text-slate-500'}`} />
+                  <select
+                    value={selectedDateFilter}
+                    onChange={(e) => setSelectedDateFilter(e.target.value as 'PROXIMOS_7_DIAS' | 'TODAS' | 'HOJE' | 'AMANHA')}
+                    aria-label="Filtrar data"
+                    className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+                  >
+                    <option value="PROXIMOS_7_DIAS">Próximos 7 dias</option>
+                    <option value="HOJE">Hoje</option>
+                    <option value="AMANHA">Amanhã</option>
+                    <option value="TODAS">Todas as Datas</option>
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+                </div>
+
+                <div
+                  className="relative flex items-center gap-1.5 h-9 bg-slate-50 border border-slate-200 rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0"
+                  title="Turno"
+                >
+                  <Filter className={`w-3.5 h-3.5 shrink-0 ${selectedShift !== 'TODOS' ? 'text-blue-600' : 'text-slate-500'}`} />
+                  <select
+                    value={selectedShift}
+                    onChange={(e) => setSelectedShift(e.target.value as 'TODOS' | ProductionShift)}
+                    aria-label="Filtrar turno"
+                    className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+                  >
+                    <option value="TODOS">Todos os Turnos</option>
+                    <option value="MANHA">Manhã</option>
+                    <option value="TARDE">Tarde</option>
+                    <option value="NOITE">Noite</option>
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+                </div>
+              </>
+            )}
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                title="Limpar filtros"
+                className="inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Limpar filtros</span>
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 w-full md:flex-1 md:min-w-[140px] md:max-w-xs">
           <SearchInput
@@ -898,13 +1049,124 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
           <table className="w-full text-left border-collapse">
             <thead className="sticky top-0 z-10 bg-slate-50/95 border-b border-slate-200 text-[10px] font-mono uppercase tracking-tight text-slate-500">
               <tr>
-                {!hideTurnoData && <th className="py-2 px-2 font-semibold">Turno / Data</th>}
-                {!hideProduto && <th className="py-2 px-2 font-semibold">Produto & SKU</th>}
-                {!hideCategoria && <th className="py-2 px-2 font-semibold">Categoria</th>}
-                <th className="py-2 px-2 font-semibold text-center">Quantidade Total</th>
-                {!hideDestino && <th className="py-2 px-2 font-semibold">Destino</th>}
+                {!hideTurnoData && (
+                  <th className="py-2 px-2 font-semibold">
+                    <ColumnFilterSortHeader
+                      label="Turno / Data"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'DATA_TURNO_ASC', label: 'Data/Turno ↑', direction: 'asc' },
+                        { value: 'DATA_TURNO_DESC', label: 'Data/Turno ↓', direction: 'desc' },
+                      ]}
+                      filterTitle="Data"
+                      filterValue={selectedDateFilter}
+                      filterDefaultValue="PROXIMOS_7_DIAS"
+                      onFilterChange={(v) => setSelectedDateFilter(v as 'PROXIMOS_7_DIAS' | 'TODAS' | 'HOJE' | 'AMANHA')}
+                      filterOptions={[
+                        { value: 'PROXIMOS_7_DIAS', label: 'Próximos 7 dias' },
+                        { value: 'HOJE', label: 'Hoje' },
+                        { value: 'AMANHA', label: 'Amanhã' },
+                        { value: 'TODAS', label: 'Todas as Datas' },
+                      ]}
+                      secondFilterTitle="Turno"
+                      secondFilterValue={selectedShift}
+                      secondFilterDefaultValue="TODOS"
+                      onSecondFilterChange={(v) => setSelectedShift(v as 'TODOS' | ProductionShift)}
+                      secondFilterOptions={[
+                        { value: 'TODOS', label: 'Todos os Turnos' },
+                        { value: 'MANHA', label: 'Manhã' },
+                        { value: 'TARDE', label: 'Tarde' },
+                        { value: 'NOITE', label: 'Noite' },
+                      ]}
+                    />
+                  </th>
+                )}
+                {!hideProduto && (
+                  <th className="py-2 px-2 font-semibold">
+                    <ColumnFilterSortHeader
+                      label="Produto & SKU"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'PRODUTO_ASC', label: 'Produto (A-Z)', direction: 'asc' },
+                        { value: 'PRODUTO_DESC', label: 'Produto (Z-A)', direction: 'desc' },
+                      ]}
+                      searchValue={searchTerm}
+                      searchPlaceholder="Produto, SKU ou pedido..."
+                      onSearchChange={setSearchTerm}
+                    />
+                  </th>
+                )}
+                {!hideCategoria && (
+                  <th className="py-2 px-2 font-semibold">
+                    <ColumnFilterSortHeader
+                      label="Categoria"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'CATEGORIA_ASC', label: 'Categoria (A-Z)', direction: 'asc' },
+                        { value: 'CATEGORIA_DESC', label: 'Categoria (Z-A)', direction: 'desc' },
+                      ]}
+                      filterTitle="Categoria"
+                      filterValue={categoryFilter}
+                      onFilterChange={setCategoryFilter}
+                      filterOptions={categoryFilterOptions}
+                    />
+                  </th>
+                )}
+                <th className="py-2 px-2 font-semibold text-center">
+                  <ColumnFilterSortHeader
+                    label="Quantidade Total"
+                    align="center"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                    sortOptions={[
+                      { value: 'QTD_DESC', label: 'Maior Quantidade ↓', direction: 'desc' },
+                      { value: 'QTD_ASC', label: 'Menor Quantidade ↑', direction: 'asc' },
+                    ]}
+                  />
+                </th>
+                {!hideDestino && (
+                  <th className="py-2 px-2 font-semibold">
+                    <ColumnFilterSortHeader
+                      label="Destino"
+                      sortValue={sortBy}
+                      onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                      sortOptions={[
+                        { value: 'DESTINO_ASC', label: 'Destino (A-Z)', direction: 'asc' },
+                        { value: 'DESTINO_DESC', label: 'Destino (Z-A)', direction: 'desc' },
+                      ]}
+                      filterTitle="Destino"
+                      filterValue={destinoFilter}
+                      onFilterChange={setDestinoFilter}
+                      filterOptions={destinoFilterOptions}
+                    />
+                  </th>
+                )}
                 <th className="py-2 px-2 font-semibold">Pedidos Origem</th>
-                <th className="py-2 px-2 font-semibold text-center">Estágio Cozinha</th>
+                <th className="py-2 px-2 font-semibold text-center">
+                  <ColumnFilterSortHeader
+                    label="Estágio Cozinha"
+                    align="center"
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as typeof sortBy)}
+                    sortOptions={[
+                      { value: 'ESTAGIO_ASC', label: 'Estágio (Planejada → Cancelada)', direction: 'asc' },
+                      { value: 'ESTAGIO_DESC', label: 'Estágio Inverso', direction: 'desc' },
+                    ]}
+                    filterTitle="Estágio Cozinha"
+                    filterValue={stageFilter}
+                    onFilterChange={(v) => setStageFilter(v as 'TODOS' | ProductionStatus)}
+                    filterOptions={[
+                      { value: 'TODOS', label: 'Todos Estágios' },
+                      { value: 'PLANEJADA', label: 'Planejada' },
+                      { value: 'EM_PREPARO', label: 'Em Preparo' },
+                      { value: 'CONCLUIDA', label: 'Concluída' },
+                      { value: 'CANCELADA', label: 'Cancelada' },
+                    ]}
+                  />
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">

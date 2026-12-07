@@ -1,4 +1,5 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { normalizeAllowedScreens } from '../utils/permissions';
 import { 
   StoreUnit, 
   Category, 
@@ -34,8 +35,20 @@ import {
   DeliveryShift,
   PaymentMethod,
   PaymentStatus,
-  BonificadoMotivo
+  BonificadoMotivo,
+  CrmLead,
+  CrmLeadOrigin,
+  CrmLeadTemperature,
+  CrmInteraction,
+  CrmProspect,
+  CrmProspectAttachment,
+  CrmProspectStatus,
+  CrmProspectQueueItem,
+  CrmProspectQueueMode,
+  CrmProspectQueueStatus,
+  CrmSpecialDate
 } from '../types';
+import { MAX_PROSPECT_ATTACHMENT_BYTES } from '../utils/prospectAttachment';
 import { decodePaymentInstructions, encodePaymentInstructions } from '../utils/paymentStatus';
 import { extractLocalDateYyyyMmDd } from '../utils/deliveryTimeRange';
 
@@ -380,6 +393,7 @@ export class SupabaseService {
         observacoes: o.observacoes || '',
         detalheEntrega: o.detalhe_entrega || '',
         trackingToken: o.codigo_rastreio ? String(o.codigo_rastreio) : undefined,
+        campanhaCodigo: o.campanha_codigo ? String(o.campanha_codigo) : undefined,
         itens: (o.itens || []).map((i: any) => ({
           id: i.id,
           produtoId: i.produto_id,
@@ -439,6 +453,7 @@ export class SupabaseService {
       ),
       observacoes: order.observacoes || null,
       detalhe_entrega: order.detalheEntrega || null,
+      campanha_codigo: order.campanhaCodigo ? order.campanhaCodigo.trim().slice(0, 60) : null,
       updated_at: new Date().toISOString()
     };
 
@@ -698,7 +713,16 @@ export class SupabaseService {
       endereco: c.endereco || '',
       detalheEntrega: c.detalhe_entrega || undefined,
       observacoes: c.observacoes || undefined,
-      createdAt: c.created_at
+      createdAt: c.created_at,
+      dataNascimento: c.data_nascimento || undefined,
+      datasEspeciais: Array.isArray(c.datas_especiais) ? (c.datas_especiais as CrmSpecialDate[]) : undefined,
+      tags: Array.isArray(c.tags) ? c.tags : undefined,
+      preferencias: c.preferencias || undefined,
+      aceitaCampanhasWhatsapp: Boolean(c.aceita_campanhas_whatsapp),
+      optinMarketingEm: c.optin_marketing_em || undefined,
+      optinMarketingOrigem: c.optin_marketing_origem || undefined,
+      optoutMarketingEm: c.optout_marketing_em || undefined,
+      ultimoContatoCrmEm: c.ultimo_contato_crm_em || undefined
     }));
   }
 
@@ -706,7 +730,7 @@ export class SupabaseService {
     if (!this.isConfigured()) return customer;
 
     const isClientGenerated = customer.id.startsWith('cli-');
-    const payload = {
+    const payload: Record<string, any> = {
       id: isClientGenerated ? undefined : customer.id,
       nome: customer.nome,
       telefone: customer.telefone,
@@ -714,6 +738,15 @@ export class SupabaseService {
       endereco: customer.endereco || null,
       detalhe_entrega: customer.detalheEntrega || null,
       observacoes: customer.observacoes || null,
+      data_nascimento: customer.dataNascimento || null,
+      datas_especiais: Array.isArray(customer.datasEspeciais) ? customer.datasEspeciais : [],
+      tags: Array.isArray(customer.tags) ? customer.tags : [],
+      preferencias: customer.preferencias || null,
+      aceita_campanhas_whatsapp: Boolean(customer.aceitaCampanhasWhatsapp),
+      optin_marketing_em: customer.optinMarketingEm || null,
+      optin_marketing_origem: customer.optinMarketingOrigem || null,
+      optout_marketing_em: customer.optoutMarketingEm || null,
+      ultimo_contato_crm_em: customer.ultimoContatoCrmEm || null,
       updated_at: new Date().toISOString()
     };
 
@@ -732,7 +765,16 @@ export class SupabaseService {
       endereco: data.endereco || '',
       detalheEntrega: data.detalhe_entrega || undefined,
       observacoes: data.observacoes || undefined,
-      createdAt: data.created_at
+      createdAt: data.created_at,
+      dataNascimento: data.data_nascimento || undefined,
+      datasEspeciais: Array.isArray(data.datas_especiais) ? (data.datas_especiais as CrmSpecialDate[]) : undefined,
+      tags: Array.isArray(data.tags) ? data.tags : undefined,
+      preferencias: data.preferencias || undefined,
+      aceitaCampanhasWhatsapp: Boolean(data.aceita_campanhas_whatsapp),
+      optinMarketingEm: data.optin_marketing_em || undefined,
+      optinMarketingOrigem: data.optin_marketing_origem || undefined,
+      optoutMarketingEm: data.optout_marketing_em || undefined,
+      ultimoContatoCrmEm: data.ultimo_contato_crm_em || undefined
     };
   }
 
@@ -752,7 +794,7 @@ export class SupabaseService {
     if (!this.isConfigured()) return [];
     const { data, error } = await supabase!
       .from('usuarios_perfis')
-      .select('id, email, nome, avatar_url, role, unidade_padrao_id, ativo, unidades_permitidas')
+      .select('id, email, nome, avatar_url, role, unidade_padrao_id, ativo, crm_habilitado, unidades_permitidas, telas_permitidas')
       .order('nome');
 
     if (error) {
@@ -760,17 +802,22 @@ export class SupabaseService {
       throw error;
     }
 
-    return (data || []).map((u: any) => ({
-      id: u.id,
-      email: u.email,
-      nome: u.nome,
-      avatarUrl: u.avatar_url || '',
-      role: (u.role || 'ATENDIMENTO') as UserProfile['role'],
-      unidadePadraoId: u.unidade_padrao_id || '',
-      autenticadoGoogle: false,
-      ativo: u.ativo !== false,
-      unidadesPermitidas: Array.isArray(u.unidades_permitidas) ? u.unidades_permitidas : []
-    }));
+    return (data || []).map((u: any) => {
+      const role = (u.role || 'ATENDIMENTO') as UserProfile['role'];
+      return {
+        id: u.id,
+        email: u.email,
+        nome: u.nome,
+        avatarUrl: u.avatar_url || '',
+        role,
+        unidadePadraoId: u.unidade_padrao_id || '',
+        autenticadoGoogle: false,
+        ativo: u.ativo !== false,
+        crmHabilitado: role === 'CONFEITEIRO' ? false : u.crm_habilitado !== false,
+        unidadesPermitidas: Array.isArray(u.unidades_permitidas) ? u.unidades_permitidas : [],
+        telasPermitidas: normalizeAllowedScreens(u.telas_permitidas)
+      };
+    });
   }
 
   static async saveUser(user: UserProfile): Promise<UserProfile> {
@@ -778,6 +825,11 @@ export class SupabaseService {
 
     const pinTrimmed = user.senha?.trim();
     const hasValidPin = Boolean(pinTrimmed && /^\d{8}$/.test(pinTrimmed));
+    const resolvedCrmHabilitado =
+      user.role === 'CONFEITEIRO' ? false : user.crmHabilitado !== false;
+    const resolvedTelasPermitidas = Array.isArray(user.telasPermitidas)
+      ? normalizeAllowedScreens(user.telasPermitidas) ?? []
+      : null;
 
     // Prefer Edge Function when deployed (updates Auth + bcrypt credentials + profile atomically)
     try {
@@ -786,6 +838,8 @@ export class SupabaseService {
           action: 'manage_user',
           user: {
             ...user,
+            crmHabilitado: resolvedCrmHabilitado,
+            telasPermitidas: resolvedTelasPermitidas,
             senha: hasValidPin ? pinTrimmed : undefined
           }
         }
@@ -793,16 +847,42 @@ export class SupabaseService {
 
       if (!fnErr && fnData?.ok && fnData?.user) {
         const saved = fnData.user;
+        // Also ensure crm_habilitado / telas_permitidas are persisted directly if deployed Edge Function is older
+        const directUpdates: Record<string, unknown> = {};
+        if (saved.id && saved.crm_habilitado === undefined) {
+          directUpdates.crm_habilitado = resolvedCrmHabilitado;
+        }
+        if (saved.id && saved.telas_permitidas === undefined) {
+          directUpdates.telas_permitidas = resolvedTelasPermitidas;
+        }
+        if (saved.id && Object.keys(directUpdates).length > 0) {
+          await supabase!
+            .from('usuarios_perfis')
+            .update(directUpdates)
+            .eq('id', saved.id)
+            .then(() => undefined, () => undefined);
+        }
+        const savedRole = (saved.role || 'ATENDIMENTO') as UserProfile['role'];
         return {
           id: saved.id,
           email: saved.email,
           nome: saved.nome,
           avatarUrl: saved.avatar_url || '',
-          role: (saved.role || 'ATENDIMENTO') as UserProfile['role'],
+          role: savedRole,
           unidadePadraoId: saved.unidade_padrao_id || '',
           autenticadoGoogle: user.autenticadoGoogle,
           ativo: saved.ativo !== false,
-          unidadesPermitidas: Array.isArray(saved.unidades_permitidas) ? saved.unidades_permitidas : []
+          crmHabilitado:
+            savedRole === 'CONFEITEIRO'
+              ? false
+              : saved.crm_habilitado !== undefined
+              ? Boolean(saved.crm_habilitado)
+              : resolvedCrmHabilitado,
+          unidadesPermitidas: Array.isArray(saved.unidades_permitidas) ? saved.unidades_permitidas : [],
+          telasPermitidas:
+            saved.telas_permitidas !== undefined
+              ? normalizeAllowedScreens(saved.telas_permitidas)
+              : normalizeAllowedScreens(resolvedTelasPermitidas)
         };
       }
       if (fnData && fnData.ok === false && fnData.message) {
@@ -830,7 +910,9 @@ export class SupabaseService {
       role: user.role,
       unidade_padrao_id: isUuid(user.unidadePadraoId) ? user.unidadePadraoId : null,
       ativo: user.ativo !== false,
-      unidades_permitidas: Array.isArray(user.unidadesPermitidas) ? user.unidadesPermitidas : []
+      crm_habilitado: resolvedCrmHabilitado,
+      unidades_permitidas: Array.isArray(user.unidadesPermitidas) ? user.unidadesPermitidas : [],
+      telas_permitidas: resolvedTelasPermitidas
     };
     if (!isClientGenerated && isUuid(user.id)) {
       payload.id = user.id;
@@ -839,7 +921,7 @@ export class SupabaseService {
     const { data, error } = await supabase!
       .from('usuarios_perfis')
       .upsert(payload, { onConflict: 'email' })
-      .select('id, email, nome, avatar_url, role, unidade_padrao_id, ativo, unidades_permitidas')
+      .select('id, email, nome, avatar_url, role, unidade_padrao_id, ativo, crm_habilitado, unidades_permitidas, telas_permitidas')
       .single();
 
     if (error) throw error;
@@ -867,8 +949,29 @@ export class SupabaseService {
       unidadePadraoId: data.unidade_padrao_id || '',
       autenticadoGoogle: user.autenticadoGoogle,
       ativo: data.ativo !== false,
-      unidadesPermitidas: Array.isArray(data.unidades_permitidas) ? data.unidades_permitidas : []
+      crmHabilitado:
+        data.role === 'CONFEITEIRO' ? false : data.crm_habilitado !== false,
+      unidadesPermitidas: Array.isArray(data.unidades_permitidas) ? data.unidades_permitidas : [],
+      telasPermitidas: normalizeAllowedScreens(data.telas_permitidas)
     };
+  }
+
+  static async toggleUserCrm(userId: string, crmHabilitado: boolean): Promise<void> {
+    if (!this.isConfigured() || userId.startsWith('usr-')) return;
+    try {
+      const { data: fnData, error: fnErr } = await supabase!.functions.invoke('operator-auth', {
+        body: { action: 'toggle_crm', userId, crmHabilitado }
+      });
+      if (!fnErr && fnData?.ok) return;
+    } catch {
+      // Fallback directly to usuarios_perfis (requires ADMIN RLS)
+    }
+
+    const { error } = await supabase!
+      .from('usuarios_perfis')
+      .update({ crm_habilitado: crmHabilitado })
+      .eq('id', userId);
+    if (error) throw error;
   }
 
   static async toggleUserActive(userId: string, ativo: boolean): Promise<void> {
@@ -1027,6 +1130,32 @@ export class SupabaseService {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'ordens_producao' },
+        () => {
+          onUpdate();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase!.removeChannel(channel);
+    };
+  }
+
+  static subscribeToCrm(onUpdate: () => void) {
+    if (!this.isConfigured()) return () => {};
+
+    const channel = supabase!
+      .channel('realtime_crm_channel')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'crm_leads' },
+        () => {
+          onUpdate();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'crm_interacoes' },
         () => {
           onUpdate();
         }
@@ -1739,7 +1868,10 @@ export class SupabaseService {
         produtoId: item.produtoId,
         quantidade: item.quantidade,
         observacoes: item.observacoes || null
-      }))
+      })),
+      p_campanha_codigo: order.campanhaCodigo?.trim() || null,
+      p_data_nascimento: customer.dataNascimento?.trim() || null,
+      p_aceita_campanhas: Boolean(customer.aceitaCampanhasWhatsapp)
     });
 
     if (error) throw error;
@@ -2610,5 +2742,579 @@ export class SupabaseService {
       console.warn('Erro ao gravar aviso de atividade:', err);
       return null;
     }
+  }
+
+  // ==========================================
+  // CRM (OPORTUNIDADES / FUNIL E INTERAÇÕES)
+  // ==========================================
+  static async getCrmLeads(): Promise<CrmLead[]> {
+    if (!this.isConfigured()) return [];
+    const { data, error } = await supabase!
+      .from('crm_leads')
+      .select('*')
+      .order('ultimo_contato_em', { ascending: false });
+
+    if (error) {
+      console.warn('Falha ao buscar crm_leads:', error);
+      return [];
+    }
+
+    return (data || []).map((l: any) => ({
+      id: String(l.id),
+      clienteId: l.cliente_id ? String(l.cliente_id) : undefined,
+      unidadeId: String(l.unidade_id),
+      titulo: String(l.titulo || ''),
+      clienteNome: String(l.cliente_nome || ''),
+      clienteTelefone: String(l.cliente_telefone || ''),
+      origem: (l.origem || 'WHATSAPP') as CrmLeadOrigin,
+      etapa: String(l.etapa || 'NOVO_CONTATO'),
+      valorEstimado: Number(l.valor_estimado || 0),
+      dataEvento: l.data_evento || undefined,
+      temperatura: (l.temperatura || 'MORNO') as CrmLeadTemperature,
+      motivoPerda: l.motivo_perda || undefined,
+      pedidoConvertidoId: l.pedido_convertido_id ? String(l.pedido_convertido_id) : undefined,
+      ultimoContatoEm: String(l.ultimo_contato_em || l.created_at || new Date().toISOString()),
+      responsavelNome: l.responsavel_nome || undefined,
+      observacoes: l.observacoes || undefined,
+      createdAt: String(l.created_at || new Date().toISOString()),
+      updatedAt: l.updated_at ? String(l.updated_at) : undefined,
+    }));
+  }
+
+  static async saveCrmLead(lead: CrmLead): Promise<CrmLead> {
+    if (!this.isConfigured()) return lead;
+    const isUuid = (v?: string) =>
+      Boolean(v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v));
+
+    const payload: Record<string, any> = {
+      ...(isUuid(lead.id) ? { id: lead.id } : {}),
+      cliente_id: isUuid(lead.clienteId) ? lead.clienteId : null,
+      unidade_id: lead.unidadeId,
+      titulo: lead.titulo.trim(),
+      cliente_nome: lead.clienteNome.trim(),
+      cliente_telefone: lead.clienteTelefone.trim(),
+      origem: lead.origem || 'WHATSAPP',
+      etapa: lead.etapa || 'NOVO_CONTATO',
+      valor_estimado: Math.max(0, Number(lead.valorEstimado) || 0),
+      data_evento: lead.dataEvento || null,
+      temperatura: lead.temperatura || 'MORNO',
+      motivo_perda: lead.motivoPerda || null,
+      pedido_convertido_id: isUuid(lead.pedidoConvertidoId) ? lead.pedidoConvertidoId : null,
+      ultimo_contato_em: lead.ultimoContatoEm || new Date().toISOString(),
+      responsavel_nome: lead.responsavelNome || null,
+      observacoes: lead.observacoes || null,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data, error } = await supabase!
+      .from('crm_leads')
+      .upsert(payload)
+      .select()
+      .single();
+
+    if (error) throw error;
+    return {
+      id: String(data.id),
+      clienteId: data.cliente_id ? String(data.cliente_id) : undefined,
+      unidadeId: String(data.unidade_id),
+      titulo: String(data.titulo),
+      clienteNome: String(data.cliente_nome),
+      clienteTelefone: String(data.cliente_telefone),
+      origem: (data.origem || 'WHATSAPP') as CrmLeadOrigin,
+      etapa: String(data.etapa),
+      valorEstimado: Number(data.valor_estimado || 0),
+      dataEvento: data.data_evento || undefined,
+      temperatura: (data.temperatura || 'MORNO') as CrmLeadTemperature,
+      motivoPerda: data.motivo_perda || undefined,
+      pedidoConvertidoId: data.pedido_convertido_id ? String(data.pedido_convertido_id) : undefined,
+      ultimoContatoEm: String(data.ultimo_contato_em || data.created_at),
+      responsavelNome: data.responsavel_nome || undefined,
+      observacoes: data.observacoes || undefined,
+      createdAt: String(data.created_at),
+      updatedAt: data.updated_at ? String(data.updated_at) : undefined,
+    };
+  }
+
+  static async deleteCrmLead(leadId: string): Promise<void> {
+    if (!this.isConfigured() || leadId.startsWith('lead-')) return;
+    const { error } = await supabase!.from('crm_leads').delete().eq('id', leadId);
+    if (error) throw error;
+  }
+
+  static async getCrmInteractions(): Promise<CrmInteraction[]> {
+    if (!this.isConfigured()) return [];
+    const { data, error } = await supabase!
+      .from('crm_interacoes')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.warn('Falha ao buscar crm_interacoes:', error);
+      return [];
+    }
+
+    return (data || []).map((i: any) => ({
+      id: String(i.id),
+      clienteId: String(i.cliente_id),
+      leadId: i.lead_id ? String(i.lead_id) : undefined,
+      tipo: String(i.tipo),
+      canal: String(i.canal || 'WHATSAPP'),
+      campanhaCodigo: i.campanha_codigo || undefined,
+      mensagemResumo: i.mensagem_resumo || undefined,
+      csatNota: i.csat_nota !== null && i.csat_nota !== undefined ? Number(i.csat_nota) : undefined,
+      operadorNome: String(i.operador_nome || 'Equipe'),
+      createdAt: String(i.created_at || new Date().toISOString()),
+    }));
+  }
+
+  static async saveCrmInteraction(interaction: CrmInteraction): Promise<CrmInteraction> {
+    if (!this.isConfigured()) return interaction;
+    const isUuid = (v?: string) =>
+      Boolean(v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v));
+
+    const payload: Record<string, any> = {
+      ...(isUuid(interaction.id) ? { id: interaction.id } : {}),
+      cliente_id: interaction.clienteId,
+      lead_id: isUuid(interaction.leadId) ? interaction.leadId : null,
+      tipo: interaction.tipo,
+      canal: interaction.canal || 'WHATSAPP',
+      campanha_codigo: interaction.campanhaCodigo || null,
+      mensagem_resumo: interaction.mensagemResumo || null,
+      csat_nota:
+        typeof interaction.csatNota === 'number' && interaction.csatNota >= 1 && interaction.csatNota <= 5
+          ? interaction.csatNota
+          : null,
+      operador_nome: interaction.operadorNome || 'Equipe',
+    };
+
+    const { data, error } = await supabase!
+      .from('crm_interacoes')
+      .upsert(payload)
+      .select()
+      .single();
+
+    if (error) throw error;
+    return {
+      id: String(data.id),
+      clienteId: String(data.cliente_id),
+      leadId: data.lead_id ? String(data.lead_id) : undefined,
+      tipo: String(data.tipo),
+      canal: String(data.canal || 'WHATSAPP'),
+      campanhaCodigo: data.campanha_codigo || undefined,
+      mensagemResumo: data.mensagem_resumo || undefined,
+      csatNota:
+        data.csat_nota !== null && data.csat_nota !== undefined ? Number(data.csat_nota) : undefined,
+      operadorNome: String(data.operador_nome || 'Equipe'),
+      createdAt: String(data.created_at),
+    };
+  }
+
+  static async deleteCrmInteraction(interactionId: string): Promise<void> {
+    if (!this.isConfigured() || interactionId.startsWith('crm-int-')) return;
+    const { error } = await supabase!.from('crm_interacoes').delete().eq('id', interactionId);
+    if (error) throw error;
+  }
+
+  // ==========================================
+  // CRM PROSPECTS & OUTREACH QUEUE
+  // ==========================================
+  private static mapProspectRow(row: any): CrmProspect {
+    return {
+      id: String(row.id),
+      nome: String(row.nome || ''),
+      telefone: String(row.telefone || ''),
+      telefoneNormalizado: String(row.telefone_normalizado || ''),
+      loteOrigem: String(row.lote_origem || 'Manual'),
+      status: (row.status || 'NAO_CONTATADO') as CrmProspectStatus,
+      templateId: row.template_id ? String(row.template_id) : undefined,
+      ultimoContatoEm: row.ultimo_contato_em ? String(row.ultimo_contato_em) : undefined,
+      leadConvertidoId: row.lead_convertido_id ? String(row.lead_convertido_id) : undefined,
+      clienteExistenteId: row.cliente_existente_id ? String(row.cliente_existente_id) : undefined,
+      observacoes: row.observacoes ? String(row.observacoes) : undefined,
+      criadoPor: row.criado_por ? String(row.criado_por) : undefined,
+      createdAt: String(row.created_at || new Date().toISOString()),
+      updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+    };
+  }
+
+  private static mapProspectQueueRow(row: any): CrmProspectQueueItem {
+    return {
+      id: String(row.id),
+      prospectId: String(row.prospect_id),
+      loteEnvioId: String(row.lote_envio_id || ''),
+      templateId: String(row.template_id || ''),
+      campanhaCodigo: String(row.campanha_codigo || ''),
+      mensagemRenderizada: String(row.mensagem_renderizada || ''),
+      modoEnvio: (row.modo_envio || 'ASSISTIDO') as CrmProspectQueueMode,
+      status: (row.status || 'PENDENTE') as CrmProspectQueueStatus,
+      agendadoPara: String(row.agendado_para || new Date().toISOString()),
+      enviadoEm: row.enviado_em ? String(row.enviado_em) : undefined,
+      tentativas: Number(row.tentativas || 0),
+      erroUltimo: row.erro_ultimo ? String(row.erro_ultimo) : undefined,
+      operadorNome: String(row.operador_nome || 'Equipe'),
+      anexoUrl: row.anexo_url ? String(row.anexo_url) : undefined,
+      anexoNome: row.anexo_nome ? String(row.anexo_nome) : undefined,
+      anexoMime: row.anexo_mime ? String(row.anexo_mime) : undefined,
+      createdAt: String(row.created_at || new Date().toISOString()),
+    };
+  }
+
+  static async uploadCrmProspectAttachment(file: File): Promise<CrmProspectAttachment> {
+    if (file.size > MAX_PROSPECT_ATTACHMENT_BYTES) {
+      throw new Error('O arquivo excede o limite de 15 MB.');
+    }
+    const allowedMimes = new Set([
+      'application/pdf',
+      'image/png',
+      'image/jpeg',
+      'image/webp',
+      'video/mp4',
+    ]);
+    const lowerName = file.name.toLowerCase();
+    const inferredMime =
+      file.type ||
+      (lowerName.endsWith('.pdf')
+        ? 'application/pdf'
+        : lowerName.endsWith('.png')
+        ? 'image/png'
+        : lowerName.endsWith('.webp')
+        ? 'image/webp'
+        : lowerName.endsWith('.mp4')
+        ? 'video/mp4'
+        : lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')
+        ? 'image/jpeg'
+        : '');
+
+    if (!allowedMimes.has(inferredMime)) {
+      throw new Error('Formato não suportado. Envie PDF, PNG, JPG, WebP ou MP4.');
+    }
+
+    if (!this.isConfigured()) {
+      return {
+        url: URL.createObjectURL(file),
+        nome: file.name,
+        mime: inferredMime,
+        incluirLinkNaMensagem: true,
+      };
+    }
+
+    const safeName = file.name
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9._-]+/g, '_');
+    const path = `${Date.now()}-${safeName}`;
+
+    const { error: uploadError } = await supabase!.storage
+      .from('crm-prospeccao-anexos')
+      .upload(path, file, {
+        contentType: inferredMime,
+        upsert: false,
+      });
+
+    if (uploadError) throw uploadError;
+
+    const { data } = supabase!.storage
+      .from('crm-prospeccao-anexos')
+      .getPublicUrl(path);
+
+    return {
+      url: data.publicUrl,
+      nome: file.name,
+      mime: inferredMime,
+      incluirLinkNaMensagem: true,
+    };
+  }
+
+  static async getCrmProspects(): Promise<CrmProspect[]> {
+    if (!this.isConfigured()) return [];
+    const pageSize = 1000;
+    const allRows: any[] = [];
+    let from = 0;
+
+    while (true) {
+      const { data, error } = await supabase!
+        .from('crm_prospects')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+        .range(from, from + pageSize - 1);
+
+      if (error) {
+        console.warn('Falha ao buscar crm_prospects:', error);
+        break;
+      }
+      const rows = data || [];
+      allRows.push(...rows);
+      if (rows.length < pageSize) break;
+      from += pageSize;
+    }
+
+    return allRows.map(row => this.mapProspectRow(row));
+  }
+
+  static async bulkInsertCrmProspects(
+    rows: Array<Omit<CrmProspect, 'id' | 'createdAt' | 'updatedAt'>>,
+    options?: { overwriteDuplicates?: boolean }
+  ): Promise<CrmProspect[]> {
+    if (!this.isConfigured() || rows.length === 0) return [];
+    const isUuid = (v?: string) =>
+      Boolean(v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v));
+
+    const dedupedByPhone = new Map<string, Omit<CrmProspect, 'id' | 'createdAt' | 'updatedAt'>>();
+    for (const r of rows) {
+      const key = r.telefoneNormalizado.trim();
+      if (!key) continue;
+      dedupedByPhone.set(key, r);
+    }
+    const dedupedRows = Array.from(dedupedByPhone.values());
+    if (dedupedRows.length === 0) return await this.getCrmProspects();
+
+    const chunkSize = 100;
+    for (let i = 0; i < dedupedRows.length; i += chunkSize) {
+      const chunk = dedupedRows.slice(i, i + chunkSize).map(r => ({
+        nome: r.nome.trim(),
+        telefone: r.telefone.trim(),
+        telefone_normalizado: r.telefoneNormalizado.trim(),
+        lote_origem: r.loteOrigem.trim() || 'Manual',
+        status: r.status || 'NAO_CONTATADO',
+        template_id: r.templateId || null,
+        ultimo_contato_em: r.ultimoContatoEm || null,
+        lead_convertido_id: isUuid(r.leadConvertidoId) ? r.leadConvertidoId : null,
+        cliente_existente_id: isUuid(r.clienteExistenteId) ? r.clienteExistenteId : null,
+        observacoes: r.observacoes || null,
+        criado_por: r.criadoPor || null,
+      }));
+      const { error } = await supabase!
+        .from('crm_prospects')
+        .upsert(chunk, {
+          onConflict: 'telefone_normalizado',
+          ignoreDuplicates: !options?.overwriteDuplicates,
+        });
+      if (error) throw error;
+    }
+
+    return await this.getCrmProspects();
+  }
+
+  static async saveCrmProspect(prospect: CrmProspect): Promise<CrmProspect> {
+    if (!this.isConfigured()) return prospect;
+    const isUuid = (v?: string) =>
+      Boolean(v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v));
+
+    const payload: Record<string, any> = {
+      ...(isUuid(prospect.id) ? { id: prospect.id } : {}),
+      nome: prospect.nome.trim(),
+      telefone: prospect.telefone.trim(),
+      telefone_normalizado: prospect.telefoneNormalizado.trim(),
+      lote_origem: prospect.loteOrigem.trim() || 'Manual',
+      status: prospect.status || 'NAO_CONTATADO',
+      template_id: prospect.templateId || null,
+      ultimo_contato_em: prospect.ultimoContatoEm || null,
+      lead_convertido_id: isUuid(prospect.leadConvertidoId) ? prospect.leadConvertidoId : null,
+      cliente_existente_id: isUuid(prospect.clienteExistenteId) ? prospect.clienteExistenteId : null,
+      observacoes: prospect.observacoes || null,
+      criado_por: prospect.criadoPor || null,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data, error } = await supabase!
+      .from('crm_prospects')
+      .upsert(payload)
+      .select()
+      .single();
+
+    if (error) throw error;
+    return this.mapProspectRow(data);
+  }
+
+  static async deleteCrmProspect(prospectId: string): Promise<void> {
+    if (!this.isConfigured() || prospectId.startsWith('prosp-')) return;
+    const { error } = await supabase!.from('crm_prospects').delete().eq('id', prospectId);
+    if (error) throw error;
+  }
+
+  static async bulkDeleteCrmProspects(prospectIds: string[]): Promise<void> {
+    if (!this.isConfigured()) return;
+    const validIds = prospectIds.filter(id => id && !id.startsWith('prosp-'));
+    if (validIds.length === 0) return;
+
+    const chunkSize = 100;
+    for (let i = 0; i < validIds.length; i += chunkSize) {
+      const chunk = validIds.slice(i, i + chunkSize);
+      const { error } = await supabase!.from('crm_prospects').delete().in('id', chunk);
+      if (error) throw error;
+    }
+  }
+
+  static async getCrmProspectQueue(): Promise<CrmProspectQueueItem[]> {
+    if (!this.isConfigured()) return [];
+    const pageSize = 1000;
+    const allRows: any[] = [];
+    let from = 0;
+
+    while (true) {
+      const { data, error } = await supabase!
+        .from('crm_prospeccao_fila')
+        .select('*')
+        .neq('status', 'CANCELADO')
+        .order('agendado_para', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, from + pageSize - 1);
+
+      if (error) {
+        console.warn('Falha ao buscar crm_prospeccao_fila:', error);
+        break;
+      }
+      const rows = data || [];
+      allRows.push(...rows);
+      if (rows.length < pageSize) break;
+      from += pageSize;
+    }
+
+    return allRows.map(row => this.mapProspectQueueRow(row));
+  }
+
+  static async enqueueCrmProspectBatch(
+    items: Array<Omit<CrmProspectQueueItem, 'id' | 'createdAt'>>
+  ): Promise<CrmProspectQueueItem[]> {
+    if (!this.isConfigured() || items.length === 0) return [];
+    const chunkSize = 100;
+    const inserted: CrmProspectQueueItem[] = [];
+
+    for (let i = 0; i < items.length; i += chunkSize) {
+      const chunk = items.slice(i, i + chunkSize).map(item => ({
+        prospect_id: item.prospectId,
+        lote_envio_id: item.loteEnvioId,
+        template_id: item.templateId,
+        campanha_codigo: item.campanhaCodigo,
+        mensagem_renderizada: item.mensagemRenderizada,
+        modo_envio: item.modoEnvio || 'ASSISTIDO',
+        status: item.status || 'PENDENTE',
+        agendado_para: item.agendadoPara,
+        enviado_em: item.enviadoEm || null,
+        tentativas: item.tentativas || 0,
+        erro_ultimo: item.erroUltimo || null,
+        operador_nome: item.operadorNome || 'Equipe',
+        anexo_url: item.anexoUrl || null,
+        anexo_nome: item.anexoNome || null,
+        anexo_mime: item.anexoMime || null,
+      }));
+      const { data, error } = await supabase!
+        .from('crm_prospeccao_fila')
+        .insert(chunk)
+        .select();
+      if (error) throw error;
+      for (const row of data || []) {
+        inserted.push(this.mapProspectQueueRow(row));
+      }
+    }
+
+    return inserted;
+  }
+
+  static async updateCrmProspectQueueItem(item: CrmProspectQueueItem): Promise<CrmProspectQueueItem> {
+    if (!this.isConfigured() || item.id.startsWith('pfila-')) return item;
+    const { data, error } = await supabase!
+      .from('crm_prospeccao_fila')
+      .update({
+        agendado_para: item.agendadoPara,
+        template_id: item.templateId,
+        campanha_codigo: item.campanhaCodigo,
+        mensagem_renderizada: item.mensagemRenderizada,
+        status: item.status,
+        enviado_em: item.enviadoEm || null,
+        tentativas: item.tentativas,
+        erro_ultimo: item.erroUltimo || null,
+        anexo_url: item.anexoUrl || null,
+        anexo_nome: item.anexoNome || null,
+        anexo_mime: item.anexoMime || null,
+      })
+      .eq('id', item.id)
+      .select()
+      .single();
+
+    if (error) throw error;
+    return this.mapProspectQueueRow(data);
+  }
+
+  static async bulkUpdateCrmProspectQueueStatus(
+    ids: string[],
+    status: CrmProspectQueueStatus
+  ): Promise<void> {
+    if (!this.isConfigured()) return;
+    const validIds = ids.filter(id => !id.startsWith('pfila-'));
+    if (validIds.length === 0) return;
+
+    const chunkSize = 100;
+    for (let i = 0; i < validIds.length; i += chunkSize) {
+      const chunk = validIds.slice(i, i + chunkSize);
+      const { error } = await supabase!
+        .from('crm_prospeccao_fila')
+        .update({ status })
+        .in('id', chunk);
+      if (error) throw error;
+    }
+  }
+
+  static async deleteCrmProspectQueueItems(ids: string[]): Promise<void> {
+    if (!this.isConfigured()) return;
+    const validIds = ids.filter(id => id && !id.startsWith('pfila-'));
+    if (validIds.length === 0) return;
+
+    const chunkSize = 100;
+    for (let i = 0; i < validIds.length; i += chunkSize) {
+      const chunk = validIds.slice(i, i + chunkSize);
+      const { error } = await supabase!
+        .from('crm_prospeccao_fila')
+        .delete()
+        .in('id', chunk);
+      if (error) throw error;
+    }
+  }
+
+  static async returnLeadToProspecting(
+    leadId: string,
+    adminEmail: string,
+    adminPin: string
+  ): Promise<string> {
+    if (!this.isConfigured()) return leadId;
+    const { data, error } = await supabase!.rpc('devolver_lead_para_prospeccao', {
+      p_lead_id: leadId,
+      p_admin_email: adminEmail.trim().toLowerCase(),
+      p_admin_pin: adminPin.trim(),
+    });
+    if (error) {
+      throw new Error(error.message || 'Falha ao devolver oportunidade para Prospecção.');
+    }
+    return String(data || '');
+  }
+
+  static async getRawTableForBackup(tableName: string): Promise<Array<Record<string, unknown>>> {
+    if (!this.isConfigured()) return [];
+    const pageSize = 1000;
+    const allRows: Array<Record<string, unknown>> = [];
+    let from = 0;
+
+    try {
+      while (true) {
+        const { data, error } = await supabase!
+          .from(tableName)
+          .select('*')
+          .range(from, from + pageSize - 1);
+
+        if (error) {
+          console.warn(`Aviso ao ler tabela ${tableName} para backup:`, error);
+          break;
+        }
+        const batch = (data || []) as Array<Record<string, unknown>>;
+        allRows.push(...batch);
+        if (batch.length < pageSize) break;
+        from += pageSize;
+      }
+    } catch (err) {
+      console.warn(`Erro ao ler tabela ${tableName} para backup:`, err);
+    }
+
+    return allRows;
   }
 }

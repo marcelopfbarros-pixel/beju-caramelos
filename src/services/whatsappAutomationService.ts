@@ -10,7 +10,10 @@ import {
 import { extractOrderTxid, generatePixBrCode } from '../utils/pixBrCode';
 import { matchDeliveryFeeZone } from '../utils/deliveryFeeZones';
 
+export type WhatsAppOpenMode = 'APP' | 'WEB';
+
 export interface WhatsAppAutomationSettings {
+  openMode: WhatsAppOpenMode;
   autoPromptOnStatusChange: boolean;
   includeTrackingLink: boolean;
   enableDynamicPixQrCode: boolean;
@@ -81,6 +84,7 @@ export const DEFAULT_WHATSAPP_TEMPLATES: Record<OrderStatus, string> = {
 };
 
 export const DEFAULT_AUTOMATION_SETTINGS: WhatsAppAutomationSettings = {
+  openMode: 'APP',
   autoPromptOnStatusChange: true,
   includeTrackingLink: false,
   enableDynamicPixQrCode: false,
@@ -136,6 +140,7 @@ export function getWhatsAppAutomationSettings(): WhatsAppAutomationSettings {
     return {
       ...DEFAULT_AUTOMATION_SETTINGS,
       ...parsed,
+      openMode: parsed.openMode === 'WEB' ? 'WEB' : 'APP',
       includeTrackingLink: Boolean(parsed.includeTrackingLink),
       enableDynamicPixQrCode: Boolean(parsed.enableDynamicPixQrCode),
       deliveryFeeMode: parsed.deliveryFeeMode === 'BAIRRO' ? 'BAIRRO' : 'DISTANCIA',
@@ -621,6 +626,61 @@ export function formatStatusNotificationMessage(
   return message;
 }
 
+export function buildWhatsAppUrl(
+  phone?: string,
+  message?: string,
+  openMode?: WhatsAppOpenMode
+): string {
+  const mode: WhatsAppOpenMode =
+    openMode || getWhatsAppAutomationSettings().openMode || 'APP';
+  const cleanPhone = phone ? normalizePhoneForWhatsApp(phone) : '';
+  const hasMessage = typeof message === 'string' && message.length > 0;
+
+  if (mode === 'APP') {
+    const queryParts: string[] = [];
+    if (cleanPhone) queryParts.push(`phone=${cleanPhone}`);
+    if (hasMessage) queryParts.push(`text=${encodeURIComponent(message as string)}`);
+    return queryParts.length > 0
+      ? `whatsapp://send?${queryParts.join('&')}`
+      : 'whatsapp://send';
+  }
+
+  if (cleanPhone && hasMessage) {
+    return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message as string)}`;
+  }
+  if (cleanPhone) {
+    return `https://wa.me/${cleanPhone}`;
+  }
+  if (hasMessage) {
+    return `https://wa.me/?text=${encodeURIComponent(message as string)}`;
+  }
+  return 'https://wa.me/';
+}
+
+export function openWhatsAppUrl(
+  phone?: string,
+  message?: string,
+  openMode?: WhatsAppOpenMode
+): string {
+  const mode: WhatsAppOpenMode =
+    openMode || getWhatsAppAutomationSettings().openMode || 'APP';
+  const url = buildWhatsAppUrl(phone, message, mode);
+  if (typeof window === 'undefined') return url;
+
+  if (mode === 'APP' && typeof document !== 'undefined' && document.body) {
+    const link = document.createElement('a');
+    link.href = url;
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return url;
+  }
+
+  window.open(url, '_blank', 'noopener,noreferrer');
+  return url;
+}
+
 export async function dispatchWhatsAppMessage(
   phone: string,
   message: string,
@@ -657,10 +717,7 @@ export async function dispatchWhatsAppMessage(
     }
   }
 
-  const waUrl = cleanPhone
-    ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`
-    : `https://wa.me/?text=${encodeURIComponent(message)}`;
-  window.open(waUrl, '_blank', 'noopener,noreferrer');
+  openWhatsAppUrl(phone, message, cfg.openMode);
   return { sentViaApi: false };
 }
 

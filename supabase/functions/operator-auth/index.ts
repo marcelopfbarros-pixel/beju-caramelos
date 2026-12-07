@@ -127,17 +127,58 @@ Deno.serve(async (req: Request) => {
       if (!isAdmin && !isSelf) return json({ ok: false, message: "Permissão negada." }, 403, h);
 
       const roles = new Set(["ADMIN", "GERENTE", "ATENDIMENTO", "CONFEITEIRO"]);
+      const resolvedRole = roles.has(u.role) ? u.role : "ATENDIMENTO";
+      const resolvedAtivo = u.ativo !== false;
+      const resolvedCrmHabilitado =
+        resolvedRole === "CONFEITEIRO" ? false : u.crmHabilitado !== false;
+
+      if (isAdmin) {
+        const { data: existingTarget } = await admin
+          .from("usuarios_perfis")
+          .select("id, role, ativo, crm_habilitado")
+          .ilike("email", email)
+          .maybeSingle();
+        if (
+          existingTarget &&
+          existingTarget.role === "ADMIN" &&
+          existingTarget.ativo === true &&
+          existingTarget.crm_habilitado === true &&
+          (resolvedRole !== "ADMIN" || !resolvedAtivo || !resolvedCrmHabilitado)
+        ) {
+          const { count } = await admin
+            .from("usuarios_perfis")
+            .select("id", { count: "exact", head: true })
+            .eq("role", "ADMIN")
+            .eq("ativo", true)
+            .eq("crm_habilitado", true)
+            .neq("id", existingTarget.id);
+          if (!count || count < 1) {
+            return json({ ok: false, message: "Pelo menos um administrador ativo deve manter acesso ao CRM." }, 400, h);
+          }
+        }
+      }
+
+      const VALID_SCREENS = new Set([
+        "pedidos", "producao", "estoque", "entregas", "financeiro",
+        "clientes", "produtos", "lojas", "configuracoes", "painel",
+      ]);
+      const resolvedTelasPermitidas = Array.isArray(u.telasPermitidas)
+        ? Array.from(new Set(u.telasPermitidas.filter((s: unknown) => typeof s === "string" && VALID_SCREENS.has(s))))
+        : null;
+
       const payload = isAdmin ? {
         email, nome: nome.slice(0, 100), avatar_url: u.avatarUrl || null,
-        role: roles.has(u.role) ? u.role : "ATENDIMENTO",
+        role: resolvedRole,
         unidade_padrao_id: UUID_RE.test(u.unidadePadraoId || "") ? u.unidadePadraoId : null,
-        ativo: u.ativo !== false,
+        ativo: resolvedAtivo,
+        crm_habilitado: resolvedCrmHabilitado,
         unidades_permitidas: Array.isArray(u.unidadesPermitidas) ? u.unidadesPermitidas : [],
+        telas_permitidas: resolvedTelasPermitidas,
       } : { email: caller.email, nome: nome.slice(0, 100), avatar_url: u.avatarUrl || null };
 
       const { data: saved, error: sErr } = await admin
         .from("usuarios_perfis").upsert(payload, { onConflict: "email" })
-        .select("id, email, nome, avatar_url, role, unidade_padrao_id, ativo, unidades_permitidas").single();
+        .select("id, email, nome, avatar_url, role, unidade_padrao_id, ativo, crm_habilitado, unidades_permitidas, telas_permitidas").single();
       if (sErr || !saved) return json({ ok: false, message: "Falha ao salvar usuário." }, 400, h);
 
       const { data: existingAuthId } = await admin.rpc("internal_get_operator_auth_user_id", { p_usuario_id: saved.id });
@@ -169,6 +210,40 @@ Deno.serve(async (req: Request) => {
         if (!ativo) await admin.auth.admin.signOut(authId as string).catch(() => {});
       }
       return json({ ok: true }, 200, h);
+    }
+
+    if (action === "toggle_crm") {
+      if (caller.role !== "ADMIN") return json({ ok: false, message: "Apenas ADMIN." }, 403, h);
+      const userId = typeof body?.userId === "string" ? body.userId : "";
+      const crmHabilitado = Boolean(body?.crmHabilitado);
+      if (!UUID_RE.test(userId)) return json({ ok: false, message: "ID inválido." }, 400, h);
+      const { data: targetUser } = await admin
+        .from("usuarios_perfis")
+        .select("id, role, ativo, crm_habilitado")
+        .eq("id", userId)
+        .maybeSingle();
+      if (!targetUser) return json({ ok: false, message: "Usuário não encontrado." }, 404, h);
+      const nextValue = targetUser.role === "CONFEITEIRO" ? false : crmHabilitado;
+      if (
+        targetUser.role === "ADMIN" &&
+        targetUser.ativo === true &&
+        targetUser.crm_habilitado === true &&
+        !nextValue
+      ) {
+        const { count } = await admin
+          .from("usuarios_perfis")
+          .select("id", { count: "exact", head: true })
+          .eq("role", "ADMIN")
+          .eq("ativo", true)
+          .eq("crm_habilitado", true)
+          .neq("id", userId);
+        if (!count || count < 1) {
+          return json({ ok: false, message: "Pelo menos um administrador ativo deve manter acesso ao CRM." }, 400, h);
+        }
+      }
+      const { error: crmErr } = await admin.from("usuarios_perfis").update({ crm_habilitado: nextValue }).eq("id", userId);
+      if (crmErr) return json({ ok: false, message: "Falha ao atualizar acesso ao CRM." }, 400, h);
+      return json({ ok: true, crm_habilitado: nextValue }, 200, h);
     }
 
     return json({ ok: false, message: "Ação inválida." }, 400, h);
