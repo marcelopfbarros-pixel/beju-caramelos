@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { normalizeSearchText } from '../utils/textSearch';
 import {
   FinancialPaymentCategory,
   FinancialPaymentChannel,
@@ -527,7 +528,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
   );
 
   const filteredRows = useMemo(() => {
-    const term = searchTerm.trim().toLowerCase();
+    const term = normalizeSearchText(searchTerm).trim();
 
     return scopedEligibleOrders
       .map(order => ({
@@ -577,12 +578,12 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
               totalRaw.includes(normalizedValueTerm));
 
           const matchesSearch =
-            order.numeroPedido.toLowerCase().includes(term) ||
-            order.clienteNome.toLowerCase().includes(term) ||
-            (order.clienteTelefone || '').toLowerCase().includes(term) ||
-            (record?.meioPagamentoNome || '').toLowerCase().includes(term) ||
-            (record?.referenciaExtrato || '').toLowerCase().includes(term) ||
-            (record?.nfObservacoes || '').toLowerCase().includes(term) ||
+            normalizeSearchText(order.numeroPedido).includes(term) ||
+            normalizeSearchText(order.clienteNome).includes(term) ||
+            normalizeSearchText(order.clienteTelefone).includes(term) ||
+            normalizeSearchText(record?.meioPagamentoNome).includes(term) ||
+            normalizeSearchText(record?.referenciaExtrato).includes(term) ||
+            normalizeSearchText(record?.nfObservacoes).includes(term) ||
             matchesOrderValue;
           if (!matchesSearch) return false;
         }

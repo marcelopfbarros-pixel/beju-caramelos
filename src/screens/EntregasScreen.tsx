@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { normalizeSearchText } from '../utils/textSearch';
 import { Order, OrderStatus, Product, StoreUnit, Customer, StockItem } from '../types';
 import { ORDER_CARD_STATUS_STYLES } from '../utils/orderStatusStyles';
 import { formatDeliveryTimeRange } from '../utils/deliveryTimeRange';
@@ -143,14 +144,14 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
       } else if (dateFilterMode === 'DATA') {
         if (orderDate !== customDate) return false;
       }
-      const term = searchTerm.trim().toLowerCase();
+      const term = normalizeSearchText(searchTerm).trim();
       if (term) {
         const match =
-          o.numeroPedido.toLowerCase().includes(term) ||
-          o.clienteNome.toLowerCase().includes(term) ||
-          o.clienteTelefone.toLowerCase().includes(term) ||
-          (o.enderecoEntrega || '').toLowerCase().includes(term) ||
-          getDeliveryDetail(o).toLowerCase().includes(term);
+          normalizeSearchText(o.numeroPedido).includes(term) ||
+          normalizeSearchText(o.clienteNome).includes(term) ||
+          normalizeSearchText(o.clienteTelefone).includes(term) ||
+          normalizeSearchText(o.enderecoEntrega).includes(term) ||
+          normalizeSearchText(getDeliveryDetail(o)).includes(term);
         if (!match) return false;
       }
       return true;

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { normalizeSearchText } from '../utils/textSearch';
 import { HybridFilterSort } from '../components/HybridFilterSort';
 import { ColumnFilterSortHeader } from '../components/ColumnFilterSortHeader';
 import { CurrencyInput, formatCurrencyBR } from '../components/CurrencyInput';
@@ -554,10 +555,12 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
         return getEffectivePaymentStatus(o) === paymentStatusFilter;
       })();
 
+      const normalizedSearch = normalizeSearchText(searchTerm).trim();
       const searchDigits = searchTerm.replace(/\D/g, '');
       const matchesSearch =
-        o.numeroPedido.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        o.clienteNome.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        !normalizedSearch ||
+        normalizeSearchText(o.numeroPedido).includes(normalizedSearch) ||
+        normalizeSearchText(o.clienteNome).includes(normalizedSearch) ||
         o.clienteTelefone.includes(searchTerm) ||
         (searchDigits.length >= 3 &&
           o.clienteTelefone.replace(/\D/g, '').includes(searchDigits));
@@ -2941,11 +2944,11 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                       inputClassName="w-full bg-white border border-slate-300 rounded-lg pl-8 pr-8 py-1.5 sm:py-2 focus:outline-none focus:border-brand-500 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                     />
                     {!isCanceledOrderModal && showCustomerSuggestions && (() => {
-                      const query = (editingOrder.clienteNome || '').trim().toLowerCase();
+                      const query = normalizeSearchText(editingOrder.clienteNome).trim();
                       const rawQuery = (editingOrder.clienteNome || '').trim();
                       const matched = customers.filter(c =>
                         !query ||
-                        c.nome.toLowerCase().includes(query) ||
+                        normalizeSearchText(c.nome).includes(query) ||
                         c.telefone.includes(rawQuery)
                       );
                       if (matched.length === 0) return null;

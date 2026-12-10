@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { normalizeSearchText } from '../utils/textSearch';
 import {
   CrmInteraction,
   CrmLead,
@@ -473,13 +474,15 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
   };
 
   const filtered = useMemo(() => {
+    const normalizedSearch = normalizeSearchText(searchTerm).trim();
     return customers
       .filter(c => {
         const matchSearch =
-          c.nome.toLowerCase().includes(searchTerm.toLowerCase()) ||
+          !normalizedSearch ||
+          normalizeSearchText(c.nome).includes(normalizedSearch) ||
           c.telefone.includes(searchTerm) ||
           (c.cep || '').includes(searchTerm) ||
-          c.endereco.toLowerCase().includes(searchTerm.toLowerCase());
+          normalizeSearchText(c.endereco).includes(normalizedSearch);
         if (!matchSearch) return false;
         const openCount = getOpenOrdersCount(c);
         const totalCount = customerStatsById.get(c.id)?.orderCount || 0;

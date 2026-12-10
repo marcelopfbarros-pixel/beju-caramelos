@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { normalizeSearchText } from '../utils/textSearch';
 import {
   CrmProspect,
   CrmProspectAttachment,
@@ -364,13 +365,13 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
   const matchesSearchAndLote = (p?: CrmProspect): boolean => {
     if (!p) return false;
     if (loteFilter !== 'TODOS' && p.loteOrigem !== loteFilter) return false;
-    const q = searchTerm.trim().toLowerCase();
+    const q = normalizeSearchText(searchTerm).trim();
     if (!q) return true;
     return (
-      p.nome.toLowerCase().includes(q) ||
-      p.telefone.toLowerCase().includes(q) ||
-      p.loteOrigem.toLowerCase().includes(q) ||
-      (p.observacoes || '').toLowerCase().includes(q)
+      normalizeSearchText(p.nome).includes(q) ||
+      normalizeSearchText(p.telefone).includes(q) ||
+      normalizeSearchText(p.loteOrigem).includes(q) ||
+      normalizeSearchText(p.observacoes).includes(q)
     );
   };
 

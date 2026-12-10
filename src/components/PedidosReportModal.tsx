@@ -100,7 +100,8 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
   const [groupBy, setGroupBy] = useState<PedidosReportGroupBy>('dataEntrega');
   const [deliveryStartDate, setDeliveryStartDate] = useState<string>('');
   const [deliveryEndDate, setDeliveryEndDate] = useState<string>('');
-  const [unitFilter, setUnitFilter] = useState<string>('TODAS');
+  const [originUnitFilter, setOriginUnitFilter] = useState<string>('TODAS');
+  const [pickupUnitFilter, setPickupUnitFilter] = useState<string>('TODAS');
   const [modalityFilter, setModalityFilter] = useState<'TODAS' | 'DELIVERY' | 'RETIRADA'>('TODAS');
   const [sortBy, setSortBy] = useState<PedidosReportSortBy>('dataEntrega');
   const [sortDirection, setSortDirection] = useState<PedidosReportSortDirection>('asc');
@@ -137,7 +138,8 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
       return;
     }
     setScope(hasActiveFilterDiff ? 'filtered' : 'all');
-    setUnitFilter('TODAS');
+    setOriginUnitFilter('TODAS');
+    setPickupUnitFilter('TODAS');
     setModalityFilter('TODAS');
     setStep('config');
   }, [isOpen, hasActiveFilterDiff, clearPreviewArtifacts]);
@@ -157,19 +159,22 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
 
   const targetOrders = useMemo(() => {
     return baseOrders.filter(o => {
-      if (
-        unitFilter !== 'TODAS' &&
-        o.unidadeOrigemId !== unitFilter &&
-        o.unidadeRetiradaId !== unitFilter
-      ) {
+      if (originUnitFilter !== 'TODAS' && o.unidadeOrigemId !== originUnitFilter) {
         return false;
+      }
+      if (pickupUnitFilter !== 'TODAS') {
+        const effectivePickupUnitId =
+          o.unidadeRetiradaId || (o.tipoEntrega === 'RETIRADA' ? o.unidadeOrigemId : null);
+        if (effectivePickupUnitId !== pickupUnitFilter) {
+          return false;
+        }
       }
       if (modalityFilter !== 'TODAS' && o.tipoEntrega !== modalityFilter) {
         return false;
       }
       return true;
     });
-  }, [baseOrders, unitFilter, modalityFilter]);
+  }, [baseOrders, originUnitFilter, pickupUnitFilter, modalityFilter]);
 
   const reportConfig: PedidosReportConfig = useMemo(
     () => ({
@@ -200,10 +205,18 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
       scope === 'all' || activeUnitId === 'all'
         ? 'Todas as Unidades'
         : units.find(u => u.id === activeUnitId)?.nome || 'Unidade';
-    const unitLabel =
-      unitFilter !== 'TODAS'
-        ? units.find(u => u.id === unitFilter)?.nome || 'Unidade'
-        : baseUnitLabel;
+    const unitFilterParts: string[] = [];
+    if (originUnitFilter !== 'TODAS') {
+      unitFilterParts.push(
+        `Origem: ${units.find(u => u.id === originUnitFilter)?.nome || 'Unidade'}`
+      );
+    }
+    if (pickupUnitFilter !== 'TODAS') {
+      unitFilterParts.push(
+        `Retirada: ${units.find(u => u.id === pickupUnitFilter)?.nome || 'Unidade'}`
+      );
+    }
+    const unitLabel = unitFilterParts.length > 0 ? unitFilterParts.join(' • ') : baseUnitLabel;
     const modalitySuffix =
       modalityFilter === 'DELIVERY'
         ? ' (Entrega)'
@@ -234,7 +247,8 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
     isOpen,
     scope,
     activeUnitId,
-    unitFilter,
+    originUnitFilter,
+    pickupUnitFilter,
     modalityFilter,
     units,
     statusFilter,
@@ -249,14 +263,16 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
   const hasClearableFilters = Boolean(
     deliveryStartDate ||
       deliveryEndDate ||
-      unitFilter !== 'TODAS' ||
+      originUnitFilter !== 'TODAS' ||
+      pickupUnitFilter !== 'TODAS' ||
       modalityFilter !== 'TODAS'
   );
 
   const handleClearFilters = () => {
     setDeliveryStartDate('');
     setDeliveryEndDate('');
-    setUnitFilter('TODAS');
+    setOriginUnitFilter('TODAS');
+    setPickupUnitFilter('TODAS');
     setModalityFilter('TODAS');
   };
 
@@ -733,17 +749,42 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
               )}
             </div>
 
-            {/* Unidade + Modalidade */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2.5 border-t border-slate-100">
+            {/* Unidade de Origem + Unidade de Retirada + Modalidade */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2.5 border-t border-slate-100">
               <div>
                 <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                  Unidade
+                  Unidade de Origem
                 </span>
                 <div className="relative">
                   <select
-                    aria-label="Filtrar por unidade"
-                    value={unitFilter}
-                    onChange={e => setUnitFilter(e.target.value)}
+                    aria-label="Filtrar por unidade de origem"
+                    value={originUnitFilter}
+                    onChange={e => setOriginUnitFilter(e.target.value)}
+                    className="w-full h-9 appearance-none bg-white border border-slate-300 rounded-lg pl-3 pr-8 text-xs font-semibold text-slate-800 outline-none focus:border-brand-500 cursor-pointer"
+                  >
+                    <option value="TODAS">Todas as Unidades</option>
+                    {units.map(u => (
+                      <option key={u.id} value={u.id}>
+                        {u.nome}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown
+                    className="w-4 h-4 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                  Unidade de Retirada
+                </span>
+                <div className="relative">
+                  <select
+                    aria-label="Filtrar por unidade de retirada"
+                    value={pickupUnitFilter}
+                    onChange={e => setPickupUnitFilter(e.target.value)}
                     className="w-full h-9 appearance-none bg-white border border-slate-300 rounded-lg pl-3 pr-8 text-xs font-semibold text-slate-800 outline-none focus:border-brand-500 cursor-pointer"
                   >
                     <option value="TODAS">Todas as Unidades</option>
