@@ -9,7 +9,7 @@ import {
   ProductionShift, 
   ProductionStatus 
 } from '../types';
-import { ChefHat, Clock, Download, ArrowRight, ChevronRight, ChevronDown, Plus, X, Save, Trash2, Printer, LayoutGrid, Table as TableIcon, Layers, Filter, Calendar, RotateCcw } from 'lucide-react';
+import { ChefHat, Download, ChevronRight, ChevronDown, Plus, X, Save, Trash2, Printer, LayoutGrid, Table as TableIcon, Layers, Filter, Calendar, RotateCcw } from 'lucide-react';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
 import { ColumnFilterSortHeader } from '../components/ColumnFilterSortHeader';
@@ -550,12 +550,6 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
     }
   };
 
-  const handleAdvanceStatus = (targetItem: ConsolidatedProductionItem) => {
-    const idx = STAGE_FLOW.indexOf(targetItem.status);
-    const nextStatus = STAGE_FLOW[(idx + 1) % STAGE_FLOW.length];
-    handleChangeStage(targetItem, nextStatus);
-  };
-
   const handleAddManualItem = () => {
     if (!manualProdId || manualQty <= 0) return;
     setManualItems(prev => {
@@ -662,12 +656,6 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
         </select>
       </div>
     );
-  };
-
-  const shiftLabels: Record<ProductionShift, string> = {
-    MANHA: 'Manhã (até 11h59)',
-    TARDE: 'Tarde (12h–17h59)',
-    NOITE: 'Noite (18h+)'
   };
 
   const totalUnitsToProduce = productionList

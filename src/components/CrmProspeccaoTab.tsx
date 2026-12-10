@@ -7,6 +7,7 @@ import {
   CrmProspectStatus,
   CrmProspectTemplate,
   CrmProspeccaoConfig,
+  Customer,
   UserProfile,
 } from '../types';
 import {
@@ -26,12 +27,13 @@ import {
   triggerAttachmentDownload,
 } from '../utils/prospectAttachment';
 import { buildProspectSchedule, ProspectScheduleMode, ScheduledProspectDraft } from '../utils/prospectScheduler';
+import { analyzeExistingProspectsQuality } from '../utils/prospectParser';
+import { LimparProspectsModal } from './LimparProspectsModal';
 import { SearchInput } from './SearchInput';
 import {
   ArrowLeft,
   ArrowRight,
   Bell,
-  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -46,6 +48,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Sparkles,
   Trash2,
   UserPlus,
   X,
@@ -54,6 +57,7 @@ import {
 interface CrmProspeccaoTabProps {
   prospects: CrmProspect[];
   queueItems: CrmProspectQueueItem[];
+  customers?: Customer[];
   config: CrmProspeccaoConfig;
   userProfile: UserProfile;
   viewMode: 'BOARD' | 'CARDS' | 'TABLE';
@@ -61,6 +65,7 @@ interface CrmProspeccaoTabProps {
   onSaveProspect: (prospect: CrmProspect) => Promise<CrmProspect | void> | CrmProspect | void;
   onDeleteProspect: (prospectId: string) => Promise<void> | void;
   onBulkDeleteProspects?: (prospectIds: string[]) => Promise<void> | void;
+  onNormalizeProspects?: (updatedProspects: CrmProspect[]) => Promise<void> | void;
   onEnqueueBatch: (
     items: Array<Omit<CrmProspectQueueItem, 'id' | 'createdAt'>>,
     updatedProspects: CrmProspect[]
@@ -73,15 +78,7 @@ interface CrmProspeccaoTabProps {
 
 type KanbanStage = 'AGUARDANDO' | 'FILA' | 'CONTACTADOS';
 type ContactedStatusKey = 'CONTATADO' | 'RESPONDEU' | 'PROMOVIDO' | 'NAO_CONTATAR';
-
-const STATUS_META: Record<CrmProspectStatus, { label: string; cls: string }> = {
-  NAO_CONTATADO: { label: 'Não Contatado', cls: 'bg-slate-100 text-slate-700 border-slate-300' },
-  AGENDADO: { label: 'Agendado', cls: 'bg-sky-100 text-sky-800 border-sky-200' },
-  CONTATADO: { label: 'Contatado', cls: 'bg-amber-100 text-amber-800 border-amber-200' },
-  RESPONDEU: { label: 'Respondeu', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
-  PROMOVIDO: { label: 'No Funil', cls: 'bg-purple-100 text-purple-800 border-purple-200' },
-  NAO_CONTATAR: { label: 'Não Contatar', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
-};
+type ContactedFilterOption = 'TODOS' | 'CONTATADO' | 'RESPONDEU' | 'NAO_CONTATAR';
 
 const CONTACTED_STATUS_META: Record<
   ContactedStatusKey,
@@ -139,6 +136,7 @@ function isContactedStatusKey(status: CrmProspectStatus): status is ContactedSta
 export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
   prospects,
   queueItems,
+  customers = [],
   config,
   userProfile,
   viewMode,
@@ -146,6 +144,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
   onSaveProspect,
   onDeleteProspect,
   onBulkDeleteProspects,
+  onNormalizeProspects,
   onEnqueueBatch,
   onUpdateQueueItem,
   onBulkUpdateQueueStatus,
@@ -155,7 +154,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
   const [loteFilter, setLoteFilter] = useState<string>('TODOS');
   const [searchTerm, setSearchTerm] = useState('');
   const [batchTemplateChoice, setBatchTemplateChoice] = useState<string>('ROTATE');
-  const [contactedStatusFilter, setContactedStatusFilter] = useState<'TODOS' | ContactedStatusKey>('TODOS');
+  const [contactedStatusFilter, setContactedStatusFilter] = useState<ContactedFilterOption>('TODOS');
 
   // Independent selections per Kanban column
   const [selectedAguardandoIds, setSelectedAguardandoIds] = useState<Set<string>>(() => new Set());
@@ -168,6 +167,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
   const [flatPage, setFlatPage] = useState(1);
 
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [isCleanupModalOpen, setIsCleanupModalOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Clickable status popover & drag-and-drop states
@@ -246,6 +246,51 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
     [config.templates]
   );
   const usableTemplates = activeTemplates.length > 0 ? activeTemplates : config.templates;
+
+  const templateById = useMemo(
+    () => new Map(config.templates.map(t => [t.id, t])),
+    [config.templates]
+  );
+
+  const selectableTemplates = useMemo(() => {
+    const usedIds = new Set<string>();
+    for (const p of prospects) {
+      if (p.templateId) usedIds.add(p.templateId);
+    }
+    for (const q of queueItems) {
+      if (q.templateId) usedIds.add(q.templateId);
+    }
+    const usableIdSet = new Set(usableTemplates.map(t => t.id));
+    const historical = config.templates.filter(t => !usableIdSet.has(t.id) && usedIds.has(t.id));
+    return [...usableTemplates, ...historical];
+  }, [usableTemplates, config.templates, prospects, queueItems]);
+
+  const latestQueueTemplateByProspectId = useMemo(() => {
+    const map = new Map<string, string>();
+    const sorted = [...queueItems].sort((a, b) => {
+      const ta = new Date(a.enviadoEm || a.agendadoPara || a.createdAt || 0).getTime();
+      const tb = new Date(b.enviadoEm || b.agendadoPara || b.createdAt || 0).getTime();
+      return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+    });
+    for (const q of sorted) {
+      if (q.templateId && !map.has(q.prospectId)) {
+        map.set(q.prospectId, q.templateId);
+      }
+    }
+    return map;
+  }, [queueItems]);
+
+  const selectedTemplate =
+    batchTemplateChoice !== 'ROTATE' ? templateById.get(batchTemplateChoice) : undefined;
+
+  const matchesSelectedModelo = (templateId?: string, campanhaCodigo?: string): boolean => {
+    if (batchTemplateChoice === 'ROTATE') return true;
+    if (templateId === batchTemplateChoice) return true;
+    if (selectedTemplate && campanhaCodigo && campanhaCodigo === selectedTemplate.campanhaCodigo) {
+      return true;
+    }
+    return false;
+  };
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 15000);
@@ -344,12 +389,13 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
         if (item.status !== 'PENDENTE' && item.status !== 'PRONTO' && item.status !== 'PAUSADO') {
           return false;
         }
+        if (!matchesSelectedModelo(item.templateId, item.campanhaCodigo)) return false;
         const prospect = prospectById.get(item.prospectId);
         return matchesSearchAndLote(prospect);
       })
       .sort((a, b) => new Date(a.agendadoPara).getTime() - new Date(b.agendadoPara).getTime());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleQueueItems, prospectById, loteFilter, searchTerm]);
+  }, [visibleQueueItems, prospectById, loteFilter, searchTerm, batchTemplateChoice, selectedTemplate]);
 
   const pendingFilaIds = useMemo(
     () =>
@@ -369,14 +415,18 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
   // Column 3: Contactados
   const allContactedProspects = useMemo(() => {
     return prospects
-      .filter(p => isContactedStatusKey(p.status) && matchesSearchAndLote(p))
+      .filter(p => {
+        if (!isContactedStatusKey(p.status) || !matchesSearchAndLote(p)) return false;
+        const resolvedTplId = p.templateId || latestQueueTemplateByProspectId.get(p.id);
+        return matchesSelectedModelo(resolvedTplId);
+      })
       .sort((a, b) => {
         const ta = new Date(a.ultimoContatoEm || a.updatedAt).getTime();
         const tb = new Date(b.ultimoContatoEm || b.updatedAt).getTime();
         return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prospects, loteFilter, searchTerm]);
+  }, [prospects, loteFilter, searchTerm, batchTemplateChoice, selectedTemplate, latestQueueTemplateByProspectId]);
 
   const filteredContactedProspects = useMemo(() => {
     if (contactedStatusFilter === 'TODOS') return allContactedProspects;
@@ -385,15 +435,31 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
 
   // Unified filtered list for CARDS / TABLE views
   const unifiedFilteredProspects = useMemo(() => {
-    return prospects.filter(p => matchesSearchAndLote(p));
+    return prospects.filter(p => {
+      if (!matchesSearchAndLote(p)) return false;
+      const resolvedTplId = p.templateId || latestQueueTemplateByProspectId.get(p.id);
+      return matchesSelectedModelo(resolvedTplId);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prospects, loteFilter, searchTerm]);
+  }, [prospects, loteFilter, searchTerm, batchTemplateChoice, selectedTemplate, latestQueueTemplateByProspectId]);
+
+  const aguardandoCleanupAnalysis = useMemo(
+    () => analyzeExistingProspectsQuality(aguardandoProspects, prospects, customers),
+    [aguardandoProspects, prospects, customers]
+  );
+
+  const higienizarBadgeCount = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of aguardandoCleanupAnalysis.flagged) ids.add(item.prospect.id);
+    for (const item of aguardandoCleanupAnalysis.phoneNormalizations) ids.add(item.prospect.id);
+    return ids.size;
+  }, [aguardandoCleanupAnalysis]);
 
   useEffect(() => {
     setAguardandoPage(1);
     setContactadosPage(1);
     setFlatPage(1);
-  }, [loteFilter, searchTerm, contactedStatusFilter]);
+  }, [loteFilter, searchTerm, contactedStatusFilter, batchTemplateChoice]);
 
   const aguardandoTotalPages = Math.max(1, Math.ceil(aguardandoProspects.length / PAGE_SIZE));
   const safeAguardandoPage = Math.min(aguardandoPage, aguardandoTotalPages);
@@ -618,10 +684,10 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
     if (list.length === 0) return;
     setScheduleTargets(list);
     setScheduleDate(getTodayLocalYyyyMmDd());
-    if (batchTemplateChoice === 'ROTATE') {
-      setScheduleTemplateIds(usableTemplates.map(t => t.id));
-    } else {
+    if (batchTemplateChoice !== 'ROTATE' && usableTemplates.some(t => t.id === batchTemplateChoice)) {
       setScheduleTemplateIds([batchTemplateChoice]);
+    } else {
+      setScheduleTemplateIds(usableTemplates.map(t => t.id));
     }
     setScheduleAttachment(null);
     setScheduleFileError(null);
@@ -926,6 +992,61 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
       });
     } finally {
       setBulkDeleting(false);
+    }
+  };
+
+  const handleEliminateCleanedProspects = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const activeQueueIds = visibleQueueItems
+      .filter(
+        q =>
+          idSet.has(q.prospectId) &&
+          (q.status === 'PENDENTE' || q.status === 'PRONTO' || q.status === 'PAUSADO')
+      )
+      .map(q => q.id);
+    if (activeQueueIds.length > 0 && onDeleteQueueItems) {
+      await onDeleteQueueItems(activeQueueIds);
+    }
+    if (onBulkDeleteProspects) {
+      await onBulkDeleteProspects(ids);
+    } else {
+      for (const id of ids) {
+        await onDeleteProspect(id);
+      }
+    }
+    setSelectedAguardandoIds(prev => {
+      const next = new Set(prev);
+      ids.forEach(id => next.delete(id));
+      return next;
+    });
+  };
+
+  const handleMarkCleanedAsDoNotContact = async (list: CrmProspect[]) => {
+    if (list.length === 0) return;
+    const nowIso = new Date().toISOString();
+    for (const p of list) {
+      await onSaveProspect({
+        ...p,
+        status: 'NAO_CONTATAR',
+        updatedAt: nowIso,
+      });
+    }
+    setSelectedAguardandoIds(prev => {
+      const next = new Set(prev);
+      list.forEach(p => next.delete(p.id));
+      return next;
+    });
+  };
+
+  const handleNormalizeCleanedProspects = async (updatedProspects: CrmProspect[]) => {
+    if (updatedProspects.length === 0) return;
+    if (onNormalizeProspects) {
+      await onNormalizeProspects(updatedProspects);
+    } else {
+      for (const p of updatedProspects) {
+        await onSaveProspect(p);
+      }
     }
   };
 
@@ -1327,9 +1448,43 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
     [activeFilaItems, selectedFilaIds]
   );
   const selectedContactadosList = useMemo(
-    () => allContactedProspects.filter(p => selectedContactadosIds.has(p.id)),
-    [allContactedProspects, selectedContactadosIds]
+    () => filteredContactedProspects.filter(p => selectedContactadosIds.has(p.id)),
+    [filteredContactedProspects, selectedContactadosIds]
   );
+
+  const allAguardandoSelected =
+    aguardandoProspects.length > 0 && selectedAguardandoList.length === aguardandoProspects.length;
+  const someAguardandoSelected = selectedAguardandoList.length > 0 && !allAguardandoSelected;
+  const handleToggleSelectAllAguardando = () => {
+    if (allAguardandoSelected) {
+      setSelectedAguardandoIds(new Set());
+    } else {
+      setSelectedAguardandoIds(new Set(aguardandoProspects.map(p => p.id)));
+    }
+  };
+
+  const allFilaSelected =
+    activeFilaItems.length > 0 && selectedFilaList.length === activeFilaItems.length;
+  const someFilaSelected = selectedFilaList.length > 0 && !allFilaSelected;
+  const handleToggleSelectAllFila = () => {
+    if (allFilaSelected) {
+      setSelectedFilaIds(new Set());
+    } else {
+      setSelectedFilaIds(new Set(activeFilaItems.map(q => q.id)));
+    }
+  };
+
+  const allContactadosSelected =
+    filteredContactedProspects.length > 0 &&
+    selectedContactadosList.length === filteredContactedProspects.length;
+  const someContactadosSelected = selectedContactadosList.length > 0 && !allContactadosSelected;
+  const handleToggleSelectAllContactados = () => {
+    if (allContactadosSelected) {
+      setSelectedContactadosIds(new Set());
+    } else {
+      setSelectedContactadosIds(new Set(filteredContactedProspects.map(p => p.id)));
+    }
+  };
 
   return (
     <div className="flex-1 min-h-0 min-w-0 w-full max-w-full flex flex-col overflow-hidden">
@@ -1385,6 +1540,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
               <select
                 value={loteFilter}
                 onChange={e => setLoteFilter(e.target.value)}
+                aria-label="Filtrar por Lote"
                 className="h-9 appearance-none bg-transparent pr-5 font-semibold text-slate-800 cursor-pointer focus:outline-none max-w-[150px]"
               >
                 <option value="TODOS">Todos os lotes</option>
@@ -1400,34 +1556,78 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="relative inline-flex items-center h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs shrink-0">
-            <span className="text-slate-500 font-medium mr-1">Template:</span>
+          <div
+            className={`relative inline-flex items-center h-9 rounded-lg border px-2.5 text-xs shrink-0 transition-colors ${
+              batchTemplateChoice !== 'ROTATE'
+                ? 'border-blue-400 bg-blue-50/90 ring-1 ring-blue-200/80'
+                : 'border-slate-300 bg-white'
+            }`}
+          >
+            <span
+              className={`font-medium mr-1 ${
+                batchTemplateChoice !== 'ROTATE' ? 'text-blue-700 font-bold' : 'text-slate-500'
+              }`}
+            >
+              Modelo:
+            </span>
             <select
               value={batchTemplateChoice}
               onChange={e => setBatchTemplateChoice(e.target.value)}
-              className="h-9 appearance-none bg-transparent pr-5 font-semibold text-slate-800 cursor-pointer focus:outline-none max-w-[220px]"
+              aria-label="Filtrar e selecionar Modelo de mensagem"
+              className={`h-9 appearance-none bg-transparent pr-5 font-semibold cursor-pointer focus:outline-none max-w-[220px] ${
+                batchTemplateChoice !== 'ROTATE' ? 'text-blue-950' : 'text-slate-800'
+              }`}
             >
-              <option value="ROTATE">Rodízio ({usableTemplates.length} modelos)</option>
-              {usableTemplates.map(t => (
+              <option value="ROTATE">Todos / Rodízio ({usableTemplates.length} modelos)</option>
+              {selectableTemplates.map(t => (
                 <option key={t.id} value={t.id}>
                   {t.nome}
                   {t.anexo ? ' (📎)' : ''}
+                  {!t.active ? ' (inativo)' : ''}
                 </option>
               ))}
             </select>
-            <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            <ChevronDown
+              className={`w-3.5 h-3.5 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 ${
+                batchTemplateChoice !== 'ROTATE' ? 'text-blue-600' : 'text-slate-400'
+              }`}
+            />
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenImportModal}
-            title="Importar planilha .xlsx com Nome e WhatsApp"
-            aria-label="Importar planilha .xlsx"
-            className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer shrink-0"
-          >
-            <FileSpreadsheet className="w-4 h-4 shrink-0" />
-            <span className="hidden md:inline">Importar .xlsx</span>
-          </button>
+          {batchTemplateChoice !== 'ROTATE' && (
+            <button
+              type="button"
+              onClick={() => setBatchTemplateChoice('ROTATE')}
+              title="Limpar filtro de Modelo"
+              aria-label="Limpar filtro de Modelo"
+              className="h-9 px-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {viewMode !== 'BOARD' && (
+            <button
+              type="button"
+              disabled={aguardandoProspects.length === 0}
+              onClick={() => setIsCleanupModalOpen(true)}
+              title="Analisar e limpar contatos não-PF, já clientes, nomes estranhos e normalizar WhatsApp em Contatos Aguardando"
+              className={`h-9 inline-flex items-center gap-1.5 px-3 rounded-lg border text-xs font-bold shadow-xs cursor-pointer shrink-0 disabled:opacity-45 ${
+                higienizarBadgeCount > 0
+                  ? 'bg-amber-100 hover:bg-amber-200 border-amber-300 text-amber-900'
+                  : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>Higienizar</span>
+              {higienizarBadgeCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-700 text-white text-[10px] font-mono">
+                  {higienizarBadgeCount}
+                </span>
+              )}
+            </button>
+          )}
+
         </div>
       </div>
 
@@ -1450,6 +1650,26 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
               <div className="bg-blue-50/90 px-3 py-2 border-b border-blue-200 space-y-1.5 shrink-0">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={allAguardandoSelected}
+                      ref={el => {
+                        if (el) el.indeterminate = someAguardandoSelected;
+                      }}
+                      disabled={aguardandoProspects.length === 0}
+                      onChange={handleToggleSelectAllAguardando}
+                      title={
+                        allAguardandoSelected
+                          ? 'Desmarcar todos de Contatos Aguardando'
+                          : 'Selecionar todos de Contatos Aguardando'
+                      }
+                      aria-label={
+                        allAguardandoSelected
+                          ? 'Desmarcar todos de Contatos Aguardando'
+                          : 'Selecionar todos de Contatos Aguardando'
+                      }
+                      className="rounded border-blue-300 text-blue-600 shrink-0 cursor-pointer disabled:opacity-40"
+                    />
                     <span className="w-5 h-5 rounded-full bg-blue-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
                       1
                     </span>
@@ -1481,6 +1701,26 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                       Limpar ({selectedAguardandoIds.size})
                     </button>
                   )}
+                  <button
+                    type="button"
+                    disabled={aguardandoProspects.length === 0}
+                    onClick={() => setIsCleanupModalOpen(true)}
+                    title="Analisar e eliminar contatos não-PF, já clientes, nomes estranhos e normalizar WhatsApp"
+                    aria-label="Higienizar Contatos Aguardando"
+                    className={`ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border cursor-pointer transition-colors disabled:opacity-45 shrink-0 ${
+                      higienizarBadgeCount > 0
+                        ? 'bg-amber-100 hover:bg-amber-200 border-amber-300 text-amber-900'
+                        : 'bg-white hover:bg-blue-100 border-blue-200 text-blue-700'
+                    }`}
+                  >
+                    <Sparkles className="w-3 h-3 shrink-0" />
+                    <span>Higienizar</span>
+                    {higienizarBadgeCount > 0 && (
+                      <span className="px-1 rounded-full bg-amber-700 text-white text-[10px] font-mono">
+                        {higienizarBadgeCount}
+                      </span>
+                    )}
+                  </button>
                 </div>
               </div>
 
@@ -1655,6 +1895,18 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
               <div className="bg-amber-50/90 px-3 py-2 border-b border-amber-200 space-y-1.5 shrink-0">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={allFilaSelected}
+                      ref={el => {
+                        if (el) el.indeterminate = someFilaSelected;
+                      }}
+                      disabled={activeFilaItems.length === 0}
+                      onChange={handleToggleSelectAllFila}
+                      title={allFilaSelected ? 'Desmarcar todos da Fila' : 'Selecionar todos da Fila'}
+                      aria-label={allFilaSelected ? 'Desmarcar todos da Fila' : 'Selecionar todos da Fila'}
+                      className="rounded border-amber-300 text-amber-600 shrink-0 cursor-pointer disabled:opacity-40"
+                    />
                     <span className="w-5 h-5 rounded-full bg-amber-500 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
                       2
                     </span>
@@ -1830,8 +2082,8 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1 text-[10px]">
-                          <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-slate-600 truncate max-w-[160px]">
-                            {item.campanhaCodigo}
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-semibold text-slate-700 truncate max-w-[160px]">
+                            {templateById.get(item.templateId)?.nome || item.campanhaCodigo}
                           </span>
                           {item.anexoNome && (
                             <a
@@ -1893,13 +2145,14 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleDispatchQueueItem(item)}
-                              className={`px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
                                 isDue
                                   ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                                   : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
                               }`}
                             >
-                              Enviar
+                              <MessageCircle className="w-3 h-3 shrink-0" />
+                              <span>Enviar</span>
                             </button>
                             {prospect && prospect.status !== 'PROMOVIDO' && (
                               <button
@@ -1934,13 +2187,33 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
               <div className="bg-emerald-50/90 px-3 py-2 border-b border-emerald-200 space-y-1.5 shrink-0">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={allContactadosSelected}
+                      ref={el => {
+                        if (el) el.indeterminate = someContactadosSelected;
+                      }}
+                      disabled={filteredContactedProspects.length === 0}
+                      onChange={handleToggleSelectAllContactados}
+                      title={
+                        allContactadosSelected
+                          ? 'Desmarcar todos de Contactados'
+                          : 'Selecionar todos de Contactados'
+                      }
+                      aria-label={
+                        allContactadosSelected
+                          ? 'Desmarcar todos de Contactados'
+                          : 'Selecionar todos de Contactados'
+                      }
+                      className="rounded border-emerald-300 text-emerald-600 shrink-0 cursor-pointer disabled:opacity-40"
+                    />
                     <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
                       3
                     </span>
                     <h3 className="text-xs font-bold text-slate-900 truncate">Contactados</h3>
                   </div>
                   <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-white border border-emerald-200 text-emerald-800 shrink-0">
-                    {allContactedProspects.length}
+                    {filteredContactedProspects.length}
                   </span>
                 </div>
 
@@ -1954,14 +2227,13 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                       id="prospeccao-contacted-status-filter"
                       value={contactedStatusFilter}
                       onChange={e =>
-                        setContactedStatusFilter(e.target.value as 'TODOS' | ContactedStatusKey)
+                        setContactedStatusFilter(e.target.value as ContactedFilterOption)
                       }
                       className="w-full h-8 appearance-none bg-white border border-slate-300 rounded-lg pl-2.5 pr-7 text-xs font-semibold text-slate-800 cursor-pointer focus:outline-none"
                     >
                       <option value="TODOS">Todos os status</option>
                       <option value="CONTATADO">Contatado</option>
                       <option value="RESPONDEU">Respondeu</option>
-                      <option value="PROMOVIDO">No Funil</option>
                       <option value="NAO_CONTATAR">Não Contatar</option>
                     </select>
                     <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
@@ -2065,6 +2337,15 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
 
                         <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500">
                           <span className="truncate max-w-[150px]">{p.loteOrigem}</span>
+                          {(() => {
+                            const tplId = p.templateId || latestQueueTemplateByProspectId.get(p.id);
+                            const tpl = tplId ? templateById.get(tplId) : undefined;
+                            return tpl ? (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700 truncate max-w-[120px]">
+                                {tpl.nome}
+                              </span>
+                            ) : null;
+                          })()}
                           {p.ultimoContatoEm && (
                             <span className="font-mono shrink-0">
                               {formatDateTimeShortBR(p.ultimoContatoEm)}
@@ -2086,14 +2367,24 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                             <button
                               type="button"
                               onClick={() => openGuidedSender([p])}
-                              className="px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold cursor-pointer"
                             >
-                              Reenviar
+                              <MessageCircle className="w-3 h-3 shrink-0" />
+                              <span>Reenviar</span>
                             </button>
-                            {p.status === 'PROMOVIDO' && (
+                            {p.status === 'PROMOVIDO' ? (
                               <span className="text-[11px] font-bold text-purple-700 px-1">
                                 ✓ No Funil
                               </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void handleConfirmPromoteToFunnel(p)}
+                                title="Enviar para o Funil"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-100 hover:bg-purple-100 text-slate-700 hover:text-purple-800 border border-slate-200 text-[11px] font-bold cursor-pointer"
+                              >
+                                <span>Funil →</span>
+                              </button>
                             )}
                           </div>
                         </div>
@@ -3296,6 +3587,17 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
           </div>
         </div>
       )}
+
+      <LimparProspectsModal
+        isOpen={isCleanupModalOpen}
+        onClose={() => setIsCleanupModalOpen(false)}
+        analysis={aguardandoCleanupAnalysis}
+        activeLoteLabel={loteFilter !== 'TODOS' ? loteFilter : undefined}
+        canDelete={canDelete}
+        onEliminateProspects={handleEliminateCleanedProspects}
+        onMarkAsDoNotContact={handleMarkCleanedAsDoNotContact}
+        onNormalizeProspects={handleNormalizeCleanedProspects}
+      />
     </div>
   );
 };

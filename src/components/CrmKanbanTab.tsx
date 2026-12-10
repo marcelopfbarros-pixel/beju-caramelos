@@ -30,6 +30,7 @@ import {
   ArrowRight,
   Calendar,
   ChevronDown,
+  Filter,
   Flame,
   Lock,
   MessageCircle,
@@ -251,7 +252,9 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
   onConvertLeadToOrder,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
+  const [originFilter, setOriginFilter] = useState<'TODOS' | CrmLeadOrigin>('TODOS');
   const [tempFilter, setTempFilter] = useState<'TODOS' | CrmLeadTemperature>('TODOS');
+  const hasOriginOrTempFilter = originFilter !== 'TODOS' || tempFilter !== 'TODOS';
   const [onlyStale, setOnlyStale] = useState(false);
   const [showLost, setShowLost] = useState(false);
   const [draggedLeadId, setDraggedLeadId] = useState<string | null>(null);
@@ -304,6 +307,7 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
     const now = Date.now();
     return scopedLeads.filter(l => {
       if (!showLost && l.etapa === FIXED_STAGE_LOST) return false;
+      if (originFilter !== 'TODOS' && l.origem !== originFilter) return false;
       if (tempFilter !== 'TODOS' && l.temperatura !== tempFilter) return false;
       if (onlyStale) {
         const isClosed = l.etapa === FIXED_STAGE_WON || l.etapa === FIXED_STAGE_LOST;
@@ -316,7 +320,7 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
       }
       return true;
     });
-  }, [scopedLeads, showLost, tempFilter, onlyStale, searchTerm]);
+  }, [scopedLeads, showLost, originFilter, tempFilter, onlyStale, searchTerm]);
 
   const openNewLead = () => {
     const defaultUnitId =
@@ -561,26 +565,12 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
       </div>
 
       {/* Filters */}
-      <div className="px-3 py-2 sm:px-6 bg-white/60 border-b border-[#e2e8f0] flex flex-col md:flex-row md:items-center justify-between gap-2 shrink-0 min-w-0">
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-          {(['TODOS', 'QUENTE', 'MORNO', 'FRIO'] as const).map(t => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => setTempFilter(t)}
-              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer transition-colors ${
-                tempFilter === t
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              {t === 'TODOS' ? 'Todas' : TEMP_BADGES[t].label}
-            </button>
-          ))}
+      <div className="px-3 py-2 sm:px-6 bg-white/60 border-b border-[#e2e8f0] grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 shrink-0 min-w-0 w-full max-w-full overflow-hidden">
+        <div className="order-2 md:order-1 md:justify-self-start flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             onClick={() => setShowLost(prev => !prev)}
-            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer transition-colors ${
+            className={`h-9 px-2.5 sm:px-3 rounded-lg text-xs font-semibold border cursor-pointer transition-colors inline-flex items-center whitespace-nowrap shrink-0 ${
               showLost
                 ? 'bg-rose-600 text-white border-rose-600'
                 : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
@@ -589,7 +579,88 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
             {showLost ? 'Ocultar Perdidos' : 'Ver Perdidos'}
           </button>
         </div>
-        <div className="w-full md:max-w-xs min-w-0">
+
+        <div className="order-1 md:order-2 md:justify-self-center w-full md:w-auto max-w-full min-w-0">
+          <div
+            className={`flex md:inline-flex flex-nowrap items-center h-9 w-full md:w-auto max-w-full min-w-0 overflow-hidden rounded-lg border divide-x divide-blue-200 shadow-xs transition-colors ${
+              hasOriginOrTempFilter
+                ? 'bg-blue-50 border-blue-400 ring-1 ring-blue-300/80'
+                : 'bg-blue-50/90 border-blue-300 ring-1 ring-blue-200/70'
+            }`}
+          >
+            {/* Origem */}
+            <div
+              className={`relative flex flex-1 md:flex-[0_1_auto] items-center gap-1 sm:gap-1.5 h-full min-w-0 pl-2 sm:pl-2.5 pr-5 sm:pr-6 transition-colors ${
+                originFilter !== 'TODOS' ? 'bg-blue-200/70' : ''
+              }`}
+              title="Filtrar por Origem"
+            >
+              <Filter className="hidden sm:block w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span className="text-[11px] font-bold text-blue-700 shrink-0">Origem:</span>
+              <select
+                value={originFilter}
+                onChange={e => setOriginFilter(e.target.value as 'TODOS' | CrmLeadOrigin)}
+                aria-label="Filtrar por Origem"
+                className="appearance-none bg-transparent h-9 py-0 pr-5 -mr-4 leading-normal w-full md:w-auto max-w-full min-w-0 md:max-w-[110px] xl:max-w-[150px] truncate text-[11px] sm:text-xs font-bold text-blue-950 outline-none cursor-pointer"
+              >
+                <option value="TODOS">Todas</option>
+                {(Object.entries(ORIGIN_LABELS) as Array<[CrmLeadOrigin, string]>).map(([k, lbl]) => (
+                  <option key={k} value={k}>
+                    {lbl}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-blue-600 pointer-events-none absolute right-1.5 sm:right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            {/* Temperatura */}
+            <div
+              className={`relative flex flex-1 md:flex-[0_1_auto] items-center gap-1 sm:gap-1.5 h-full min-w-0 pl-2 sm:pl-2.5 pr-5 sm:pr-6 transition-colors ${
+                tempFilter !== 'TODOS' ? 'bg-blue-200/70' : ''
+              }`}
+              title="Filtrar por Temperatura"
+            >
+              <Thermometer className="hidden sm:block w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span className="text-[11px] font-bold text-blue-700 shrink-0">
+                <span className="hidden xl:inline">Temperatura:</span>
+                <span className="xl:hidden">Temp.:</span>
+              </span>
+              <select
+                value={tempFilter}
+                onChange={e => setTempFilter(e.target.value as 'TODOS' | CrmLeadTemperature)}
+                aria-label="Filtrar por Temperatura"
+                className="appearance-none bg-transparent h-9 py-0 pr-5 -mr-4 leading-normal w-full md:w-auto max-w-full min-w-0 md:max-w-[90px] xl:max-w-[110px] truncate text-[11px] sm:text-xs font-bold text-blue-950 outline-none cursor-pointer"
+              >
+                <option value="TODOS">Todas</option>
+                <option value="QUENTE">Quente</option>
+                <option value="MORNO">Morno</option>
+                <option value="FRIO">Frio</option>
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-blue-600 pointer-events-none absolute right-1.5 sm:right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            {/* Reset */}
+            <button
+              type="button"
+              onClick={() => {
+                setOriginFilter('TODOS');
+                setTempFilter('TODOS');
+              }}
+              disabled={!hasOriginOrTempFilter}
+              title={hasOriginOrTempFilter ? 'Limpar filtros de Origem e Temperatura' : 'Limpar filtros (no padrão)'}
+              aria-label="Limpar filtros de Origem e Temperatura"
+              className={`h-full px-2 flex items-center justify-center transition-colors shrink-0 ${
+                hasOriginOrTempFilter
+                  ? 'text-rose-600 bg-rose-50/80 hover:text-rose-700 hover:bg-rose-100 cursor-pointer'
+                  : 'text-blue-400/70 cursor-not-allowed'
+              }`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="order-3 md:justify-self-end w-full md:max-w-xs min-w-0">
           <SearchInput
             value={searchTerm}
             onChange={setSearchTerm}

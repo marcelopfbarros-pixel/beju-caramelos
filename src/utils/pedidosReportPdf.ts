@@ -162,7 +162,6 @@ export function buildPedidosReportPdfDocument(
   const isPortrait = orientation === 'portrait';
   const doc = new jsPDF({ orientation, unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
   const marginX = 8;
   const usableWidth = pageWidth - marginX * 2;
 

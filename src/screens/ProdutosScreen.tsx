@@ -4,7 +4,6 @@ import {
   Plus, 
   Download, 
   Upload, 
-  Tag, 
   Trash2, 
   Check, 
   X, 

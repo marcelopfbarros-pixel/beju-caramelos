@@ -7,7 +7,11 @@ import {
 } from '../types';
 import { formatCurrencyBR } from './CurrencyInput';
 import { formatDateBR } from '../utils/financialReconciliation';
-import { buildConciliacaoReportModel } from '../utils/conciliacaoReportExcel';
+import {
+  buildConciliacaoReportModel,
+  buildConciliacaoReportXlsxBuffer,
+  downloadConciliacaoReportExcelBuffer,
+} from '../utils/conciliacaoReportExcel';
 import { FileSpreadsheet, Printer, X } from 'lucide-react';
 
 interface ConciliacaoReportModalProps {
@@ -50,10 +54,6 @@ export const ConciliacaoReportModal: React.FC<ConciliacaoReportModalProps> = ({
   const handleExportExcel = async () => {
     setExportingXlsx(true);
     try {
-      const {
-        buildConciliacaoReportXlsxBuffer,
-        downloadConciliacaoReportExcelBuffer,
-      } = await import('../utils/conciliacaoReportExcel');
       const buffer = buildConciliacaoReportXlsxBuffer(model);
       downloadConciliacaoReportExcelBuffer(buffer, model.competencia);
     } finally {

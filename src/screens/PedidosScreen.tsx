@@ -49,12 +49,10 @@ import {
   AlarmClock,
   Calendar,
   Plus, 
-  FileSpreadsheet, 
   Download, 
   Phone, 
   Truck, 
   Store, 
-  Clock, 
   Copy, 
   Check, 
   X, 
@@ -2200,16 +2198,6 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                     'text-teal-700'
                   ];
                   const unitColorClass = unitIndex >= 0 ? unitTextColors[unitIndex % unitTextColors.length] : 'text-slate-600';
-
-                  const statusBadges: Record<OrderStatus, string> = {
-                    PENDENTE: 'bg-amber-100 text-amber-800 border-amber-300',
-                    CONFIRMADO: 'bg-emerald-100 text-emerald-800 border-emerald-300',
-                    EM_PRODUCAO: 'bg-blue-100 text-blue-800 border-blue-300',
-                    PRONTO: 'bg-purple-100 text-purple-800 border-purple-300',
-                    EM_ROTA: 'bg-indigo-100 text-indigo-800 border-indigo-300',
-                    ENTREGUE: 'bg-slate-100 text-slate-700 border-slate-300',
-                    CANCELADO: 'bg-red-100 text-red-800 border-red-300'
-                  };
 
                   const isRep = isReplenishmentOrder(order);
                   const isSelected = isModalOpen && editingOrder.id === order.id;

@@ -1,5 +1,5 @@
 import { Order, StoreUnit, Customer } from '../types';
-import { lookupByCep, searchCepByAddress, extractStreetAndNumber } from './cepService';
+import { searchCepByAddress, extractStreetAndNumber } from './cepService';
 
 export interface LatLng {
   lat: number;

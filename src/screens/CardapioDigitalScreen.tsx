@@ -20,7 +20,6 @@ import {
 } from '../types';
 import {
   ShoppingBag,
-  Sparkles,
   Plus,
   Minus,
   Trash2,
@@ -30,11 +29,8 @@ import {
   Clock,
   Phone,
   CheckCircle2,
-  ArrowLeft,
-  Loader2,
   Copy,
   Check,
-  Send,
   ChevronRight,
   X,
   Printer,
@@ -48,14 +44,12 @@ import {
   buildFormattedAddressFromCep,
   CepAddressResult
 } from '../services/cepService';
-import { WhatsAppParserService } from '../services/whatsappParserService';
 import {
   buildOrderPixBrCode,
   buildOrderTrackingUrl,
   calculateNearestUnitAndDeliveryFee,
   getWhatsAppAutomationSettings,
   isPixPaymentPending,
-  normalizePhoneForWhatsApp,
   formatUnitAddress,
   resolveOrderPixKey,
   WA_SETTINGS_UPDATED_EVENT
@@ -211,11 +205,6 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [cart, setCart] = useState<Record<string, number>>({});
-
-  // AI Assistant state
-  const [aiPrompt, setAiPrompt] = useState<string>('');
-  const [isAiLoading, setIsAiLoading] = useState<boolean>(false);
-  const [aiFeedback, setAiFeedback] = useState<string | null>(null);
 
   // Customer & Delivery form state
   const [clienteNome, setClienteNome] = useState<string>('');
@@ -628,93 +617,9 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
     }
   };
 
-  const handleRunAiAssistant = async () => {
-    if (!aiPrompt.trim()) return;
-    setIsAiLoading(true);
-    setAiFeedback(null);
-    try {
-      const parsed = await WhatsAppParserService.parseMessage(aiPrompt, activeProducts, units);
-      if (parsed.itens.length > 0) {
-        const nextCart: Record<string, number> = { ...cart };
-        parsed.itens.forEach(item => {
-          nextCart[item.produtoId] = (nextCart[item.produtoId] || 0) + item.quantidade;
-        });
-        setCart(nextCart);
-      }
-      if (parsed.clienteNome && parsed.clienteNome !== 'Cliente WhatsApp') {
-        setClienteNome(parsed.clienteNome);
-      }
-      if (parsed.clienteTelefone) {
-        setClienteTelefone(parsed.clienteTelefone);
-      }
-      if (parsed.tipoEntrega) {
-        setTipoEntrega(parsed.tipoEntrega);
-      }
-      if (parsed.enderecoEntrega) {
-        setEnderecoCompleto(parsed.enderecoEntrega);
-      }
-      if (parsed.unidadeSugeridaId) {
-        setSelectedUnitId(parsed.unidadeSugeridaId);
-      }
-      if (parsed.dataHoraEntrega) {
-        setDataHoraEntrega(parsed.dataHoraEntrega.slice(0, 16));
-      }
-      if (parsed.formaPagamento) {
-        setFormaPagamento(parsed.formaPagamento);
-      }
-      if (parsed.trocoPara) {
-        setTrocoPara(String(parsed.trocoPara));
-      }
-      setAiFeedback(
-        parsed.itens.length > 0
-          ? `✨ A IA adicionou ${parsed.itens.length} produto(s) ao seu carrinho e preencheu os dados do pedido!`
-          : `✨ Dados preenchidos! Selecione abaixo os itens desejados no cardápio.`
-      );
-    } catch {
-      setAiFeedback('Não foi possível interpretar automaticamente. Você pode selecionar os itens abaixo.');
-    } finally {
-      setIsAiLoading(false);
-    }
-  };
-
-  const buildStoreWhatsAppSummary = (order: Order): string => {
-    const prodMap = new Map(products.map(p => [p.id, p]));
-    const itensList = order.itens
-      .map(i => `• ${i.quantidade}x ${prodMap.get(i.produtoId)?.descricao || 'Produto'} (R$ ${formatCurrencyBR(i.subtotal)})`)
-      .join('\n');
-
-    const paymentLabel = {
-      pix: 'PIX',
-      debito: 'Cartão de Débito',
-      credito: 'Cartão de Crédito',
-      dinheiro: 'Dinheiro'
-    }[order.formaPagamento];
-
-    return `🍰 *NOVO PEDIDO DIGITAL — BEJU CARAMELOS*
-*Pedido:* ${order.numeroPedido}
-*Cliente:* ${order.clienteNome}
-*WhatsApp:* ${order.clienteTelefone}
-
-*Modalidade:* ${
-      order.tipoEntrega === 'DELIVERY'
-        ? `Entrega Delivery (Origem: ${selectedUnit?.nome || 'Loja'})`
-        : `Retirada na Loja (${selectedUnit?.nome || 'Loja'})`
-    }
-${order.tipoEntrega === 'DELIVERY' ? `*Endereço:* ${order.enderecoEntrega}${cep ? ` (CEP: ${cep})` : ''}\n${order.detalheEntrega ? `*Detalhe:* ${order.detalheEntrega}\n` : ''}` : formatUnitAddress(selectedUnit) ? `*Endereço de Coleta:* ${formatUnitAddress(selectedUnit)}\n` : ''}*Faixa de Horário desejada:* ${formatDeliveryTimeRange(order.dataHoraEntrega, order.dataHoraEntregaFim, {
-      tipoEntrega: order.tipoEntrega,
-      turnoEntrega: order.tipoEntrega === 'DELIVERY' ? order.turnoEntrega : undefined
-    })}
-
-*Itens do Pedido:*
-${itensList}
-
-*Subtotal:* R$ ${formatCurrencyBR(order.valorSubtotal)}
-${order.tipoEntrega === 'DELIVERY' ? `*Taxa de Entrega${distanceKm > 0 ? ` (~${distanceKm} km)` : ''}:* R$ ${formatCurrencyBR(order.taxaEntrega)}\n` : ''}*TOTAL:* R$ ${formatCurrencyBR(order.valorTotal)}
-*Pagamento:* ${paymentLabel}${order.trocoPara ? ` (Troco p/ R$ ${formatCurrencyBR(order.trocoPara)})` : ''}${order.observacoes ? `\n*Obs:* ${order.observacoes}` : ''}`;
-  };
-
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (cartItems.length === 0) {
       alert('Adicione pelo menos 1 item ao seu pedido.');
       return;

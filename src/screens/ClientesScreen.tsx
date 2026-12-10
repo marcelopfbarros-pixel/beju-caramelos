@@ -47,6 +47,7 @@ import {
   Cake,
   Send,
   Sparkles,
+  FileSpreadsheet,
   Layers,
   RotateCcw,
 } from 'lucide-react';
@@ -142,6 +143,7 @@ interface ClientesScreenProps {
   onSaveCrmProspect?: (prospect: CrmProspect) => Promise<CrmProspect | void> | CrmProspect | void;
   onDeleteCrmProspect?: (prospectId: string) => Promise<void> | void;
   onBulkDeleteCrmProspects?: (prospectIds: string[]) => Promise<void> | void;
+  onBulkUpdateCrmProspectPhones?: (prospects: CrmProspect[]) => Promise<void> | void;
   onEnqueueProspectBatch?: (items: Array<Omit<CrmProspectQueueItem, 'id' | 'createdAt'>>, updatedProspects: CrmProspect[]) => Promise<void>;
   onUpdateProspectQueueItem?: (item: CrmProspectQueueItem) => Promise<CrmProspectQueueItem | void> | CrmProspectQueueItem | void;
   onBulkUpdateProspectQueueStatus?: (ids: string[], status: CrmProspectQueueStatus) => Promise<void>;
@@ -219,6 +221,7 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
   onSaveCrmProspect,
   onDeleteCrmProspect,
   onBulkDeleteCrmProspects,
+  onBulkUpdateCrmProspectPhones,
   onEnqueueProspectBatch,
   onUpdateProspectQueueItem,
   onBulkUpdateProspectQueueStatus,
@@ -1002,93 +1005,99 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
   return (
     <div className="flex-1 min-w-0 w-full flex flex-col h-full bg-[#f8f9ff] overflow-hidden">
       {/* Header */}
-      <div className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-4 lg:px-6 md:py-3 md:gap-3 print:hidden">
-        <div className="bg-white border-b border-[#e2e8f0] px-3 py-2.5 md:p-0 md:bg-transparent md:border-b-0 min-w-0">
-          <h1 className="text-xl font-bold text-[#0f172a] font-sans flex flex-wrap items-center gap-2 min-w-0">
+      <div className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-4 lg:px-6 md:py-3 md:gap-x-3 md:gap-y-2 print:hidden">
+        <div className="bg-white border-b border-[#e2e8f0] px-3 py-2.5 md:p-0 md:bg-transparent md:border-b-0 flex flex-nowrap items-center justify-between md:justify-start gap-2 sm:gap-3 min-w-0 max-w-full overflow-x-auto">
+          <h1 className="text-lg sm:text-xl font-bold text-[#0f172a] font-sans flex items-center gap-2 min-w-0 shrink-0">
             <span>Clientes</span>
             <span
-              className="text-xs font-mono font-semibold px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 max-w-full truncate"
+              className="text-xs font-mono font-semibold px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 max-w-[95px] sm:max-w-[150px] xl:max-w-[220px] truncate"
               title={activeBadgeText}
             >
               {activeBadgeText}
             </span>
           </h1>
-        </div>
 
-        <div className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 min-w-0">
           {crmAllowed && (
             <div
               role="tablist"
               aria-label="Seções de Clientes e CRM"
-              className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto sm:h-8 items-center rounded-lg bg-slate-100 p-0.5 border border-slate-200 gap-0.5 shrink-0"
+              className="inline-flex h-8 items-center rounded-lg bg-slate-100 p-0.5 border border-slate-200 gap-0.5 shrink-0"
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeSection === 'BASE'}
                 title="Base de Clientes"
+                aria-label="Base de Clientes"
                 onClick={() => setActiveSection('BASE')}
-                className={`h-7 sm:h-full px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
                   activeSection === 'BASE' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Users className="w-3.5 h-3.5 shrink-0 text-sky-600" />
-                <span>Base</span>
+                <span className="hidden sm:inline">Base</span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeSection === 'PROSPECCAO'}
                 title="Prospecção Ativa (.xlsx / Cadência)"
+                aria-label="Prospecção"
                 onClick={() => setActiveSection('PROSPECCAO')}
-                className={`h-7 sm:h-full px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
                   activeSection === 'PROSPECCAO' ? 'bg-white text-teal-800 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Send className="w-3.5 h-3.5 shrink-0 text-teal-600" />
-                <span>Prospecção</span>
+                <span className="hidden sm:inline">Prospecção</span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeSection === 'KANBAN'}
                 title="Funil"
+                aria-label="Funil"
                 onClick={() => setActiveSection('KANBAN')}
-                className={`h-7 sm:h-full px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
                   activeSection === 'KANBAN' ? 'bg-white text-amber-800 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Kanban className="w-3.5 h-3.5 shrink-0 text-amber-600" />
-                <span>Funil</span>
+                <span className="hidden sm:inline">Funil</span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeSection === 'REGUAS'}
                 title="Pós-venda & Retenção"
+                aria-label="Pós-venda"
                 onClick={() => setActiveSection('REGUAS')}
-                className={`h-7 sm:h-full px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
                   activeSection === 'REGUAS' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <MessageSquare className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
-                <span>Pós-venda</span>
+                <span className="hidden sm:inline">Pós-venda</span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeSection === 'ROI'}
                 title="Resultados & Retenção"
+                aria-label="Resultados"
                 onClick={() => setActiveSection('ROI')}
-                className={`h-7 sm:h-full px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
                   activeSection === 'ROI' ? 'bg-white text-purple-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <BarChart3 className="w-3.5 h-3.5 shrink-0 text-purple-600" />
-                <span>Resultados</span>
+                <span className="hidden sm:inline">Resultados</span>
               </button>
             </div>
           )}
+        </div>
+
+        <div className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center justify-end gap-2 md:ml-auto min-w-0 shrink-0">
 
           {activeSection === 'BASE' && (
             <div className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0" role="group" aria-label="Modo de visualização">
@@ -1231,7 +1240,7 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
             </div>
           )}
 
-          {(activeSection === 'BASE' || (crmAllowed && activeSection === 'PROSPECCAO')) && (
+          {activeSection === 'BASE' && (
             <button
               type="button"
               onClick={() => setIsReportModalOpen(true)}
@@ -1248,10 +1257,9 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
               onClick={handleOpenNew}
               title="Novo Cliente"
               aria-label="Novo Cliente"
-              className="flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3.5 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-all shadow-sm cursor-pointer"
+              className="flex items-center justify-center h-8 w-8 p-0 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-all shadow-sm cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span className="hidden md:inline">Cliente</span>
             </button>
           )}
 
@@ -1261,10 +1269,21 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
               onClick={() => setKanbanCreateSignal(s => s + 1)}
               title="Nova Oportunidade"
               aria-label="Nova Oportunidade"
-              className="flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3.5 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-all shadow-sm cursor-pointer"
+              className="flex items-center justify-center h-8 w-8 p-0 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-all shadow-sm cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span className="hidden md:inline">Oportunidade</span>
+            </button>
+          )}
+
+          {crmAllowed && activeSection === 'PROSPECCAO' && (
+            <button
+              type="button"
+              onClick={() => setIsImportProspectsOpen(true)}
+              title="Importar planilha .xlsx com Nome e WhatsApp"
+              aria-label="Importar planilha .xlsx"
+              className="flex items-center justify-center h-8 w-8 p-0 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors shadow-xs cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
             </button>
           )}
 
@@ -1295,6 +1314,7 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
         <CrmProspeccaoTab
           prospects={crmProspects}
           queueItems={crmProspectQueue}
+          customers={customers}
           config={crmProspeccaoConfig}
           userProfile={effectiveUserProfile}
           viewMode={prospeccaoViewMode}
@@ -1302,6 +1322,7 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           onSaveProspect={onSaveCrmProspect || (async () => undefined)}
           onDeleteProspect={onDeleteCrmProspect || (async () => undefined)}
           onBulkDeleteProspects={onBulkDeleteCrmProspects}
+          onNormalizeProspects={onBulkUpdateCrmProspectPhones}
           onEnqueueBatch={onEnqueueProspectBatch || (async () => undefined)}
           onUpdateQueueItem={onUpdateProspectQueueItem || (async () => undefined)}
           onBulkUpdateQueueStatus={onBulkUpdateProspectQueueStatus || (async () => undefined)}

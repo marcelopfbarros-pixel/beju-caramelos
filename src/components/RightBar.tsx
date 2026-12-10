@@ -17,7 +17,6 @@ import {
 } from '../types';
 import { filterProductsForCardapio } from '../utils/cardapioVisibility';
 import { getMonthGoalForUnit, getYearGoalForUnit } from '../utils/revenueGoals';
-import { formatDeliveryTimeRange } from '../utils/deliveryTimeRange';
 import { canEditRevenueGoals, canViewFinancials, UserRole } from '../utils/permissions';
 import { ScreenId } from './Sidebar';
 import { ProgramacaoProducaoModal, toLocalDateKey } from './ProgramacaoProducaoModal';
@@ -103,7 +102,6 @@ import {
   openWhatsAppUrl,
   resolveOrderPixKey,
   resolveOrderUnit,
-  formatUnitAddress,
   WA_SETTINGS_UPDATED_EVENT
 } from '../services/whatsappAutomationService';
 import { PixQrCodeCard } from './PixQrCodeCard';
@@ -600,7 +598,6 @@ export const RightBar: React.FC<RightBarProps> = ({
         ? [targetOrder, ...scopedOrders]
         : scopedOrders
       : orders;
-  const prodMap = new Map(products.map(p => [p.id, p]));
 
   const generateWhatsAppText = (order?: Order): string =>
     formatOrderSummaryMessage(order, products, units, waSettings);
@@ -2956,20 +2953,6 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
       destination
     )}${waypointsParam}&travelmode=driving&dirflg=d`;
   }, [selectedDeliveries, originAddress, originUnit, optimizedRoute]);
-
-  // Embedded Google Maps View URL for the in-app Map Window (dirflg=d forces car/driving mode)
-  const googleMapsEmbedUrl = useMemo(() => {
-    if (selectedDeliveries.length === 0) {
-      return `https://maps.google.com/maps?q=${encodeURIComponent(originAddress)}&z=14&output=embed`;
-    }
-    const stops = selectedDeliveries.map(o =>
-      formatGeocodableAddress(o.enderecoEntrega || o.clienteEndereco || '', originUnit)
-    );
-    const daddrQuery = stops.join(' to:');
-    return `https://maps.google.com/maps?saddr=${encodeURIComponent(
-      originAddress
-    )}&daddr=${encodeURIComponent(daddrQuery)}&dirflg=d&travelmode=driving&output=embed`;
-  }, [selectedDeliveries, originAddress, originUnit]);
 
   const buildWhatsappRouteMessage = (deliveriesList: Order[] = selectedDeliveries) => {
     const stopsText = deliveriesList

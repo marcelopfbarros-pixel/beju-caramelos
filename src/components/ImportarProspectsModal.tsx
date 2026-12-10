@@ -18,6 +18,7 @@ import {
   FileSpreadsheet,
   Globe,
   Upload,
+  UserX,
   Users,
   X,
 } from 'lucide-react';
@@ -62,10 +63,25 @@ const FLAG_META: Record<
     badgeCls: 'bg-rose-100 text-rose-800 border-rose-200',
     cardCls: 'bg-rose-50 border-rose-200 text-rose-900',
   },
+  NOME_ESTRANHO: {
+    label: 'Nome Estranho / Suspeito',
+    shortLabel: 'Nome Estranho',
+    badgeCls: 'bg-orange-100 text-orange-800 border-orange-200',
+    cardCls: 'bg-orange-50 border-orange-200 text-orange-900',
+  },
 };
 
 function candidateKey(c: ParsedProspectCandidate): string {
   return `${c.rowNumber}-${c.telefoneNormalizado}`;
+}
+
+function formatImportTimestampBR(date = new Date()): string {
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const yyyy = date.getFullYear();
+  const hh = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
 }
 
 export const ImportarProspectsModal: React.FC<ImportarProspectsModalProps> = ({
@@ -148,8 +164,9 @@ export const ImportarProspectsModal: React.FC<ImportarProspectsModalProps> = ({
         return;
       }
       const detected = detectProspectColumns(rows);
+      const baseName = file.name.replace(/\.(xlsx|xls|csv)$/i, '').trim() || 'Planilha';
       setSelectedFileName(file.name);
-      setLoteLabel(file.name.replace(/\.(xlsx|xls|csv)$/i, '').trim() || 'Planilha');
+      setLoteLabel(`${baseName} (${formatImportTimestampBR()})`);
       setMatrix(rows);
       setMapping(detected);
       setSelectedFlaggedKeys(new Set());
@@ -185,6 +202,7 @@ export const ImportarProspectsModal: React.FC<ImportarProspectsModalProps> = ({
     if (flag === 'DUPLICADO') return parseResult.duplicateCandidates;
     if (flag === 'JA_CLIENTE') return parseResult.matchedExistingCustomers;
     if (flag === 'NAO_PF') return parseResult.nonIndividualCandidates;
+    if (flag === 'NOME_ESTRANHO') return parseResult.strangeNameCandidates;
     return parseResult.nonBrazilPhoneCandidates;
   };
 
@@ -213,7 +231,8 @@ export const ImportarProspectsModal: React.FC<ImportarProspectsModalProps> = ({
     setSavingImport(true);
     setErrorMsg(null);
     try {
-      const batchName = loteLabel.trim() || selectedFileName || 'Planilha';
+      const fallbackBase = selectedFileName.replace(/\.(xlsx|xls|csv)$/i, '').trim() || 'Planilha';
+      const batchName = loteLabel.trim() || `${fallbackBase} (${formatImportTimestampBR()})`;
       const candidates = [...parseResult.validNew, ...selectedFlaggedCandidates];
       const hasSelectedDuplicates = selectedFlaggedCandidates.some(c =>
         c.flags.includes('DUPLICADO')
@@ -339,6 +358,7 @@ export const ImportarProspectsModal: React.FC<ImportarProspectsModalProps> = ({
                         setMapping(prev => ({ ...prev, nameCol: Number(e.target.value) }));
                         setSelectedFlaggedKeys(new Set());
                       }}
+                      aria-label="Coluna do Nome"
                       className="w-full h-9 appearance-none bg-white border border-slate-300 rounded-lg pl-2.5 pr-7 text-xs cursor-pointer"
                     >
                       {parseResult.rawHeaders.map((hdr, idx) => (
@@ -361,6 +381,7 @@ export const ImportarProspectsModal: React.FC<ImportarProspectsModalProps> = ({
                         setMapping(prev => ({ ...prev, phoneCol: Number(e.target.value) }));
                         setSelectedFlaggedKeys(new Set());
                       }}
+                      aria-label="Coluna do WhatsApp"
                       className="w-full h-9 appearance-none bg-white border border-slate-300 rounded-lg pl-2.5 pr-7 text-xs cursor-pointer"
                     >
                       {parseResult.rawHeaders.map((hdr, idx) => (
@@ -398,8 +419,8 @@ export const ImportarProspectsModal: React.FC<ImportarProspectsModalProps> = ({
                 )}
               </div>
 
-              {/* 5-Card Quality Classification Summary */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              {/* 6-Card Quality Classification Summary */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
                 <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
                   <span className="text-[10px] font-mono uppercase text-emerald-700 block">
                     Prontos PF Brasil
@@ -430,6 +451,14 @@ export const ImportarProspectsModal: React.FC<ImportarProspectsModalProps> = ({
                   </span>
                   <span className="text-base font-mono font-bold text-purple-900">
                     {parseResult.nonIndividualCandidates.length}
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-orange-50 border border-orange-200">
+                  <span className="text-[10px] font-mono uppercase text-orange-700 block">
+                    Nome Estranho
+                  </span>
+                  <span className="text-base font-mono font-bold text-orange-900">
+                    {parseResult.strangeNameCandidates.length}
                   </span>
                 </div>
                 <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
@@ -524,6 +553,21 @@ export const ImportarProspectsModal: React.FC<ImportarProspectsModalProps> = ({
                         </span>
                       </label>
                     )}
+
+                    {parseResult.strangeNameCandidates.length > 0 && (
+                      <label className="flex items-center gap-2 p-2 rounded-lg border border-orange-200 bg-white cursor-pointer hover:bg-orange-50/50">
+                        <input
+                          type="checkbox"
+                          checked={isFlagGroupAllSelected('NOME_ESTRANHO')}
+                          onChange={() => toggleFlagGroup('NOME_ESTRANHO')}
+                          className="rounded border-orange-300 text-orange-600"
+                        />
+                        <UserX className="w-4 h-4 text-orange-600 shrink-0" />
+                        <span className="text-[11px] text-slate-800">
+                          Importar <strong>{parseResult.strangeNameCandidates.length}</strong> com nome estranho/suspeito
+                        </span>
+                      </label>
+                    )}
                   </div>
 
                   {/* Filter Pills + Per-Item Table */}
@@ -536,6 +580,7 @@ export const ImportarProspectsModal: React.FC<ImportarProspectsModalProps> = ({
                             { key: 'DUPLICADO', label: `Duplicados (${parseResult.duplicateCandidates.length})` },
                             { key: 'JA_CLIENTE', label: `Já Clientes (${parseResult.matchedExistingCustomers.length})` },
                             { key: 'NAO_PF', label: `Não PF (${parseResult.nonIndividualCandidates.length})` },
+                            { key: 'NOME_ESTRANHO', label: `Nome Estranho (${parseResult.strangeNameCandidates.length})` },
                             { key: 'TELEFONE_EXTERIOR', label: `Fora do Brasil (${parseResult.nonBrazilPhoneCandidates.length})` },
                           ] as Array<{ key: 'TODOS' | ProspectQualityFlag; label: string }>
                         ).map(tab => (

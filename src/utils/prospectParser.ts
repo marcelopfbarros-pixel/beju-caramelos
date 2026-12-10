@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { CrmProspect, Customer } from '../types';
 import { normalizePhoneForWhatsApp } from '../services/whatsappAutomationService';
 import { formatPhoneBR } from './phoneFormat';
 
@@ -12,7 +13,8 @@ export type ProspectQualityFlag =
   | 'DUPLICADO'
   | 'JA_CLIENTE'
   | 'NAO_PF'
-  | 'TELEFONE_EXTERIOR';
+  | 'TELEFONE_EXTERIOR'
+  | 'NOME_ESTRANHO';
 
 export interface ParsedProspectCandidate {
   rowNumber: number;
@@ -27,6 +29,7 @@ export interface ParsedProspectCandidate {
   existingCustomerId?: string;
   existingCustomerName?: string;
   nonIndividualReason?: string;
+  strangeNameReason?: string;
   detectedCountryHint?: string;
 }
 
@@ -40,6 +43,7 @@ export interface ProspectParseResult {
   duplicateCandidates: ParsedProspectCandidate[];
   nonIndividualCandidates: ParsedProspectCandidate[];
   nonBrazilPhoneCandidates: ParsedProspectCandidate[];
+  strangeNameCandidates: ParsedProspectCandidate[];
   duplicateInFileCount: number;
   alreadyInProspectsCount: number;
   invalidRowsCount: number;
@@ -96,6 +100,28 @@ const COMMERCIAL_KEYWORDS = [
   'recepcao', 'sac', 'delivery', 'express', 'center', 'shopping', 'store',
   'market', 'bakery', 'coffee', 'food', 'sweets', 'cake', 'festas',
   'presentes', 'chocolates', 'doces', 'bolos', 'gourmet', 'bar', 'pub',
+  'autopecas', 'oficina', 'mecanica', 'petshop', 'veterinaria', 'otica',
+  'papelaria', 'livraria', 'grafica', 'transportadora', 'logistica',
+  'servicos', 'solucoes', 'tecnologia', 'sistemas', 'consultoria',
+  'assessoria', 'corretora', 'seguros', 'seguradora', 'laboratorio',
+  'hospital', 'odonto', 'odontologia', 'estetica', 'pilates', 'crossfit',
+  'lanchonete', 'pizzaria', 'hamburgueria', 'sorveteria', 'acaiteria',
+  'panificadora', 'rotisserie', 'acougue', 'peixaria', 'adega', 'bebidas',
+  'floricultura', 'decoracao', 'decoracoes', 'moveis', 'colchoes',
+  'eletro', 'eletronica', 'informatica', 'celulares', 'assistencia',
+  'lavanderia', 'costura', 'atelier', 'atelie', 'modas', 'calcados',
+  'joias', 'semijoias', 'acessorios', 'cosmeticos', 'perfumaria',
+  'suplementos', 'produtos', 'vendas', 'suporte', 'compras', 'marketing',
+  'oficial', 'matriz', 'filial', 'unidade', 'clube', 'shop', 'team',
+  'digital', 'midia', 'producoes', 'fotografia', 'turismo', 'viagens',
+  'locadora', 'estacionamento', 'posto', 'motos', 'bikes', 'tintas',
+  'ferragens', 'materiais', 'construcao', 'marmoraria', 'vidracaria',
+  'serralheria', 'marcenaria', 'eletrica', 'hidraulica', 'dedetizadora',
+  'limpeza', 'jardinagem', 'paisagismo', 'aluguel', 'locacao', 'imoveis',
+  'emporium', 'brigaderia', 'brownieria', 'gelateria', 'patisserie',
+  'churrascaria', 'espetaria', 'sushi', 'temakeria', 'marmitaria',
+  'cantina', 'trattoria', 'osteria', 'cervejaria', 'tabacaria',
+  'loterica', 'cartorio', 'despachante',
 ];
 
 const COMMERCIAL_KEYWORD_REGEX = new RegExp(
@@ -127,7 +153,7 @@ export function analyzePhoneForProspectImport(rawPhone: string): {
   displayPhone: string;
   countryHint?: string;
 } {
-  const trimmed = (rawPhone || '').trim();
+  const trimmed = (rawPhone || '').replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '').trim();
   const digits = trimmed.replace(/\D/g, '');
   if (digits.length < 8) {
     return { validDialable: false, isBrazilian: false, normalizedPhone: '', displayPhone: trimmed };
@@ -215,6 +241,39 @@ export function analyzePhoneForProspectImport(rawPhone: string): {
     };
   }
 
+  // Handle 550 + 10/11 digits (e.g. 55011999998888 -> 5511999998888)
+  if (digits.startsWith('550') && (digits.length === 13 || digits.length === 14)) {
+    const stripped = `55${digits.slice(3)}`;
+    const ddd = stripped.slice(2, 4);
+    if (VALID_BR_DDDS.has(ddd)) {
+      return {
+        validDialable: true,
+        isBrazilian: true,
+        normalizedPhone: stripped,
+        displayPhone: formatPhoneBR(stripped) || trimmed,
+      };
+    }
+  }
+
+  // Handle carrier code 0XX + 10/11 local digits (e.g. 01511999998888 -> 5511999998888)
+  if (
+    digits.startsWith('0') &&
+    !digits.startsWith('00') &&
+    (digits.length === 13 || digits.length === 14)
+  ) {
+    const localAfterCarrier = digits.slice(3);
+    const ddd = localAfterCarrier.slice(0, 2);
+    if (VALID_BR_DDDS.has(ddd)) {
+      const normalized = `55${localAfterCarrier}`;
+      return {
+        validDialable: true,
+        isBrazilian: true,
+        normalizedPhone: normalized,
+        displayPhone: formatPhoneBR(normalized) || trimmed,
+      };
+    }
+  }
+
   // Fallback for 8-9 digit numbers or >=12 non-55 numbers
   const fallbackNorm = normalizePhoneForWhatsApp(trimmed);
   return {
@@ -256,6 +315,104 @@ export function detectNonIndividualName(rawName: string): {
   }
 
   return { isNonIndividual: false };
+}
+
+const GENERIC_NON_PERSON_EXACT = new Set<string>([
+  'cliente', 'contato', 'lead', 'prospect', 'prospecto', 'usuario', 'user',
+  'admin', 'teste', 'test', 'desconhecido', 'unknown', 'sem nome',
+  'nao informado', 'n/a', 'na', 'null', 'undefined', 'none', 'nenhum',
+  'novo', 'nova', 'anonimo', 'whatsapp', 'wpp', 'zap', 'telefone', 'celular',
+  'numero', 'numero novo', 'novo numero', 'chip', 'oi', 'ola', 'bom dia',
+  'boa tarde', 'boa noite', 'bloqueado', 'spam', 'golpe', 'nao atender',
+  'ligar', 'recado', 'entrega', 'entregador', 'motoboy', 'motorista',
+  'uber', 'ifood', 'rappi', 'correios', 'portaria', 'porteiro', 'zelador',
+  'sindico', 'vizinho', 'vizinha', 'amigo', 'amiga', 'casa', 'trabalho',
+  'servico', 'pessoal', 'banco', 'cartao', 'pix', 'boleto', 'cobranca',
+  'divulgacao', 'promocao', 'oferta', 'catalogo', 'cardapio', 'pedido',
+  'pedidos', 'orcamento', 'encomenda', 'encomendas', 'festa', 'casamento',
+  'aniversario', 'formatura', 'evento', 'empresa', 'firma', 'negocio',
+  'marca', 'perfil', 'pagina', 'canal', 'bot', 'robo', 'assistente',
+  'atendente', 'outro', 'outros', 'geral', 'vip', 'ok', 'eu', 'voce',
+]);
+
+const GENERIC_NON_PERSON_PREFIX_REGEX =
+  /^(cliente|contato|lead|prospect|prospecto|teste|test|whatsapp|wpp|zap|motoboy|entregador|motorista|portaria|numero|chip|novo numero|spam|bloqueado|nao atender)\b/i;
+
+const ADDRESS_PREFIX_REGEX =
+  /^(rua|av\.?|avenida|alameda|travessa|rodovia|estrada|praca|cep|apto|apartamento|bloco|lote|quadra)\b/i;
+
+export function detectStrangePersonName(rawName: string): {
+  isStrange: boolean;
+  reason?: string;
+} {
+  const trimmed = (rawName || '').trim();
+  if (!trimmed) {
+    return { isStrange: true, reason: 'Nome vazio' };
+  }
+
+  // Strip a single optional leading WhatsApp push-name tilde (e.g. "~Maria Silva")
+  const cleaned = trimmed.replace(/^~\s*/, '').trim();
+  if (!cleaned) {
+    return { isStrange: true, reason: 'Nome vazio' };
+  }
+
+  if (/\S+@\S+\.\S+/.test(cleaned)) {
+    return { isStrange: true, reason: 'Contém e-mail no nome' };
+  }
+
+  if (/(?:[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF])/.test(cleaned)) {
+    return { isStrange: true, reason: 'Contém emojis ou ícones' };
+  }
+
+  if (/[|~^<>{}[\]\\=_*#$%!?/]+/.test(cleaned) || /[.\-_]{2,}/.test(cleaned)) {
+    return { isStrange: true, reason: 'Contém símbolos incomuns' };
+  }
+
+  const lettersOnly = cleaned.replace(/[^a-zA-ZÀ-ÿ]/g, '');
+  if (lettersOnly.length === 0) {
+    return { isStrange: true, reason: 'Sem letras (apenas números ou símbolos)' };
+  }
+  if (lettersOnly.length < 2) {
+    return { isStrange: true, reason: 'Nome muito curto (1 letra)' };
+  }
+
+  if (/\d/.test(cleaned)) {
+    const digitCount = cleaned.replace(/\D/g, '').length;
+    if (digitCount >= 6) {
+      return { isStrange: true, reason: 'Parece telefone ou código numérico' };
+    }
+    return { isStrange: true, reason: 'Contém números no nome' };
+  }
+
+  const normalized = normalizeToken(cleaned);
+  if (ADDRESS_PREFIX_REGEX.test(normalized)) {
+    return { isStrange: true, reason: 'Parece endereço, não nome' };
+  }
+
+  if (GENERIC_NON_PERSON_EXACT.has(normalized) || GENERIC_NON_PERSON_PREFIX_REGEX.test(normalized)) {
+    return { isStrange: true, reason: 'Rótulo genérico/não pessoal' };
+  }
+
+  if (/([a-zA-ZÀ-ÿ])\1{2,}/i.test(lettersOnly) && !/iii/i.test(lettersOnly)) {
+    return { isStrange: true, reason: 'Caracteres repetidos (parece inválido)' };
+  }
+
+  const words = normalized.split(/[^a-z]+/).filter(Boolean);
+  if (words.length > 6) {
+    return { isStrange: true, reason: 'Muito longo (parece frase ou observação)' };
+  }
+  if (words.length > 0 && words.every(w => w.length === 1)) {
+    return { isStrange: true, reason: 'Apenas iniciais soltas' };
+  }
+  const allowedNoVowel = new Set(['srta', 'ltda', 'cnpj', 'eireli']);
+  if (words.some(w => w.length >= 4 && !/[aeiouy]/.test(w) && !allowedNoVowel.has(w))) {
+    return { isStrange: true, reason: 'Sequência sem vogais (parece inválido)' };
+  }
+  if (words.some(w => w.length >= 22)) {
+    return { isStrange: true, reason: 'Palavra muito longa sem espaços' };
+  }
+
+  return { isStrange: false };
 }
 
 export async function readSpreadsheetMatrix(file: File): Promise<string[][]> {
@@ -350,6 +507,7 @@ export function classifyProspectMatrix(
   const duplicateCandidates: ParsedProspectCandidate[] = [];
   const nonIndividualCandidates: ParsedProspectCandidate[] = [];
   const nonBrazilPhoneCandidates: ParsedProspectCandidate[] = [];
+  const strangeNameCandidates: ParsedProspectCandidate[] = [];
 
   let duplicateInFileCount = 0;
   let alreadyInProspectsCount = 0;
@@ -414,6 +572,14 @@ export function classifyProspectMatrix(
       flagReasons.push(pjCheck.reason || 'Não parece Pessoa Física');
     }
 
+    const strangeCheck = !pjCheck.isNonIndividual
+      ? detectStrangePersonName(rawName)
+      : { isStrange: false };
+    if (strangeCheck.isStrange) {
+      flags.push('NOME_ESTRANHO');
+      flagReasons.push(strangeCheck.reason || 'Nome estranho para pessoa física');
+    }
+
     if (!phoneAnalysis.isBrazilian) {
       flags.push('TELEFONE_EXTERIOR');
       flagReasons.push(
@@ -436,6 +602,7 @@ export function classifyProspectMatrix(
       existingCustomerId: matchedCustomer?.id,
       existingCustomerName: matchedCustomer?.nome,
       nonIndividualReason: pjCheck.reason,
+      strangeNameReason: strangeCheck.reason,
       detectedCountryHint: phoneAnalysis.countryHint,
     };
 
@@ -447,6 +614,7 @@ export function classifyProspectMatrix(
       if (flags.includes('JA_CLIENTE')) matchedExistingCustomers.push(candidate);
       if (flags.includes('NAO_PF')) nonIndividualCandidates.push(candidate);
       if (flags.includes('TELEFONE_EXTERIOR')) nonBrazilPhoneCandidates.push(candidate);
+      if (flags.includes('NOME_ESTRANHO')) strangeNameCandidates.push(candidate);
     }
   }
 
@@ -460,9 +628,208 @@ export function classifyProspectMatrix(
     duplicateCandidates,
     nonIndividualCandidates,
     nonBrazilPhoneCandidates,
+    strangeNameCandidates,
     duplicateInFileCount,
     alreadyInProspectsCount,
     invalidRowsCount,
     totalDataRows,
+  };
+}
+
+export interface ExistingProspectQualityItem {
+  prospect: CrmProspect;
+  flags: ProspectQualityFlag[];
+  flagReasons: string[];
+  existingCustomerName?: string;
+  nonIndividualReason?: string;
+  strangeNameReason?: string;
+  duplicateRef?: string;
+  detectedCountryHint?: string;
+}
+
+export interface ExistingProspectPhoneNormalization {
+  prospect: CrmProspect;
+  currentTelefone: string;
+  currentNormalizado: string;
+  normalizedTelefone: string;
+  normalizedWhatsApp: string;
+}
+
+export interface ExistingProspectQualityResult {
+  totalAnalyzed: number;
+  cleanCount: number;
+  flagged: ExistingProspectQualityItem[];
+  nonIndividual: ExistingProspectQualityItem[];
+  existingCustomers: ExistingProspectQualityItem[];
+  strangeNames: ExistingProspectQualityItem[];
+  duplicates: ExistingProspectQualityItem[];
+  nonBrazilPhones: ExistingProspectQualityItem[];
+  phoneNormalizations: ExistingProspectPhoneNormalization[];
+}
+
+export function analyzeExistingProspectsQuality(
+  targetProspects: CrmProspect[],
+  allProspects: CrmProspect[],
+  customers: Customer[]
+): ExistingProspectQualityResult {
+  const customerByPhone = new Map<string, { id: string; nome: string }>();
+  const customerById = new Map<string, Customer>();
+  for (const c of customers) {
+    customerById.set(c.id, c);
+    const norm = normalizePhoneForWhatsApp(c.telefone || '');
+    if (norm) customerByPhone.set(norm, { id: c.id, nome: c.nome });
+  }
+
+  const targetIdSet = new Set(targetProspects.map(p => p.id));
+  const otherProspectByPhone = new Map<string, CrmProspect>();
+  const ownerIdByNormalizedPhone = new Map<string, string>();
+  for (const p of allProspects) {
+    if (p.telefoneNormalizado && !ownerIdByNormalizedPhone.has(p.telefoneNormalizado)) {
+      ownerIdByNormalizedPhone.set(p.telefoneNormalizado, p.id);
+    }
+    if (targetIdSet.has(p.id)) continue;
+    const norm = p.telefoneNormalizado || normalizePhoneForWhatsApp(p.telefone || '');
+    if (norm && !otherProspectByPhone.has(norm)) {
+      otherProspectByPhone.set(norm, p);
+    }
+  }
+
+  const ordered = [...targetProspects].sort((a, b) => {
+    const ta = new Date(a.createdAt || 0).getTime();
+    const tb = new Date(b.createdAt || 0).getTime();
+    return (Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb);
+  });
+
+  const seenInTarget = new Map<string, CrmProspect>();
+  const claimedNormalizedPhones = new Set<string>();
+  const flagged: ExistingProspectQualityItem[] = [];
+  const nonIndividual: ExistingProspectQualityItem[] = [];
+  const existingCustomers: ExistingProspectQualityItem[] = [];
+  const strangeNames: ExistingProspectQualityItem[] = [];
+  const duplicates: ExistingProspectQualityItem[] = [];
+  const nonBrazilPhones: ExistingProspectQualityItem[] = [];
+  const phoneNormalizations: ExistingProspectPhoneNormalization[] = [];
+
+  for (const p of ordered) {
+    const phoneAnalysis = analyzePhoneForProspectImport(p.telefone || p.telefoneNormalizado || '');
+    const normPhone =
+      (phoneAnalysis.validDialable && phoneAnalysis.normalizedPhone) ||
+      p.telefoneNormalizado ||
+      normalizePhoneForWhatsApp(p.telefone || '');
+
+    if (phoneAnalysis.validDialable && phoneAnalysis.normalizedPhone) {
+      const targetDisplay = phoneAnalysis.displayPhone || p.telefone.trim();
+      const targetNorm = phoneAnalysis.normalizedPhone;
+      const needsChange = p.telefone !== targetDisplay || p.telefoneNormalizado !== targetNorm;
+      if (needsChange) {
+        const ownerId = ownerIdByNormalizedPhone.get(targetNorm);
+        const collisionSafe =
+          targetNorm === p.telefoneNormalizado ||
+          ((!ownerId || ownerId === p.id) && !claimedNormalizedPhones.has(targetNorm));
+        if (collisionSafe) {
+          claimedNormalizedPhones.add(targetNorm);
+          phoneNormalizations.push({
+            prospect: p,
+            currentTelefone: p.telefone,
+            currentNormalizado: p.telefoneNormalizado,
+            normalizedTelefone: targetDisplay,
+            normalizedWhatsApp: targetNorm,
+          });
+        }
+      }
+    }
+
+    const flags: ProspectQualityFlag[] = [];
+    const flagReasons: string[] = [];
+
+    let duplicateRef: string | undefined;
+    if (normPhone) {
+      const other = otherProspectByPhone.get(normPhone);
+      const prevInTarget = seenInTarget.get(normPhone);
+      if (other) {
+        duplicateRef = other.nome;
+        flags.push('DUPLICADO');
+        flagReasons.push(`Duplicado com "${other.nome}" (${other.status})`);
+      } else if (prevInTarget) {
+        duplicateRef = prevInTarget.nome;
+        flags.push('DUPLICADO');
+        flagReasons.push(`Telefone duplicado com "${prevInTarget.nome}"`);
+      } else {
+        seenInTarget.set(normPhone, p);
+      }
+    }
+
+    const matchedCustomer =
+      (p.clienteExistenteId ? customerById.get(p.clienteExistenteId) : undefined) ||
+      (normPhone ? customerByPhone.get(normPhone) : undefined);
+    if (matchedCustomer) {
+      flags.push('JA_CLIENTE');
+      flagReasons.push(`Já é cliente (${matchedCustomer.nome})`);
+    }
+
+    const pjCheck = detectNonIndividualName(p.nome);
+    if (pjCheck.isNonIndividual) {
+      flags.push('NAO_PF');
+      flagReasons.push(pjCheck.reason || 'Não parece Pessoa Física');
+    }
+
+    const strangeCheck = !pjCheck.isNonIndividual
+      ? detectStrangePersonName(p.nome)
+      : { isStrange: false };
+    if (strangeCheck.isStrange) {
+      flags.push('NOME_ESTRANHO');
+      flagReasons.push(strangeCheck.reason || 'Nome estranho para pessoa física');
+    }
+
+    let detectedCountryHint: string | undefined;
+    if (!phoneAnalysis.validDialable) {
+      detectedCountryHint = 'Número inválido (<8 dígitos)';
+      flags.push('TELEFONE_EXTERIOR');
+      flagReasons.push(detectedCountryHint);
+    } else if (!phoneAnalysis.isBrazilian) {
+      detectedCountryHint = phoneAnalysis.countryHint;
+      flags.push('TELEFONE_EXTERIOR');
+      flagReasons.push(
+        phoneAnalysis.countryHint
+          ? `Fora do Brasil: ${phoneAnalysis.countryHint}`
+          : 'Telefone fora do padrão brasileiro'
+      );
+    }
+
+    if (flags.length > 0) {
+      const item: ExistingProspectQualityItem = {
+        prospect: p,
+        flags,
+        flagReasons,
+        existingCustomerName: matchedCustomer?.nome,
+        nonIndividualReason: pjCheck.reason,
+        strangeNameReason: strangeCheck.reason,
+        duplicateRef,
+        detectedCountryHint,
+      };
+      flagged.push(item);
+      if (flags.includes('NAO_PF')) nonIndividual.push(item);
+      if (flags.includes('JA_CLIENTE')) existingCustomers.push(item);
+      if (flags.includes('NOME_ESTRANHO')) strangeNames.push(item);
+      if (flags.includes('DUPLICADO')) duplicates.push(item);
+      if (flags.includes('TELEFONE_EXTERIOR')) nonBrazilPhones.push(item);
+    }
+  }
+
+  flagged.sort((a, b) => a.prospect.nome.localeCompare(b.prospect.nome, 'pt-BR', { sensitivity: 'base' }));
+  phoneNormalizations.sort((a, b) =>
+    a.prospect.nome.localeCompare(b.prospect.nome, 'pt-BR', { sensitivity: 'base' })
+  );
+
+  return {
+    totalAnalyzed: targetProspects.length,
+    cleanCount: targetProspects.length - flagged.length,
+    flagged,
+    nonIndividual,
+    existingCustomers,
+    strangeNames,
+    duplicates,
+    nonBrazilPhones,
+    phoneNormalizations,
   };
 }

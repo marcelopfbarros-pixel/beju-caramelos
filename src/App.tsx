@@ -2312,6 +2312,22 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleBulkUpdateCrmProspectPhones = async (updatedProspects: CrmProspect[]) => {
+    if (updatedProspects.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const byId = new Map(updatedProspects.map(p => [p.id, { ...p, updatedAt: nowIso }]));
+    setCrmProspects(prev => prev.map(p => byId.get(p.id) || p));
+    if (isSupabaseOnline) {
+      await SupabaseService.bulkUpdateCrmProspectPhones(
+        updatedProspects.map(p => ({
+          id: p.id,
+          telefone: p.telefone,
+          telefoneNormalizado: p.telefoneNormalizado,
+        }))
+      );
+    }
+  };
+
   const handleEnqueueProspectBatch = async (
     items: Array<Omit<CrmProspectQueueItem, 'id' | 'createdAt'>>,
     updatedProspects: CrmProspect[]
@@ -3452,6 +3468,7 @@ export const App: React.FC = () => {
               onSaveCrmProspect={handleSaveCrmProspect}
               onDeleteCrmProspect={handleDeleteCrmProspect}
               onBulkDeleteCrmProspects={handleBulkDeleteCrmProspects}
+              onBulkUpdateCrmProspectPhones={handleBulkUpdateCrmProspectPhones}
               onEnqueueProspectBatch={handleEnqueueProspectBatch}
               onUpdateProspectQueueItem={handleUpdateProspectQueueItem}
               onBulkUpdateProspectQueueStatus={handleBulkUpdateProspectQueueStatus}

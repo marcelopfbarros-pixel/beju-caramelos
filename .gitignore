@@ -5,3 +5,4 @@ dist
 .netlify
 vite_err.txt
 vite_out.txt
+supabase/.temp/

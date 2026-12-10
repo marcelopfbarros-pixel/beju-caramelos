@@ -6,7 +6,6 @@ import {
   DigitalMenu,
   Product, 
   Order, 
-  OrderItem, 
   StockItem, 
   StockMovement,
   UserProfile, 
@@ -1529,9 +1528,10 @@ export class SupabaseService {
     const poStatuses: ProductionStatus[] = ['PLANEJADA', 'EM_PREPARO', 'CONCLUIDA'];
     const poPayloads = Array.from({ length: 20 }, (_, i) => {
       const d = new Date(now.getTime() - Math.floor(i / 2) * 24 * 60 * 60 * 1000);
+      const localDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       return {
         codigo_ordem: `OP-MOCK-${String(i + 1).padStart(3, '0')}`,
-        data_producao: d.toISOString().split('T')[0],
+        data_producao: localDate,
         turno: shifts[i % shifts.length],
         status: poStatuses[i % poStatuses.length],
         unidade_id: centralUnit.id,
@@ -3125,6 +3125,33 @@ export class SupabaseService {
 
     if (error) throw error;
     return this.mapProspectRow(data);
+  }
+
+  static async bulkUpdateCrmProspectPhones(
+    updates: Array<{ id: string; telefone: string; telefoneNormalizado: string }>
+  ): Promise<void> {
+    if (!this.isConfigured() || updates.length === 0) return;
+    const validUpdates = updates.filter(u => u.id && !u.id.startsWith('prosp-'));
+    if (validUpdates.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const chunkSize = 10;
+    for (let i = 0; i < validUpdates.length; i += chunkSize) {
+      const chunk = validUpdates.slice(i, i + chunkSize);
+      const results = await Promise.all(
+        chunk.map(u =>
+          supabase!
+            .from('crm_prospects')
+            .update({
+              telefone: u.telefone.trim(),
+              telefone_normalizado: u.telefoneNormalizado.trim(),
+              updated_at: nowIso,
+            })
+            .eq('id', u.id)
+        )
+      );
+      const failed = results.find(r => r.error);
+      if (failed?.error) throw failed.error;
+    }
   }
 
   static async deleteCrmProspect(prospectId: string): Promise<void> {
