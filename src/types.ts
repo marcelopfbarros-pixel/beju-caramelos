@@ -365,6 +365,7 @@ export type ActivityNoticeType =
   | 'NF_PENDENTE'
   | 'CRM_ANIVERSARIO'
   | 'CRM_LEAD_PARADO'
+  | 'WHATSAPP_INBOUND'
   | 'OUTRO';
 
 export type ActivityNoticeSeverity = 'ALERTA' | 'DESTAQUE' | 'INFO';
@@ -508,7 +509,9 @@ export type CrmInteractionType =
   | 'ANIVERSARIO'
   | 'REATIVACAO'
   | 'OPTIN'
-  | 'OPTOUT';
+  | 'OPTOUT'
+  | 'WHATSAPP_OUT'
+  | 'WHATSAPP_IN';
 
 export interface CrmInteraction {
   id: string;
@@ -606,4 +609,106 @@ export interface CrmProspectQueueItem {
   anexoNome?: string;
   anexoMime?: string;
   createdAt: string;
+}
+
+export type WhatsAppTransportMode = 'MANUAL_WA_ME' | 'CLOUD_API';
+
+export type WhatsAppMessageDirection = 'INBOUND' | 'OUTBOUND';
+
+export type WhatsAppMessageDeliveryStatus = 'queued' | 'sent' | 'delivered' | 'read' | 'failed';
+
+export type MetaTemplateCategory = 'UTILITY' | 'MARKETING' | 'AUTHENTICATION';
+
+export type MetaTemplateStatus = 'APPROVED' | 'PENDING' | 'REJECTED' | 'PAUSED' | 'DISABLED' | string;
+
+export interface MetaTemplateMapping {
+  name: string;
+  language: string;
+  category: MetaTemplateCategory;
+  params: string[];
+  status?: MetaTemplateStatus;
+  lastSyncedAt?: string;
+}
+
+export interface CrmWhatsAppCloudConfig {
+  transportMode: WhatsAppTransportMode;
+  coexistenceEnabled: boolean;
+  autoCreateLeadOnInbound: boolean;
+  defaultUnitId: string | null;
+  defaultPhoneNumberId: string | null;
+  unitPhoneNumberIds: Record<string, string>;
+  enableApiProspectingQueue: boolean;
+  defaultProspectQueueMode?: CrmProspectQueueMode;
+  defaultProspectSenderUnitId?: string | null;
+  defaultProspectBatchLimit?: number;
+  monthlyMarketingLimit: number;
+  metaTemplates: Record<string, MetaTemplateMapping>;
+}
+
+export interface WhatsAppConversation {
+  id: string;
+  clienteTelefone: string;
+  telefoneNormalizado: string;
+  clienteId?: string;
+  unidadeId?: string;
+  whatsappPhoneNumberId?: string;
+  contatoNome?: string;
+  modo: string;
+  janela24hExpiraEm?: string;
+  ultimaMensagemEm?: string;
+  naoLidasCount: number;
+  ultimaLeituraOperadorEm?: string;
+  atribuidoParaEmail?: string;
+  atribuidoParaNome?: string;
+  atribuidoEm?: string;
+  createdAt?: string;
+}
+
+export interface WhatsAppMessage {
+  id: string;
+  conversaId: string;
+  whatsappMessageId?: string;
+  direcao: WhatsAppMessageDirection;
+  remetente: string;
+  tipo: 'text' | 'audio' | 'image' | 'document' | 'interactive' | 'template' | string;
+  conteudo?: string;
+  midiaUrl?: string;
+  midiaMime?: string;
+  midiaNome?: string;
+  statusEntrega?: WhatsAppMessageDeliveryStatus;
+  erroDetalhe?: string;
+  templateName?: string;
+  templateCategoria?: MetaTemplateCategory;
+  campanhaCodigo?: string;
+  operadorNome?: string;
+  operadorEmail?: string;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface WhatsAppChannelMetrics {
+  activeWindow24hCount: number;
+  deliveredCount: number;
+  readCount: number;
+  sentOutboundCount: number;
+  coexistenceEchoCount: number;
+  monthlyMarketingUsed: number;
+  optOutCount: number;
+}
+
+export interface MetaHealthcheckUnitResult {
+  unidadeId: string;
+  phoneNumberId: string;
+  ok: boolean;
+  displayPhoneNumber: string | null;
+  verifiedName: string | null;
+  qualityRating: string | null;
+  error: string | null;
+}
+
+export interface MetaSyncedTemplate {
+  name: string;
+  status: string;
+  category: string;
+  language: string;
 }

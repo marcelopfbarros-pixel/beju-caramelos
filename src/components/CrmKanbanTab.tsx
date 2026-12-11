@@ -5,6 +5,7 @@ import {
   CrmLeadOrigin,
   CrmLeadTemperature,
   CrmStageConfig,
+  CrmWhatsAppCloudConfig,
   Customer,
   Order,
   OrderStatus,
@@ -19,7 +20,7 @@ import {
   normalizePhoneKey,
 } from '../utils/crmEngine';
 import { canDeleteCrmRecords } from '../utils/permissions';
-import { dispatchCrmMessage } from '../services/crmWhatsAppAdapter';
+import { dispatchCrmMessage, dispatchCrmMessageAsync } from '../services/crmWhatsAppAdapter';
 import { formatPhoneBR } from '../utils/phoneFormat';
 import { CurrencyInput, formatCurrencyBR } from './CurrencyInput';
 import { SearchInput } from './SearchInput';
@@ -54,6 +55,8 @@ interface CrmKanbanTabProps {
   activeUnitId: string;
   viewMode?: 'BOARD' | 'CARDS' | 'TABLE';
   createSignal?: number;
+  whatsappConfig?: CrmWhatsAppCloudConfig;
+  onRefreshInteractions?: () => Promise<void> | void;
   onSaveLead: (lead: CrmLead) => Promise<CrmLead | void> | CrmLead | void;
   onDeleteLead: (leadId: string) => Promise<void> | void;
   onSaveInteraction: (interaction: CrmInteraction) => Promise<CrmInteraction | void> | CrmInteraction | void;
@@ -242,6 +245,8 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
   activeUnitId,
   viewMode = 'BOARD',
   createSignal = 0,
+  whatsappConfig,
+  onRefreshInteractions,
   onSaveLead,
   onDeleteLead,
   onSaveInteraction,
@@ -423,18 +428,43 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
 
   const handleWhatsAppFollowUp = async (lead: CrmLead) => {
     const msg = `Olá, ${lead.clienteNome.split(/\s+/)[0] || 'Cliente'}! Passando para acompanhar o seu orçamento (${lead.titulo}) na Beju Caramelos. Como podemos ajudar?`;
-    dispatchCrmMessage({ phone: lead.clienteTelefone, message: msg });
+    const phoneKey = normalizePhoneKey(lead.clienteTelefone);
+    const matchedCustomer =
+      customers.find(c => c.id === lead.clienteId) ||
+      customers.find(c => normalizePhoneKey(c.telefone) === phoneKey);
+
+    const res = await dispatchCrmMessageAsync({
+      phone: lead.clienteTelefone,
+      message: msg,
+      mode: whatsappConfig?.transportMode,
+      unidadeId: lead.unidadeId,
+      clienteId: matchedCustomer?.id || null,
+      leadId: lead.id,
+      preferFreeText: true,
+    });
+
+    if (!res.ok) {
+      if (res.code === 'WINDOW_EXPIRED') {
+        const openManual = confirm(
+          'A janela de 24h está encerrada para envio de texto livre pela API Oficial. Deseja abrir no WhatsApp Web/App (Modo Manual) ou usar um Modelo Meta no Chat?'
+        );
+        if (!openManual) return;
+        dispatchCrmMessage({ phone: lead.clienteTelefone, message: msg, mode: 'MANUAL_WA_ME' });
+      } else {
+        alert(res.message || 'Falha ao enviar mensagem pelo WhatsApp.');
+        return;
+      }
+    }
+
     const nowIso = new Date().toISOString();
     await onSaveLead({
       ...lead,
       ultimoContatoEm: nowIso,
       updatedAt: nowIso,
     });
-    const phoneKey = normalizePhoneKey(lead.clienteTelefone);
-    const matchedCustomer =
-      customers.find(c => c.id === lead.clienteId) ||
-      customers.find(c => normalizePhoneKey(c.telefone) === phoneKey);
-    if (matchedCustomer) {
+    if (res.mode === 'CLOUD_API' && res.ok) {
+      await onRefreshInteractions?.();
+    } else if (matchedCustomer) {
       await onSaveInteraction({
         id: `crm-int-${Date.now()}`,
         clienteId: matchedCustomer.id,

@@ -1,0 +1,511 @@
+import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { createClient } from "jsr:@supabase/supabase-js@2";
+
+const EXACT_ORIGINS = new Set([
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "http://localhost:5174",
+  "http://127.0.0.1:5174",
+  "https://juju-delivery-app.netlify.app",
+  "http://juju-delivery-app.netlify.app",
+]);
+const PREVIEW_RE = /^https:\/\/[a-z0-9-]+--juju-delivery-app\.netlify\.app$/i;
+const GRAPH_VERSION = Deno.env.get("META_GRAPH_VERSION") || "v22.0";
+
+function cors(req: Request): Record<string, string> {
+  const o = req.headers.get("Origin") || "";
+  const allow =
+    EXACT_ORIGINS.has(o) || PREVIEW_RE.test(o)
+      ? o
+      : "https://juju-delivery-app.netlify.app";
+  return {
+    "Access-Control-Allow-Origin": allow,
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Vary": "Origin",
+  };
+}
+
+const json = (body: unknown, status: number, h: Record<string, string>) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { ...h, "Content-Type": "application/json" },
+  });
+
+function toMetaE164Digits(raw: string): string {
+  const d = String(raw || "").replace(/\D/g, "");
+  if (d.length === 10 || d.length === 11) return "55" + d;
+  return d;
+}
+
+function normalizeBrPhone(raw: string): string {
+  const d = String(raw || "").replace(/\D/g, "");
+  if ((d.length === 12 || d.length === 13) && d.startsWith("55")) {
+    return d.slice(2);
+  }
+  return d;
+}
+
+function resolvePhoneNumberId(
+  unidadeId: string | null | undefined,
+  cfg: Record<string, any>
+): string {
+  const map = (cfg?.unitPhoneNumberIds || {}) as Record<string, string>;
+  if (unidadeId && map[unidadeId] && String(map[unidadeId]).trim()) {
+    return String(map[unidadeId]).trim();
+  }
+  if (cfg?.defaultPhoneNumberId && String(cfg.defaultPhoneNumberId).trim()) {
+    return String(cfg.defaultPhoneNumberId).trim();
+  }
+  return (Deno.env.get("META_WHATSAPP_PHONE_NUMBER_ID") || "").trim();
+}
+
+async function getMonthlyMarketingUsage(
+  admin: ReturnType<typeof createClient>
+): Promise<number> {
+  const now = new Date();
+  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0));
+  const { count } = await admin
+    .from("whatsapp_mensagens")
+    .select("id", { count: "exact", head: true })
+    .eq("direcao", "OUTBOUND")
+    .eq("template_categoria", "MARKETING")
+    .gte("created_at", monthStart.toISOString());
+  return Number(count || 0);
+}
+
+async function ensureConversation(
+  admin: ReturnType<typeof createClient>,
+  params: {
+    conversaId?: string | null;
+    rawPhone: string;
+    phoneNumberId: string;
+    unidadeId?: string | null;
+    clienteId?: string | null;
+  }
+): Promise<{ id: string; janela_24h_expira_em: string | null } | null> {
+  if (params.conversaId) {
+    const { data } = await admin
+      .from("whatsapp_conversas")
+      .select("id, janela_24h_expira_em")
+      .eq("id", params.conversaId)
+      .maybeSingle();
+    if (data?.id) return data;
+  }
+
+  const norm = normalizeBrPhone(params.rawPhone);
+  if (!norm) return null;
+
+  let q = admin
+    .from("whatsapp_conversas")
+    .select("id, janela_24h_expira_em")
+    .eq("telefone_normalizado", norm);
+  q = params.phoneNumberId
+    ? q.eq("whatsapp_phone_number_id", params.phoneNumberId)
+    : q.is("whatsapp_phone_number_id", null);
+
+  const { data: existing } = await q.maybeSingle();
+  if (existing?.id) return existing;
+
+  const { data: created } = await admin
+    .from("whatsapp_conversas")
+    .insert({
+      cliente_telefone: params.rawPhone,
+      cliente_id: params.clienteId || null,
+      unidade_id: params.unidadeId || null,
+      whatsapp_phone_number_id: params.phoneNumberId || null,
+      modo: "HUMANO",
+      ultima_mensagem_em: new Date().toISOString(),
+    })
+    .select("id, janela_24h_expira_em")
+    .single();
+  return created || null;
+}
+
+Deno.serve(async (req: Request) => {
+  const h = cors(req);
+  if (req.method === "OPTIONS") return new Response("ok", { headers: h });
+  if (req.method !== "POST") return json({ ok: false, message: "Method not allowed" }, 405, h);
+
+  try {
+    const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
+    const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+    const accessToken = Deno.env.get("META_WHATSAPP_ACCESS_TOKEN") || "";
+    const wabaId = Deno.env.get("META_WABA_ID") || "";
+
+    if (!supabaseUrl || !serviceKey) {
+      return json({ ok: false, message: "Configuração do servidor indisponível." }, 500, h);
+    }
+
+    const authHeader = req.headers.get("Authorization") || "";
+    const jwt = authHeader.replace(/^Bearer\s+/i, "").trim();
+    if (!jwt) return json({ ok: false, message: "Sessão expirada ou não autenticada." }, 401, h);
+
+    const admin = createClient(supabaseUrl, serviceKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+
+    const { data: authData, error: authErr } = await admin.auth.getUser(jwt);
+    const callerEmail = (authData?.user?.email || "").trim().toLowerCase();
+    if (authErr || !callerEmail) {
+      return json({ ok: false, message: "Token de usuário inválido." }, 401, h);
+    }
+
+    const { data: profile } = await admin
+      .from("usuarios_perfis")
+      .select("id, email, nome, role, ativo, crm_habilitado, unidades_permitidas")
+      .ilike("email", callerEmail)
+      .maybeSingle();
+
+    if (
+      !profile ||
+      !profile.ativo ||
+      profile.role === "CONFEITEIRO" ||
+      !profile.crm_habilitado
+    ) {
+      return json({ ok: false, message: "Operador sem permissão para o CRM." }, 403, h);
+    }
+
+    const body = await req.json();
+    const action = String(body?.action || "");
+    const unidadeId = body?.unidadeId ? String(body.unidadeId) : null;
+
+    if (
+      unidadeId &&
+      profile.role !== "ADMIN" &&
+      (!Array.isArray(profile.unidades_permitidas) ||
+        !profile.unidades_permitidas.includes(unidadeId))
+    ) {
+      return json({ ok: false, message: "Operador sem acesso a esta unidade." }, 403, h);
+    }
+
+    const { data: cfgRow } = await admin
+      .from("app_configuracoes")
+      .select("valor")
+      .eq("chave", "crm_whatsapp_config")
+      .maybeSingle();
+    const cfg = (cfgRow?.valor || {}) as Record<string, any>;
+
+    // Action 1: healthcheck
+    if (action === "healthcheck") {
+      if (!accessToken) {
+        return json({ ok: false, code: "META_SECRETS_MISSING", message: "META_WHATSAPP_ACCESS_TOKEN não configurado." }, 200, h);
+      }
+      const unitMap = (cfg?.unitPhoneNumberIds || {}) as Record<string, string>;
+      const entries = Object.entries(unitMap).filter(([, pid]) => Boolean(String(pid || "").trim()));
+      const fallbackPid = resolvePhoneNumberId(null, cfg);
+      if (fallbackPid && !entries.some(([, pid]) => pid === fallbackPid)) {
+        entries.unshift(["default", fallbackPid]);
+      }
+      const results = [];
+      for (const [uId, pid] of entries) {
+        const res = await fetch(
+          `https://graph.facebook.com/${GRAPH_VERSION}/${pid}?fields=display_phone_number,verified_name,quality_rating`,
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        );
+        const data = await res.json();
+        results.push({
+          unidadeId: uId,
+          phoneNumberId: pid,
+          ok: res.ok,
+          displayPhoneNumber: data?.display_phone_number || null,
+          verifiedName: data?.verified_name || null,
+          qualityRating: data?.quality_rating || null,
+          error: res.ok ? null : data?.error?.message || `HTTP ${res.status}`,
+        });
+      }
+      return json({ ok: results.every((r) => r.ok), results }, 200, h);
+    }
+
+    // Action 2: sync_templates
+    if (action === "sync_templates") {
+      if (!accessToken || !wabaId) {
+        return json({ ok: false, code: "META_SECRETS_MISSING", message: "META_WHATSAPP_ACCESS_TOKEN ou META_WABA_ID não configurado." }, 200, h);
+      }
+      const res = await fetch(
+        `https://graph.facebook.com/${GRAPH_VERSION}/${wabaId}/message_templates?fields=name,status,category,language,components&limit=100`,
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        return json({ ok: false, message: data?.error?.message || "Erro ao consultar modelos da Meta." }, 400, h);
+      }
+      const templates = (Array.isArray(data?.data) ? data.data : []).map((t: any) => ({
+        name: t.name,
+        status: t.status,
+        category: t.category,
+        language: t.language,
+      }));
+      const marketingUsed = await getMonthlyMarketingUsage(admin);
+      return json({ ok: true, templates, marketingUsed }, 200, h);
+    }
+
+    if (!accessToken) {
+      return json({ ok: false, code: "META_SECRETS_MISSING", message: "Secrets da Meta não configurados no Supabase." }, 500, h);
+    }
+
+    const phoneNumberId = resolvePhoneNumberId(unidadeId, cfg);
+    if (!phoneNumberId) {
+      return json({ ok: false, code: "PHONE_NUMBER_ID_MISSING", message: "Nenhum Phone Number ID configurado para esta loja ou padrão." }, 400, h);
+    }
+
+    const rawPhone = String(body?.phone || "");
+    const toDigits = toMetaE164Digits(rawPhone);
+    if (!toDigits || toDigits.length < 12) {
+      return json({ ok: false, message: "Número de telefone inválido para envio." }, 400, h);
+    }
+
+    const conv = await ensureConversation(admin, {
+      conversaId: body?.conversaId,
+      rawPhone,
+      phoneNumberId,
+      unidadeId,
+      clienteId: body?.clienteId,
+    });
+    if (!conv) {
+      return json({ ok: false, message: "Não foi possível abrir a conversa." }, 500, h);
+    }
+
+    const isWindowOpen =
+      Boolean(conv.janela_24h_expira_em) &&
+      new Date(conv.janela_24h_expira_em as string).getTime() > Date.now();
+
+    // Action 3: send_text (24h window required)
+    if (action === "send_text") {
+      const text = String(body?.message || "").trim();
+      if (!text) return json({ ok: false, message: "Mensagem vazia." }, 400, h);
+      if (!isWindowOpen) {
+        return json({ ok: false, code: "WINDOW_EXPIRED", message: "Janela de 24h encerrada. Envie um Modelo aprovado pela Meta." }, 409, h);
+      }
+
+      const metaRes = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}/messages`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: toDigits,
+          type: "text",
+          text: { preview_url: true, body: text },
+        }),
+      });
+      const metaJson = await metaRes.json();
+      if (!metaRes.ok) {
+        return json({ ok: false, message: metaJson?.error?.message || "Falha no envio via Meta." }, 400, h);
+      }
+
+      const wamid = metaJson?.messages?.[0]?.id || null;
+      await admin.from("whatsapp_mensagens").insert({
+        conversa_id: conv.id,
+        whatsapp_message_id: wamid,
+        direcao: "OUTBOUND",
+        remetente: "HUMANO",
+        tipo: "text",
+        conteudo: text,
+        status_entrega: "sent",
+        operador_nome: profile.nome,
+        operador_email: profile.email,
+      });
+
+      await admin
+        .from("whatsapp_conversas")
+        .update({ ultima_mensagem_em: new Date().toISOString(), nao_lidas_count: 0 })
+        .eq("id", conv.id);
+
+      if (body?.clienteId) {
+        await admin.from("crm_interacoes").insert({
+          cliente_id: body.clienteId,
+          lead_id: body?.leadId || null,
+          tipo: "WHATSAPP_OUT",
+          canal: "WHATSAPP",
+          campanha_codigo: body?.campanhaCodigo || null,
+          mensagem_resumo: text.slice(0, 240),
+          operador_nome: profile.nome,
+        });
+      }
+
+      return json({ ok: true, conversaId: conv.id, wamid }, 200, h);
+    }
+
+    // Action 4: send_media (24h window required)
+    if (action === "send_media") {
+      if (!isWindowOpen) {
+        return json({ ok: false, code: "WINDOW_EXPIRED", message: "Janela de 24h encerrada para envio de mídia avulsa." }, 409, h);
+      }
+      const storagePath = String(body?.storagePath || "").trim();
+      const mediaType = body?.mediaType === "document" ? "document" : "image";
+      const fileName = body?.fileName ? String(body.fileName) : undefined;
+      const mimeType = body?.mimeType ? String(body.mimeType) : null;
+      const caption = body?.caption ? String(body.caption).trim() : "";
+      if (!storagePath) return json({ ok: false, message: "storagePath obrigatório." }, 400, h);
+
+      const { data: signed, error: signErr } = await admin.storage
+        .from("whatsapp-midias")
+        .createSignedUrl(storagePath, 300);
+      if (signErr || !signed?.signedUrl) {
+        return json({ ok: false, message: "Erro ao gerar URL assinada da mídia." }, 500, h);
+      }
+
+      const mediaPayload: Record<string, unknown> = { link: signed.signedUrl };
+      if (caption) mediaPayload.caption = caption;
+      if (mediaType === "document" && fileName) mediaPayload.filename = fileName;
+
+      const metaRes = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}/messages`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: toDigits,
+          type: mediaType,
+          [mediaType]: mediaPayload,
+        }),
+      });
+      const metaJson = await metaRes.json();
+      if (!metaRes.ok) {
+        return json({ ok: false, message: metaJson?.error?.message || "Falha ao enviar mídia." }, 400, h);
+      }
+
+      const wamid = metaJson?.messages?.[0]?.id || null;
+      await admin.from("whatsapp_mensagens").insert({
+        conversa_id: conv.id,
+        whatsapp_message_id: wamid,
+        direcao: "OUTBOUND",
+        remetente: "HUMANO",
+        tipo: mediaType,
+        conteudo: caption || fileName || (mediaType === "image" ? "Imagem enviada" : "Documento enviado"),
+        midia_url: storagePath,
+        midia_mime: mimeType,
+        midia_nome: fileName || null,
+        status_entrega: "sent",
+        operador_nome: profile.nome,
+        operador_email: profile.email,
+      });
+
+      await admin
+        .from("whatsapp_conversas")
+        .update({ ultima_mensagem_em: new Date().toISOString(), nao_lidas_count: 0 })
+        .eq("id", conv.id);
+
+      return json({ ok: true, conversaId: conv.id, wamid }, 200, h);
+    }
+
+    // Action 5: send_template (LGPD + Monthly MARKETING Cap enforced)
+    if (action === "send_template") {
+      const templateName = String(body?.templateName || "").trim();
+      const languageCode = String(body?.languageCode || "pt_BR").trim();
+      const category = String(body?.category || "UTILITY").toUpperCase();
+      const bodyParams = Array.isArray(body?.bodyParams) ? body.bodyParams : [];
+      const renderedPreview = String(body?.renderedPreview || `[Modelo ${templateName}]`);
+
+      if (!templateName) {
+        return json({ ok: false, message: "templateName obrigatório." }, 400, h);
+      }
+
+      if (category === "MARKETING") {
+        if (body?.clienteId) {
+          const { data: cust } = await admin
+            .from("clientes")
+            .select("aceita_campanhas_whatsapp")
+            .eq("id", body.clienteId)
+            .maybeSingle();
+          if (cust && !cust.aceita_campanhas_whatsapp) {
+            return json({ ok: false, code: "LGPD_OPTOUT", message: "Cliente não aceita mensagens de marketing (LGPD)." }, 403, h);
+          }
+        }
+
+        const limit = Number(cfg?.monthlyMarketingLimit ?? 200);
+        if (limit > 0) {
+          const used = await getMonthlyMarketingUsage(admin);
+          if (used >= limit) {
+            return json({ ok: false, code: "MARKETING_LIMIT_REACHED", message: `Teto mensal de ${limit} mensagens MARKETING atingido (${used}/${limit}).`, used, limit }, 429, h);
+          }
+        }
+      }
+
+      const components: unknown[] = [];
+      if (body?.headerMediaUrl) {
+        const headerType = body?.headerMediaType === "document" ? "document" : "image";
+        components.push({
+          type: "header",
+          parameters: [{ type: headerType, [headerType]: { link: String(body.headerMediaUrl) } }],
+        });
+      }
+      if (bodyParams.length > 0) {
+        components.push({
+          type: "body",
+          parameters: bodyParams.map((p: unknown) => ({ type: "text", text: String(p ?? "") })),
+        });
+      }
+
+      const metaRes = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}/messages`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: toDigits,
+          type: "template",
+          template: {
+            name: templateName,
+            language: { code: languageCode },
+            ...(components.length > 0 ? { components } : {}),
+          },
+        }),
+      });
+      const metaJson = await metaRes.json();
+      if (!metaRes.ok) {
+        return json({ ok: false, message: metaJson?.error?.message || "Erro ao enviar modelo Meta." }, 400, h);
+      }
+
+      const wamid = metaJson?.messages?.[0]?.id || null;
+      await admin.from("whatsapp_mensagens").insert({
+        conversa_id: conv.id,
+        whatsapp_message_id: wamid,
+        direcao: "OUTBOUND",
+        remetente: "HUMANO",
+        tipo: "template",
+        conteudo: renderedPreview,
+        template_name: templateName,
+        template_categoria: ["UTILITY", "MARKETING", "AUTHENTICATION"].includes(category) ? category : "UTILITY",
+        campanha_codigo: body?.campanhaCodigo || null,
+        status_entrega: "sent",
+        operador_nome: profile.nome,
+        operador_email: profile.email,
+      });
+
+      await admin
+        .from("whatsapp_conversas")
+        .update({ ultima_mensagem_em: new Date().toISOString() })
+        .eq("id", conv.id);
+
+      if (body?.clienteId) {
+        await admin.from("crm_interacoes").insert({
+          cliente_id: body.clienteId,
+          lead_id: body?.leadId || null,
+          tipo: "WHATSAPP_OUT",
+          canal: "WHATSAPP",
+          campanha_codigo: body?.campanhaCodigo || null,
+          mensagem_resumo: renderedPreview.slice(0, 240),
+          operador_nome: profile.nome,
+        });
+      }
+
+      return json({ ok: true, conversaId: conv.id, wamid }, 200, h);
+    }
+
+    return json({ ok: false, message: "Ação desconhecida." }, 400, h);
+  } catch (err) {
+    console.error("whatsapp-send error:", err);
+    return json({ ok: false, message: "Erro interno no envio WhatsApp." }, 500, h);
+  }
+});

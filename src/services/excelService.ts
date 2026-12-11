@@ -632,8 +632,34 @@ export class ExcelService {
     XLSX.utils.book_append_sheet(wb, safeJsonToSheet(extraTables.conciliacaoPeriodosFechados || []), 'Conciliacao_Periodos');
     XLSX.utils.book_append_sheet(wb, safeJsonToSheet(extraTables.avisosAtividade || []), 'Avisos_Atividade');
     XLSX.utils.book_append_sheet(wb, safeJsonToSheet(extraTables.configAssistente || []), 'Config_Assistente');
-    XLSX.utils.book_append_sheet(wb, safeJsonToSheet(extraTables.whatsappConversas || []), 'WhatsApp_Conversas');
-    XLSX.utils.book_append_sheet(wb, safeJsonToSheet(extraTables.whatsappMensagens || []), 'WhatsApp_Mensagens');
+    XLSX.utils.book_append_sheet(
+      wb,
+      safeJsonToSheet(extraTables.whatsappConversas || [], [
+        'id',
+        'cliente_telefone',
+        'telefone_normalizado',
+        'contato_nome',
+        'unidade_id',
+        'atribuido_para_nome',
+        'nao_lidas_count',
+        'ultima_mensagem_em',
+      ]),
+      'WhatsApp_Conversas'
+    );
+    XLSX.utils.book_append_sheet(
+      wb,
+      safeJsonToSheet(extraTables.whatsappMensagens || [], [
+        'id',
+        'conversa_id',
+        'direcao',
+        'tipo',
+        'conteudo',
+        'status_entrega',
+        'operador_nome',
+        'created_at',
+      ]),
+      'WhatsApp_Mensagens'
+    );
 
     XLSX.writeFile(wb, `Beju_Caramelos_Backup_Completo_${new Date().toISOString().slice(0, 10)}.xlsx`);
   }

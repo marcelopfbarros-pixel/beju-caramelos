@@ -9,15 +9,19 @@ import {
   CrmReguasConfig,
   CrmRfmSegment,
   CrmStageConfig,
+  CrmWhatsAppCloudConfig,
   Customer,
   FinancialPaymentChannel,
   Order,
   OrderFinancialRecord,
   StoreUnit,
   UserProfile,
+  WhatsAppChannelMetrics,
 } from '../types';
 import {
   DEFAULT_CRM_STAGES,
+  DEFAULT_CRM_WHATSAPP_CONFIG,
+  EMPTY_WHATSAPP_CHANNEL_METRICS,
   FIXED_STAGE_LOST,
   FIXED_STAGE_WON,
   classifyCustomerRfm,
@@ -55,6 +59,9 @@ interface CrmRoiTabProps {
   queueItems?: CrmProspectQueueItem[];
   leads?: CrmLead[];
   stages?: CrmStageConfig[];
+  whatsappConfig?: CrmWhatsAppCloudConfig;
+  whatsappMetrics?: WhatsAppChannelMetrics;
+  onOpenWhatsAppConfig?: () => void;
 }
 
 const SEGMENT_LABELS: Record<CrmRfmSegment, { label: string; cls: string; barCls: string }> = {
@@ -108,6 +115,9 @@ export const CrmRoiTab: React.FC<CrmRoiTabProps> = ({
   queueItems = [],
   leads = [],
   stages = DEFAULT_CRM_STAGES,
+  whatsappConfig = DEFAULT_CRM_WHATSAPP_CONFIG,
+  whatsappMetrics = EMPTY_WHATSAPP_CHANNEL_METRICS,
+  onOpenWhatsAppConfig,
 }) => {
   const allowedUnitIds = useMemo(() => {
     if (userProfile.role === 'ADMIN') return units.map(u => u.id);
@@ -888,21 +898,103 @@ export const CrmRoiTab: React.FC<CrmRoiTabProps> = ({
       </section>
 
       {/* WhatsApp Channel Mode Card */}
-      <div className="bg-white border border-[#e2e8f0] rounded-xl p-4 space-y-2 shadow-2xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <h3 className="text-xs font-bold text-slate-900">
-              Canal WhatsApp: Modo Manual Ativo (Custo R$ 0,00/mês)
-            </h3>
-          </div>
-          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
-            Opção 2 Ativa
-          </span>
-        </div>
-        <p className="text-[11px] text-slate-600 leading-relaxed">
-          Os envios usam o WhatsApp Web/App oficial com links rastreados e registro automático no histórico do CRM. Quando desejar automação completa (<strong>API Oficial Meta + Coexistência</strong>), a estrutura de banco já está pronta — basta verificar o CNPJ na Meta, conectar o número em Coexistência e ativar as Edge Functions de webhook e envio.
-        </p>
+      <div className="bg-white border border-[#e2e8f0] rounded-xl p-4 space-y-3 shadow-2xs">
+        {whatsappConfig.transportMode === 'CLOUD_API' ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <h3 className="text-xs font-bold text-slate-900">
+                  Canal WhatsApp: API Oficial Meta Ativa
+                </h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                  API Oficial Ativa •{' '}
+                  {units
+                    .filter(u => Boolean(whatsappConfig.unitPhoneNumberIds?.[u.id]))
+                    .map(u => u.nome)
+                    .join(' & ') || 'Número Padrão'}
+                </span>
+                {onOpenWhatsAppConfig && (
+                  <button
+                    type="button"
+                    onClick={onOpenWhatsAppConfig}
+                    className="text-[11px] font-semibold text-brand-700 hover:underline cursor-pointer"
+                  >
+                    Configurar Canal
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                <div className="text-[10px] font-mono uppercase text-slate-500">
+                  Conversas 24h (Grátis)
+                </div>
+                <div className="text-sm font-mono font-bold text-slate-900 mt-0.5">
+                  {whatsappMetrics.activeWindow24hCount}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                <div className="text-[10px] font-mono uppercase text-slate-500">
+                  Entregues / Lidas
+                </div>
+                <div className="text-sm font-mono font-bold text-emerald-700 mt-0.5">
+                  {pct(whatsappMetrics.deliveredCount, whatsappMetrics.sentOutboundCount)}% /{' '}
+                  {pct(whatsappMetrics.readCount, whatsappMetrics.sentOutboundCount)}%
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  {whatsappMetrics.coexistenceEchoCount} ecos via celular
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                <div className="text-[10px] font-mono uppercase text-slate-500">
+                  Teto MARKETING (Mês)
+                </div>
+                <div className="text-sm font-mono font-bold text-slate-900 mt-0.5">
+                  {whatsappMetrics.monthlyMarketingUsed} / {whatsappConfig.monthlyMarketingLimit}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                <div className="text-[10px] font-mono uppercase text-slate-500">
+                  Opt-outs LGPD
+                </div>
+                <div className="text-sm font-mono font-bold text-rose-700 mt-0.5">
+                  {whatsappMetrics.optOutCount}
+                </div>
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <h3 className="text-xs font-bold text-slate-900">
+                  Canal WhatsApp: Modo Manual Ativo (Custo R$ 0,00/mês)
+                </h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                  Modo Manual Ativo
+                </span>
+                {onOpenWhatsAppConfig && (
+                  <button
+                    type="button"
+                    onClick={onOpenWhatsAppConfig}
+                    className="text-[11px] font-semibold text-brand-700 hover:underline cursor-pointer"
+                  >
+                    Configurar Canal
+                  </button>
+                )}
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              Os envios usam o WhatsApp Web/App oficial com links rastreados e registro automático no histórico do CRM. Quando desejar automação completa (<strong>API Oficial Meta + Coexistência</strong>), ative o modo API Oficial em <strong>Configurar CRM → Canal WhatsApp</strong>.
+            </p>
+          </>
+        )}
       </div>
     </div>
   );

@@ -9,6 +9,7 @@ import {
   CrmReguasConfig,
   CrmSpecialDate,
   CrmStageConfig,
+  CrmWhatsAppCloudConfig,
   Customer,
   FinancialPaymentChannel,
   Order,
@@ -17,6 +18,8 @@ import {
   Product,
   StoreUnit,
   UserProfile,
+  WhatsAppChannelMetrics,
+  WhatsAppConversation,
 } from '../types';
 import {
   Users,
@@ -41,6 +44,7 @@ import {
   ExternalLink,
   DollarSign,
   Kanban,
+  MessageCircle,
   MessageSquare,
   BarChart3,
   Settings,
@@ -62,6 +66,8 @@ import { CrmKanbanTab } from '../components/CrmKanbanTab';
 import { CrmProspeccaoTab } from '../components/CrmProspeccaoTab';
 import { CrmReguasTab } from '../components/CrmReguasTab';
 import { CrmRoiTab } from '../components/CrmRoiTab';
+import { CrmWhatsAppChatDrawer } from '../components/CrmWhatsAppChatDrawer';
+import { ParsedWhatsAppOrder } from '../services/whatsappParserService';
 import { ImportarProspectsModal } from '../components/ImportarProspectsModal';
 import { formatCurrencyBR } from '../components/CurrencyInput';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
@@ -78,6 +84,8 @@ import {
   DEFAULT_CRM_PROSPECCAO_CONFIG,
   DEFAULT_CRM_REGUAS_CONFIG,
   DEFAULT_CRM_STAGES,
+  DEFAULT_CRM_WHATSAPP_CONFIG,
+  EMPTY_WHATSAPP_CHANNEL_METRICS,
   FIXED_STAGE_LOST,
   FIXED_STAGE_WON,
   buildPlaybookQueue,
@@ -104,7 +112,7 @@ import {
   CepAddressResult
 } from '../services/cepService';
 
-export type ClientesSectionTab = 'BASE' | 'PROSPECCAO' | 'KANBAN' | 'REGUAS' | 'ROI';
+export type ClientesSectionTab = 'BASE' | 'PROSPECCAO' | 'KANBAN' | 'REGUAS' | 'CHAT' | 'ROI';
 
 interface ClientesScreenProps {
   customers: Customer[];
@@ -152,6 +160,15 @@ interface ClientesScreenProps {
   adminUsers?: Array<{ nome: string; email: string }>;
   onReturnLeadToProspecting?: (lead: CrmLead, adminEmail: string, adminPin: string) => Promise<void>;
   onConvertLeadToOrder?: (lead: CrmLead) => void;
+  crmWhatsAppConfig?: CrmWhatsAppCloudConfig;
+  whatsappConversations?: WhatsAppConversation[];
+  whatsappChannelMetrics?: WhatsAppChannelMetrics;
+  whatsappMessageRefreshNonce?: number;
+  onSaveCrmWhatsAppConfig?: (config: CrmWhatsAppCloudConfig) => void;
+  onWhatsAppConversationUpdated?: (updated: WhatsAppConversation) => void;
+  onRefreshWhatsAppConversations?: () => Promise<void> | void;
+  onRefreshCrmInteractions?: () => Promise<void> | void;
+  onImportParsedOrderFromChat?: (parsed: ParsedWhatsAppOrder) => void;
 }
 
 const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
@@ -230,13 +247,30 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
   adminUsers = [],
   onReturnLeadToProspecting,
   onConvertLeadToOrder,
+  crmWhatsAppConfig = DEFAULT_CRM_WHATSAPP_CONFIG,
+  whatsappConversations = [],
+  whatsappChannelMetrics = EMPTY_WHATSAPP_CHANNEL_METRICS,
+  whatsappMessageRefreshNonce = 0,
+  onSaveCrmWhatsAppConfig,
+  onWhatsAppConversationUpdated,
+  onRefreshWhatsAppConversations,
+  onRefreshCrmInteractions,
+  onImportParsedOrderFromChat,
 }) => {
   const crmAllowed = canAccessCrm(userProfile);
   const canConfigCrm = Boolean(userProfile && canConfigureCrm(userProfile.role));
   const [activeSection, setActiveSection] = useState<ClientesSectionTab>('BASE');
   const [isCrmConfigOpen, setIsCrmConfigOpen] = useState(false);
+  const [crmConfigInitialTab, setCrmConfigInitialTab] = useState<
+    'PROSPECCAO' | 'ESTAGIOS' | 'REGUAS' | 'CANAL_WHATSAPP'
+  >('PROSPECCAO');
   const [isImportProspectsOpen, setIsImportProspectsOpen] = useState(false);
   const [kanbanCreateSignal, setKanbanCreateSignal] = useState(0);
+
+  const totalUnreadWhatsApp = useMemo(
+    () => whatsappConversations.reduce((acc, c) => acc + (c.naoLidasCount || 0), 0),
+    [whatsappConversations]
+  );
 
   useEffect(() => {
     if (!crmAllowed && activeSection !== 'BASE') {
@@ -770,6 +804,11 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
       const activeTotal = q.filter(i => i.eligibility !== 'OPTED_OUT').length;
       return `${ready} prontos • ${activeTotal} na fila`;
     }
+    if (activeSection === 'CHAT') {
+      return `${whatsappConversations.length} conversa(s)${
+        totalUnreadWhatsApp > 0 ? ` • ${totalUnreadWhatsApp} não lida(s)` : ''
+      }`;
+    }
     const attr = computeClosedLoopAttribution({
       interactions: crmInteractions,
       orders,
@@ -798,6 +837,8 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
     financialRecords,
     financialChannels,
     activeUnitId,
+    whatsappConversations.length,
+    totalUnreadWhatsApp,
   ]);
 
   const renderCustomerOrdersHistory = (customer: Customer, mode: 'TABLE' | 'CARDS') => {
@@ -1082,6 +1123,27 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
               <button
                 type="button"
                 role="tab"
+                aria-selected={activeSection === 'CHAT'}
+                title="Chat WhatsApp (API Oficial Meta)"
+                aria-label="Chat"
+                onClick={() => setActiveSection('CHAT')}
+                className={`h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                  activeSection === 'CHAT'
+                    ? 'bg-white text-emerald-800 border border-emerald-500 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <MessageCircle className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                <span className="hidden sm:inline">Chat</span>
+                {totalUnreadWhatsApp > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white leading-none">
+                    {totalUnreadWhatsApp}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={activeSection === 'ROI'}
                 title="Resultados & Retenção"
                 aria-label="Resultados"
@@ -1290,7 +1352,10 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           {crmAllowed && canConfigCrm && (
             <button
               type="button"
-              onClick={() => setIsCrmConfigOpen(true)}
+              onClick={() => {
+                setCrmConfigInitialTab('PROSPECCAO');
+                setIsCrmConfigOpen(true);
+              }}
               title="Configurar CRM"
               aria-label="Configurar CRM"
               className="flex items-center justify-center h-8 w-8 p-0 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors shadow-xs cursor-pointer"
@@ -1318,6 +1383,8 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           config={crmProspeccaoConfig}
           userProfile={effectiveUserProfile}
           viewMode={prospeccaoViewMode}
+          whatsappConfig={crmWhatsAppConfig}
+          monthlyMarketingUsed={whatsappChannelMetrics.monthlyMarketingUsed}
           onOpenImportModal={() => setIsImportProspectsOpen(true)}
           onSaveProspect={onSaveCrmProspect || (async () => undefined)}
           onDeleteProspect={onDeleteCrmProspect || (async () => undefined)}
@@ -1341,6 +1408,8 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           activeUnitId={activeUnitId}
           viewMode={kanbanViewMode}
           createSignal={kanbanCreateSignal}
+          whatsappConfig={crmWhatsAppConfig}
+          onRefreshInteractions={onRefreshCrmInteractions}
           onSaveLead={onSaveCrmLead || (async () => undefined)}
           onDeleteLead={onDeleteCrmLead || (async () => undefined)}
           onSaveInteraction={onSaveCrmInteraction || (async () => undefined)}
@@ -1363,10 +1432,34 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           userProfile={effectiveUserProfile}
           activeUnitId={activeUnitId}
           viewMode={reguasViewMode}
+          whatsappConfig={crmWhatsAppConfig}
+          monthlyMarketingUsed={whatsappChannelMetrics.monthlyMarketingUsed}
+          onRefreshInteractions={onRefreshCrmInteractions}
           onSaveCustomer={onSaveCustomer}
           onEditCustomer={handleOpenEdit}
           editingCustomerId={isModalOpen ? editingCustomer.id : undefined}
           onSaveInteraction={onSaveCrmInteraction || (async () => undefined)}
+        />
+      ) : crmAllowed && activeSection === 'CHAT' ? (
+        <CrmWhatsAppChatDrawer
+          conversations={whatsappConversations}
+          units={units}
+          customers={customers}
+          products={products}
+          crmLeads={crmLeads}
+          userProfile={effectiveUserProfile}
+          whatsappConfig={crmWhatsAppConfig}
+          messageRefreshNonce={whatsappMessageRefreshNonce}
+          mode="inline"
+          canConfigCrm={canConfigCrm}
+          onOpenWhatsAppConfig={() => {
+            setCrmConfigInitialTab('CANAL_WHATSAPP');
+            setIsCrmConfigOpen(true);
+          }}
+          onConversationUpdated={onWhatsAppConversationUpdated}
+          onRefreshConversations={onRefreshWhatsAppConversations}
+          onCreateLeadFromChat={onSaveCrmLead}
+          onImportParsedOrder={onImportParsedOrderFromChat}
         />
       ) : crmAllowed && activeSection === 'ROI' ? (
         <CrmRoiTab
@@ -1383,6 +1476,16 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           queueItems={crmProspectQueue}
           leads={crmLeads}
           stages={crmStages}
+          whatsappConfig={crmWhatsAppConfig}
+          whatsappMetrics={whatsappChannelMetrics}
+          onOpenWhatsAppConfig={
+            canConfigCrm
+              ? () => {
+                  setCrmConfigInitialTab('CANAL_WHATSAPP');
+                  setIsCrmConfigOpen(true);
+                }
+              : undefined
+          }
         />
       ) : (
       <>
@@ -2566,10 +2669,15 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           stages={crmStages}
           reguasConfig={crmReguasConfig}
           prospeccaoConfig={crmProspeccaoConfig}
+          units={units}
+          whatsappConfig={crmWhatsAppConfig}
+          monthlyMarketingUsed={whatsappChannelMetrics.monthlyMarketingUsed}
+          initialTab={crmConfigInitialTab}
           leadCountByStage={leadCountByStage}
           onSaveStages={onSaveCrmStages || (() => undefined)}
           onSaveReguas={onSaveCrmReguas || (() => undefined)}
           onSaveProspeccao={onSaveCrmProspeccaoConfig}
+          onSaveWhatsAppConfig={onSaveCrmWhatsAppConfig}
         />
       )}
     </div>

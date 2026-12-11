@@ -3,13 +3,16 @@ import {
   CrmProspect,
   CrmProspectAttachment,
   CrmProspectQueueItem,
+  CrmProspectQueueMode,
   CrmProspectQueueStatus,
   CrmProspectStatus,
   CrmProspectTemplate,
   CrmProspeccaoConfig,
+  CrmWhatsAppCloudConfig,
   Customer,
   UserProfile,
 } from '../types';
+import { formatCurrencyBR } from './CurrencyInput';
 import {
   buildTrackedCardapioUrl,
   renderCrmTemplate,
@@ -61,6 +64,8 @@ interface CrmProspeccaoTabProps {
   config: CrmProspeccaoConfig;
   userProfile: UserProfile;
   viewMode: 'BOARD' | 'CARDS' | 'TABLE';
+  whatsappConfig?: CrmWhatsAppCloudConfig;
+  monthlyMarketingUsed?: number;
   onOpenImportModal: () => void;
   onSaveProspect: (prospect: CrmProspect) => Promise<CrmProspect | void> | CrmProspect | void;
   onDeleteProspect: (prospectId: string) => Promise<void> | void;
@@ -140,6 +145,8 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
   config,
   userProfile,
   viewMode,
+  whatsappConfig,
+  monthlyMarketingUsed = 0,
   onOpenImportModal,
   onSaveProspect,
   onDeleteProspect,
@@ -239,6 +246,8 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
   const [uploadingScheduleFile, setUploadingScheduleFile] = useState(false);
   const [scheduleFileError, setScheduleFileError] = useState<string | null>(null);
   const [savingSchedule, setSavingSchedule] = useState(false);
+  const [scheduleQueueMode, setScheduleQueueMode] = useState<CrmProspectQueueMode>('ASSISTIDO');
+  const [scheduleConfirmApiCost, setScheduleConfirmApiCost] = useState(false);
   const scheduleFileInputRef = useRef<HTMLInputElement>(null);
 
   const activeTemplates = useMemo(
@@ -691,6 +700,13 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
     }
     setScheduleAttachment(null);
     setScheduleFileError(null);
+    const allowApi =
+      whatsappConfig?.transportMode === 'CLOUD_API' &&
+      Boolean(whatsappConfig?.enableApiProspectingQueue);
+    const defaultMode: CrmProspectQueueMode =
+      allowApi && whatsappConfig?.defaultProspectQueueMode === 'API' ? 'API' : 'ASSISTIDO';
+    setScheduleQueueMode(defaultMode);
+    setScheduleConfirmApiCost(false);
     setIsScheduleOpen(true);
   };
 
@@ -744,6 +760,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
 
   const handleConfirmSchedule = async () => {
     if (schedulePreview.length === 0) return;
+    if (scheduleQueueMode === 'API' && !scheduleConfirmApiCost) return;
     setSavingSchedule(true);
     try {
       const loteEnvioId = `lote-${Date.now()}`;
@@ -755,7 +772,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
           templateId: d.template.id,
           campanhaCodigo: d.campanhaCodigo,
           mensagemRenderizada: d.mensagemRenderizada,
-          modoEnvio: 'ASSISTIDO',
+          modoEnvio: scheduleQueueMode,
           status: 'PENDENTE',
           agendadoPara: d.agendadoParaIso,
           tentativas: 0,
@@ -2060,6 +2077,11 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                                 >
                                   {prospect?.nome || 'Contato'}
                                 </h4>
+                                {item.modoEnvio === 'API' && (
+                                  <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-brand-50 text-brand-700 border border-brand-200 shrink-0">
+                                    API Meta
+                                  </span>
+                                )}
                               </div>
                               <p className="text-[11px] font-mono text-slate-500 truncate">
                                 {prospect?.telefone || '—'}
@@ -3193,6 +3215,73 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                 )}
               </div>
 
+              {whatsappConfig?.transportMode === 'CLOUD_API' &&
+                whatsappConfig?.enableApiProspectingQueue && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800">Modo de Envio deste Lote</span>
+                      <span className="text-[11px] font-mono text-slate-500">
+                        Teto MARKETING: {monthlyMarketingUsed} / {whatsappConfig.monthlyMarketingLimit}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setScheduleQueueMode('ASSISTIDO')}
+                        className={`text-left rounded-lg p-2.5 bg-white cursor-pointer ${
+                          scheduleQueueMode === 'ASSISTIDO'
+                            ? 'border-2 border-brand-600'
+                            : 'border border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-bold text-slate-900">Envio Assistido</span>
+                          <span className="font-bold text-emerald-700">R$ 0,00</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Disparo manual com 1 clique no WhatsApp Web/App.
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setScheduleQueueMode('API')}
+                        className={`text-left rounded-lg p-2.5 bg-white cursor-pointer ${
+                          scheduleQueueMode === 'API'
+                            ? 'border-2 border-brand-600'
+                            : 'border border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-bold text-slate-900">API Oficial Meta</span>
+                          <span className="font-semibold text-amber-700">MARKETING</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Worker automático em horário comercial (juju_prospeccao_v1).
+                        </p>
+                      </button>
+                    </div>
+
+                    {scheduleQueueMode === 'API' && (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 space-y-1.5 text-amber-950">
+                        <p className="text-[11px]">
+                          <strong>Estimativa de tarifa Meta:</strong> {schedulePreview.length} contato(s) × modelo MARKETING = R${' '}
+                          {formatCurrencyBR(schedulePreview.length * 0.3)} a R${' '}
+                          {formatCurrencyBR(schedulePreview.length * 0.42)}.
+                        </p>
+                        <label className="flex items-center gap-2 text-[11px] font-semibold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={scheduleConfirmApiCost}
+                            onChange={e => setScheduleConfirmApiCost(e.target.checked)}
+                            className="accent-brand-600"
+                          />
+                          <span>Confirmo o envio automático via API Meta (tarifa MARKETING).</span>
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )}
+
               <div className="border border-slate-200 rounded-xl overflow-hidden">
                 <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-700">
                   Prévia dos Horários Agendados ({schedulePreview.length})
@@ -3231,7 +3320,11 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
               </button>
               <button
                 type="button"
-                disabled={savingSchedule || schedulePreview.length === 0}
+                disabled={
+                  savingSchedule ||
+                  schedulePreview.length === 0 ||
+                  (scheduleQueueMode === 'API' && !scheduleConfirmApiCost)
+                }
                 onClick={() => void handleConfirmSchedule()}
                 className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
               >

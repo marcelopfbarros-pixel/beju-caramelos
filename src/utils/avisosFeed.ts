@@ -46,7 +46,7 @@ export interface AvisoFeedItem {
   targetScreen?: ScreenId;
   targetOrderId?: string;
   targetOrderStatus?: string;
-  targetClientesTab?: 'BASE' | 'KANBAN' | 'REGUAS' | 'ROI';
+  targetClientesTab?: 'BASE' | 'PROSPECCAO' | 'KANBAN' | 'REGUAS' | 'CHAT' | 'ROI';
   isAutoDerived?: boolean;
 }
 
@@ -102,6 +102,8 @@ function getNoticeMeta(tipo: ActivityNoticeType): {
       return { category: 'ENCOMENDOES', emoji: '🎂', badgeLabel: 'Aniversário', tone: 'pink', targetScreen: 'clientes' };
     case 'CRM_LEAD_PARADO':
       return { category: 'ATRASADOS', emoji: '💬', badgeLabel: 'Funil Parado', tone: 'amber', targetScreen: 'clientes' };
+    case 'WHATSAPP_INBOUND':
+      return { category: 'ENCOMENDOES', emoji: '💬', badgeLabel: 'WhatsApp', tone: 'emerald', targetScreen: 'clientes' };
     default:
       return { category: 'EQUIPE', emoji: '✨', badgeLabel: 'Novidade', tone: 'pink', targetScreen: 'pedidos' };
   }
@@ -148,7 +150,7 @@ export function buildAvisosFeed(params: {
 
   // 1. Persisted user-action events within the active window
   for (const ev of events) {
-    if (!crmEnabled && (ev.tipo === 'CRM_ANIVERSARIO' || ev.tipo === 'CRM_LEAD_PARADO')) {
+    if (!crmEnabled && (ev.tipo === 'CRM_ANIVERSARIO' || ev.tipo === 'CRM_LEAD_PARADO' || ev.tipo === 'WHATSAPP_INBOUND')) {
       continue;
     }
     const ts = new Date(ev.createdAt).getTime();
@@ -175,6 +177,7 @@ export function buildAvisosFeed(params: {
         meta.targetScreen === 'pedidos' && ev.referenciaId && orders.some(o => o.id === ev.referenciaId)
           ? ev.referenciaId
           : undefined,
+      targetClientesTab: ev.tipo === 'WHATSAPP_INBOUND' ? 'CHAT' : undefined,
       isAutoDerived: false,
     });
   }

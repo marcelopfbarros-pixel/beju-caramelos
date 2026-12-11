@@ -4,6 +4,8 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 const EXACT_ORIGINS = new Set([
   "http://localhost:5173",
   "http://127.0.0.1:5173",
+  "http://localhost:5174",
+  "http://127.0.0.1:5174",
   "https://juju-delivery-app.netlify.app",
   "http://juju-delivery-app.netlify.app",
 ]);

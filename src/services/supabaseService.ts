@@ -45,7 +45,15 @@ import {
   CrmProspectQueueItem,
   CrmProspectQueueMode,
   CrmProspectQueueStatus,
-  CrmSpecialDate
+  CrmSpecialDate,
+  WhatsAppConversation,
+  WhatsAppMessage,
+  WhatsAppChannelMetrics,
+  WhatsAppMessageDirection,
+  WhatsAppMessageDeliveryStatus,
+  MetaTemplateCategory,
+  MetaHealthcheckUnitResult,
+  MetaSyncedTemplate,
 } from '../types';
 import { MAX_PROSPECT_ATTACHMENT_BYTES } from '../utils/prospectAttachment';
 import { decodePaymentInstructions, encodePaymentInstructions } from '../utils/paymentStatus';
@@ -3343,5 +3351,339 @@ export class SupabaseService {
     }
 
     return allRows;
+  }
+
+  // ==========================================
+  // WHATSAPP CLOUD API & COEXISTENCE (CRM FASE B)
+  // ==========================================
+
+  private static mapWhatsAppConversationRow(c: any): WhatsAppConversation {
+    return {
+      id: String(c.id),
+      clienteTelefone: String(c.cliente_telefone || ''),
+      telefoneNormalizado: String(c.telefone_normalizado || ''),
+      clienteId: c.cliente_id || undefined,
+      unidadeId: c.unidade_id || undefined,
+      whatsappPhoneNumberId: c.whatsapp_phone_number_id || undefined,
+      contatoNome: c.contato_nome || undefined,
+      modo: String(c.modo || 'HUMANO'),
+      janela24hExpiraEm: c.janela_24h_expira_em || undefined,
+      ultimaMensagemEm: c.ultima_mensagem_em || undefined,
+      naoLidasCount: Number(c.nao_lidas_count || 0),
+      ultimaLeituraOperadorEm: c.ultima_leitura_operador_em || undefined,
+      atribuidoParaEmail: c.atribuido_para_email || undefined,
+      atribuidoParaNome: c.atribuido_para_nome || undefined,
+      atribuidoEm: c.atribuido_em || undefined,
+      createdAt: c.created_at || undefined,
+    };
+  }
+
+  static async getWhatsAppConversations(): Promise<WhatsAppConversation[]> {
+    if (!this.isConfigured()) return [];
+    const { data, error } = await supabase!
+      .from('whatsapp_conversas')
+      .select('*')
+      .order('ultima_mensagem_em', { ascending: false, nullsFirst: false })
+      .limit(200);
+    if (error) {
+      console.warn('Falha ao buscar whatsapp_conversas:', error);
+      return [];
+    }
+    return (data || []).map(row => this.mapWhatsAppConversationRow(row));
+  }
+
+  static async getWhatsAppMessages(conversaId: string, limit = 150): Promise<WhatsAppMessage[]> {
+    if (!this.isConfigured() || !conversaId) return [];
+    const { data, error } = await supabase!
+      .from('whatsapp_mensagens')
+      .select('*')
+      .eq('conversa_id', conversaId)
+      .order('created_at', { ascending: true })
+      .limit(limit);
+    if (error) {
+      console.warn('Falha ao buscar whatsapp_mensagens:', error);
+      return [];
+    }
+    return (data || []).map((m: any) => ({
+      id: String(m.id),
+      conversaId: String(m.conversa_id),
+      whatsappMessageId: m.whatsapp_message_id || undefined,
+      direcao: (m.direcao || 'INBOUND') as WhatsAppMessageDirection,
+      remetente: String(m.remetente || 'CLIENTE'),
+      tipo: String(m.tipo || 'text'),
+      conteudo: m.conteudo ?? undefined,
+      midiaUrl: m.midia_url || undefined,
+      midiaMime: m.midia_mime || undefined,
+      midiaNome: m.midia_nome || undefined,
+      statusEntrega: (m.status_entrega || undefined) as WhatsAppMessageDeliveryStatus | undefined,
+      erroDetalhe: m.erro_detalhe || undefined,
+      templateName: m.template_name || undefined,
+      templateCategoria: (m.template_categoria || undefined) as MetaTemplateCategory | undefined,
+      campanhaCodigo: m.campanha_codigo || undefined,
+      operadorNome: m.operador_nome || undefined,
+      operadorEmail: m.operador_email || undefined,
+      metadata: m.metadata && typeof m.metadata === 'object' ? m.metadata : {},
+      createdAt: String(m.created_at || new Date().toISOString()),
+    }));
+  }
+
+  static async getMonthlyMarketingUsage(): Promise<number> {
+    if (!this.isConfigured()) return 0;
+    const now = new Date();
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0));
+    const { count, error } = await supabase!
+      .from('whatsapp_mensagens')
+      .select('id', { count: 'exact', head: true })
+      .eq('direcao', 'OUTBOUND')
+      .eq('template_categoria', 'MARKETING')
+      .gte('created_at', monthStart.toISOString());
+    if (error) {
+      console.warn('Falha ao contar uso mensal MARKETING:', error);
+      return 0;
+    }
+    return Number(count || 0);
+  }
+
+  static async getWhatsAppChannelMetrics(): Promise<WhatsAppChannelMetrics> {
+    if (!this.isConfigured()) {
+      return {
+        activeWindow24hCount: 0,
+        deliveredCount: 0,
+        readCount: 0,
+        sentOutboundCount: 0,
+        coexistenceEchoCount: 0,
+        monthlyMarketingUsed: 0,
+        optOutCount: 0,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const ninetyDaysAgoIso = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+
+    const [winRes, msgRes, monthlyMarketingUsed, optOutRes] = await Promise.all([
+      supabase!
+        .from('whatsapp_conversas')
+        .select('id', { count: 'exact', head: true })
+        .gt('janela_24h_expira_em', nowIso),
+      supabase!
+        .from('whatsapp_mensagens')
+        .select('status_entrega, metadata')
+        .eq('direcao', 'OUTBOUND')
+        .gte('created_at', ninetyDaysAgoIso)
+        .limit(2000),
+      this.getMonthlyMarketingUsage(),
+      supabase!
+        .from('clientes')
+        .select('id', { count: 'exact', head: true })
+        .eq('aceita_campanhas_whatsapp', false)
+        .not('optout_marketing_em', 'is', null),
+    ]);
+
+    const outboundRows = Array.isArray(msgRes.data) ? msgRes.data : [];
+    let deliveredCount = 0;
+    let readCount = 0;
+    let coexistenceEchoCount = 0;
+    for (const row of outboundRows as any[]) {
+      if (row.status_entrega === 'delivered' || row.status_entrega === 'read') {
+        deliveredCount += 1;
+      }
+      if (row.status_entrega === 'read') {
+        readCount += 1;
+      }
+      if (row.metadata && typeof row.metadata === 'object' && row.metadata.via_coexistence === true) {
+        coexistenceEchoCount += 1;
+      }
+    }
+
+    return {
+      activeWindow24hCount: Number(winRes.count || 0),
+      deliveredCount,
+      readCount,
+      sentOutboundCount: outboundRows.length,
+      coexistenceEchoCount,
+      monthlyMarketingUsed,
+      optOutCount: Number(optOutRes.count || 0),
+    };
+  }
+
+  static async claimWhatsAppConversation(
+    conversaId: string,
+    operator: { email: string; nome: string }
+  ): Promise<WhatsAppConversation | null> {
+    if (!this.isConfigured() || !conversaId) return null;
+    const { data, error } = await supabase!
+      .from('whatsapp_conversas')
+      .update({
+        atribuido_para_email: operator.email,
+        atribuido_para_nome: operator.nome,
+        atribuido_em: new Date().toISOString(),
+      })
+      .eq('id', conversaId)
+      .select('*')
+      .single();
+    if (error) throw error;
+    return data ? this.mapWhatsAppConversationRow(data) : null;
+  }
+
+  static async markWhatsAppConversationRead(conversaId: string): Promise<void> {
+    if (!this.isConfigured() || !conversaId) return;
+    const { error } = await supabase!
+      .from('whatsapp_conversas')
+      .update({
+        nao_lidas_count: 0,
+        ultima_leitura_operador_em: new Date().toISOString(),
+      })
+      .eq('id', conversaId);
+    if (error) {
+      console.warn('Falha ao marcar conversa como lida:', error);
+    }
+  }
+
+  static async uploadWhatsAppMedia(
+    conversaId: string,
+    file: File
+  ): Promise<{
+    storagePath: string;
+    mimeType: string;
+    fileName: string;
+    mediaType: 'image' | 'document';
+  }> {
+    if (!this.isConfigured()) {
+      throw new Error('Supabase não configurado.');
+    }
+    const maxBytes = 16 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      throw new Error('Arquivo excede o limite de 16 MB.');
+    }
+    const allowedMimes = new Set([
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+      'application/pdf',
+    ]);
+    const mimeType = (file.type || '').split(';')[0].trim().toLowerCase();
+    if (!allowedMimes.has(mimeType)) {
+      throw new Error('Formato não suportado. Envie JPG, PNG, WebP ou PDF.');
+    }
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_') || 'arquivo';
+    const storagePath = `${conversaId}/out-${Date.now()}-${safeName}`;
+    const { error } = await supabase!.storage
+      .from('whatsapp-midias')
+      .upload(storagePath, file, { contentType: mimeType, upsert: false });
+    if (error) {
+      throw new Error(error.message || 'Falha ao enviar mídia para o Storage.');
+    }
+    return {
+      storagePath,
+      mimeType,
+      fileName: file.name,
+      mediaType: mimeType === 'application/pdf' ? 'document' : 'image',
+    };
+  }
+
+  static async getWhatsAppMediaSignedUrl(
+    storagePath: string,
+    expiresInSeconds = 3600
+  ): Promise<string | null> {
+    if (!storagePath) return null;
+    if (/^https?:\/\//i.test(storagePath)) return storagePath;
+    if (!this.isConfigured()) return null;
+    const { data, error } = await supabase!.storage
+      .from('whatsapp-midias')
+      .createSignedUrl(storagePath, expiresInSeconds);
+    if (error || !data?.signedUrl) {
+      console.warn('Falha ao gerar signed URL de whatsapp-midias:', error);
+      return null;
+    }
+    return data.signedUrl;
+  }
+
+  static async invokeWhatsAppSend(payload: Record<string, unknown>): Promise<{
+    ok: boolean;
+    code?: string;
+    message?: string;
+    conversaId?: string;
+    wamid?: string | null;
+    used?: number;
+    limit?: number;
+    results?: MetaHealthcheckUnitResult[];
+    templates?: MetaSyncedTemplate[];
+    marketingUsed?: number;
+  }> {
+    if (!this.isConfigured()) {
+      return { ok: false, message: 'Supabase não configurado.' };
+    }
+    const { data, error } = await supabase!.functions.invoke('whatsapp-send', {
+      body: payload,
+    });
+    if (error) {
+      try {
+        const ctx = (error as any).context;
+        if (ctx && typeof ctx.json === 'function') {
+          const errJson = await ctx.json();
+          if (errJson && typeof errJson === 'object') {
+            return { ok: false, ...errJson };
+          }
+        }
+      } catch {
+        // ignore parse fallback
+      }
+      return {
+        ok: false,
+        message: (error as any)?.message || 'Falha ao invocar whatsapp-send.',
+      };
+    }
+    return (data || { ok: false, message: 'Resposta vazia de whatsapp-send.' }) as any;
+  }
+
+  static async runMetaHealthcheck(): Promise<{
+    ok: boolean;
+    code?: string;
+    message?: string;
+    results?: MetaHealthcheckUnitResult[];
+  }> {
+    return this.invokeWhatsAppSend({ action: 'healthcheck' });
+  }
+
+  static async syncMetaTemplates(): Promise<{
+    ok: boolean;
+    code?: string;
+    message?: string;
+    templates?: MetaSyncedTemplate[];
+    marketingUsed?: number;
+  }> {
+    return this.invokeWhatsAppSend({ action: 'sync_templates' });
+  }
+
+  static subscribeToWhatsAppRealtime(handlers: {
+    onConversationChange?: () => void;
+    onMessageChange?: (conversaId?: string) => void;
+  }): () => void {
+    if (!this.isConfigured()) return () => {};
+    const channel = supabase!
+      .channel('realtime_whatsapp_crm_channel')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'whatsapp_conversas' },
+        () => {
+          handlers.onConversationChange?.();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'whatsapp_mensagens' },
+        payload => {
+          const convId =
+            (payload.new as any)?.conversa_id ||
+            (payload.old as any)?.conversa_id ||
+            undefined;
+          handlers.onMessageChange?.(convId ? String(convId) : undefined);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase!.removeChannel(channel);
+    };
   }
 }

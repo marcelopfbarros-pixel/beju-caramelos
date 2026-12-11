@@ -10,14 +10,18 @@ import {
   CRM_PROSPECCAO_CONFIG_KEY,
   CRM_REGUAS_CONFIG_KEY,
   CRM_STAGES_CONFIG_KEY,
+  CRM_WHATSAPP_CONFIG_KEY,
   DEFAULT_CRM_PROSPECCAO_CONFIG,
   DEFAULT_CRM_REGUAS_CONFIG,
   DEFAULT_CRM_STAGES,
+  DEFAULT_CRM_WHATSAPP_CONFIG,
+  EMPTY_WHATSAPP_CHANNEL_METRICS,
   FIXED_STAGE_NEW,
   FIXED_STAGE_WON,
   normalizeCrmProspeccaoConfig,
   normalizeCrmReguasConfig,
   normalizeCrmStagesConfig,
+  normalizeCrmWhatsAppConfig,
 } from './utils/crmEngine';
 import {
   DEFAULT_FINANCIAL_PAYMENT_CHANNELS,
@@ -60,6 +64,7 @@ const RastreioPedidoScreen = lazy(() => import('./screens/RastreioPedidoScreen')
 import { AppStorage } from './services/storage';
 import { SupabaseService } from './services/supabaseService';
 import { FullBackupPayload } from './services/excelService';
+import { ParsedWhatsAppOrder } from './services/whatsappParserService';
 import { supabase } from './services/supabaseClient';
 import {
   applyPublicCheckoutOptionsToLocalSettings,
@@ -118,6 +123,9 @@ import {
   CrmProspectQueueItem,
   CrmProspectQueueStatus,
   CrmProspeccaoConfig,
+  CrmWhatsAppCloudConfig,
+  WhatsAppChannelMetrics,
+  WhatsAppConversation,
 } from './types';
 import {
   DATABASE_ENV_CONFIG_KEY,
@@ -178,8 +186,16 @@ export const App: React.FC = () => {
     ...DEFAULT_CRM_PROSPECCAO_CONFIG,
     templates: DEFAULT_CRM_PROSPECCAO_CONFIG.templates.map(t => ({ ...t })),
   }));
+  const [crmWhatsAppConfig, setCrmWhatsAppConfig] = useState<CrmWhatsAppCloudConfig>(
+    () => normalizeCrmWhatsAppConfig(DEFAULT_CRM_WHATSAPP_CONFIG)
+  );
+  const [whatsappConversations, setWhatsappConversations] = useState<WhatsAppConversation[]>([]);
+  const [whatsappChannelMetrics, setWhatsappChannelMetrics] = useState<WhatsAppChannelMetrics>(
+    () => ({ ...EMPTY_WHATSAPP_CHANNEL_METRICS })
+  );
+  const [whatsappMessageRefreshNonce, setWhatsappMessageRefreshNonce] = useState(0);
   const [clientesTabRequest, setClientesTabRequest] = useState<{
-    tab: 'BASE' | 'KANBAN' | 'REGUAS' | 'ROI';
+    tab: 'BASE' | 'PROSPECCAO' | 'KANBAN' | 'REGUAS' | 'CHAT' | 'ROI';
     nonce: number;
   } | null>(null);
   const [pedidosPrefillRequest, setPedidosPrefillRequest] = useState<{
@@ -189,6 +205,10 @@ export const App: React.FC = () => {
     unidadeOrigemId: string;
     dataEvento?: string;
     observacoes?: string;
+    nonce: number;
+  } | null>(null);
+  const [pedidosParsedImportRequest, setPedidosParsedImportRequest] = useState<{
+    parsed: ParsedWhatsAppOrder;
     nonce: number;
   } | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile>(() => AppStorage.getGuestUserProfile());
@@ -653,6 +673,9 @@ export const App: React.FC = () => {
             dbStages,
             dbReguas,
             dbProspeccao,
+            dbWhatsAppConfig,
+            fetchedConversations,
+            fetchedChannelMetrics,
           ] = await Promise.all([
             SupabaseService.getCrmLeads(),
             SupabaseService.getCrmInteractions(),
@@ -661,6 +684,9 @@ export const App: React.FC = () => {
             SupabaseService.getAppConfig<unknown>(CRM_STAGES_CONFIG_KEY).catch(() => null),
             SupabaseService.getAppConfig<unknown>(CRM_REGUAS_CONFIG_KEY).catch(() => null),
             SupabaseService.getAppConfig<unknown>(CRM_PROSPECCAO_CONFIG_KEY).catch(() => null),
+            SupabaseService.getAppConfig<unknown>(CRM_WHATSAPP_CONFIG_KEY).catch(() => null),
+            SupabaseService.getWhatsAppConversations().catch(() => [] as WhatsAppConversation[]),
+            SupabaseService.getWhatsAppChannelMetrics().catch(() => ({ ...EMPTY_WHATSAPP_CHANNEL_METRICS })),
           ]);
           setCrmLeads(fetchedLeads);
           setCrmInteractions(fetchedInteractions);
@@ -669,6 +695,9 @@ export const App: React.FC = () => {
           if (dbStages) setCrmStagesConfig(normalizeCrmStagesConfig(dbStages));
           if (dbReguas) setCrmReguasConfig(normalizeCrmReguasConfig(dbReguas));
           if (dbProspeccao) setCrmProspeccaoConfig(normalizeCrmProspeccaoConfig(dbProspeccao));
+          if (dbWhatsAppConfig) setCrmWhatsAppConfig(normalizeCrmWhatsAppConfig(dbWhatsAppConfig));
+          setWhatsappConversations(fetchedConversations);
+          setWhatsappChannelMetrics(fetchedChannelMetrics);
         } catch (crmErr) {
           console.warn('Falha ao carregar dados do CRM do Supabase:', crmErr);
         }
@@ -677,6 +706,8 @@ export const App: React.FC = () => {
         setCrmInteractions([]);
         setCrmProspects([]);
         setCrmProspectQueue([]);
+        setWhatsappConversations([]);
+        setWhatsappChannelMetrics({ ...EMPTY_WHATSAPP_CHANNEL_METRICS });
       }
 
       // 10. Sync Shared App Configurations & Delivery Fee Zones
@@ -835,6 +866,54 @@ export const App: React.FC = () => {
       unsubProduction();
     };
   }, [supabaseUser, isOperatorAuthenticated]);
+
+  // Realtime subscription for WhatsApp Conversations & Messages (authenticated CRM operators only)
+  useEffect(() => {
+    if (
+      !SupabaseService.isConfigured() ||
+      (!supabaseUser && !isOperatorAuthenticated) ||
+      trackingTokenParam ||
+      !canAccessCrm(userProfile)
+    ) {
+      return;
+    }
+
+    let debounceTimer: number | null = null;
+    const triggerRefresh = () => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        setWhatsappMessageRefreshNonce(n => n + 1);
+        SupabaseService.getWhatsAppConversations()
+          .then(setWhatsappConversations)
+          .catch(console.error);
+        SupabaseService.getWhatsAppChannelMetrics()
+          .then(setWhatsappChannelMetrics)
+          .catch(console.error);
+      }, 300);
+    };
+
+    const unsubWhatsApp = SupabaseService.subscribeToWhatsAppRealtime({
+      onConversationChange: triggerRefresh,
+      onMessageChange: triggerRefresh,
+    });
+
+    return () => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      unsubWhatsApp();
+    };
+  }, [
+    supabaseUser,
+    isOperatorAuthenticated,
+    trackingTokenParam,
+    userProfile.role,
+    userProfile.crmHabilitado,
+    userProfile.ativo,
+  ]);
 
   // Persist state updates to LocalStorage (non-PII catalog always cached; operational PII only in offline mode)
   useEffect(() => { AppStorage.saveUnits(units); }, [units]);
@@ -2233,6 +2312,42 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleSaveCrmWhatsAppConfig = (config: CrmWhatsAppCloudConfig) => {
+    const normalized = normalizeCrmWhatsAppConfig(config);
+    setCrmWhatsAppConfig(normalized);
+    if (isSupabaseOnline) {
+      void SupabaseService.saveAppConfig(CRM_WHATSAPP_CONFIG_KEY, normalized).catch(err =>
+        console.warn('Falha ao salvar configuração do Canal WhatsApp na nuvem:', err)
+      );
+    }
+  };
+
+  const handleWhatsAppConversationUpdated = useCallback((updated: WhatsAppConversation) => {
+    setWhatsappConversations(prev =>
+      prev.map(c => (c.id === updated.id ? updated : c))
+    );
+  }, []);
+
+  const handleRefreshWhatsAppConversations = useCallback(async () => {
+    if (!SupabaseService.isConfigured()) return;
+    const [convs, metrics] = await Promise.all([
+      SupabaseService.getWhatsAppConversations(),
+      SupabaseService.getWhatsAppChannelMetrics(),
+    ]);
+    setWhatsappConversations(convs);
+    setWhatsappChannelMetrics(metrics);
+  }, []);
+
+  const handleRefreshCrmInteractions = useCallback(async () => {
+    if (!SupabaseService.isConfigured()) return;
+    const [interactions, metrics] = await Promise.all([
+      SupabaseService.getCrmInteractions(),
+      SupabaseService.getWhatsAppChannelMetrics(),
+    ]);
+    setCrmInteractions(interactions);
+    setWhatsappChannelMetrics(metrics);
+  }, []);
+
   const handleBulkImportProspects = async (
     rows: Array<Omit<CrmProspect, 'id' | 'createdAt' | 'updatedAt'>>,
     options?: { overwriteDuplicates?: boolean }
@@ -2560,6 +2675,21 @@ export const App: React.FC = () => {
     });
     setCurrentScreen('pedidos');
   };
+
+  const handleImportParsedOrderFromChat = useCallback(
+    (parsed: ParsedWhatsAppOrder) => {
+      if (!canAccessScreen(effectiveUserProfile.role, 'pedidos', effectiveUserProfile.telasPermitidas)) {
+        alert('Seu usuário não tem permissão para acessar a tela de Pedidos.');
+        return;
+      }
+      setPedidosParsedImportRequest({
+        parsed,
+        nonce: Date.now(),
+      });
+      setCurrentScreen('pedidos');
+    },
+    [effectiveUserProfile.role, effectiveUserProfile.telasPermitidas]
+  );
 
   const handleVerifyCurrentUserPin = useCallback(async (pin: string): Promise<boolean> => {
     if (SupabaseService.isConfigured()) {
@@ -3095,6 +3225,13 @@ export const App: React.FC = () => {
       setProductionOrders([]);
       setStockMovements([]);
       setActivityNotices([]);
+      setCrmLeads([]);
+      setCrmInteractions([]);
+      setCrmProspects([]);
+      setCrmProspectQueue([]);
+      setWhatsappConversations([]);
+      setWhatsappChannelMetrics({ ...EMPTY_WHATSAPP_CHANNEL_METRICS });
+      setCrmWhatsAppConfig(normalizeCrmWhatsAppConfig(DEFAULT_CRM_WHATSAPP_CONFIG));
       setIsAvisosOpen(false);
       setSelectedOrder(undefined);
       setSelectedDeliveryIds([]);
@@ -3309,6 +3446,8 @@ export const App: React.FC = () => {
               onConsumeStatusFilterRequest={handleConsumePedidosFilter}
               prefillNewOrder={pedidosPrefillRequest}
               onConsumePrefillNewOrder={() => setPedidosPrefillRequest(null)}
+              parsedOrderImport={pedidosParsedImportRequest}
+              onConsumeParsedOrderImport={() => setPedidosParsedImportRequest(null)}
               onSaveOrder={handleSaveOrder}
               onDeleteOrder={handleDeleteOrder}
               selectedOrderId={selectedOrder?.id}
@@ -3479,6 +3618,15 @@ export const App: React.FC = () => {
                 .map(u => ({ nome: u.nome, email: u.email }))}
               onReturnLeadToProspecting={handleReturnLeadToProspecting}
               onConvertLeadToOrder={handleConvertLeadToOrder}
+              crmWhatsAppConfig={crmWhatsAppConfig}
+              whatsappConversations={whatsappConversations}
+              whatsappChannelMetrics={whatsappChannelMetrics}
+              whatsappMessageRefreshNonce={whatsappMessageRefreshNonce}
+              onSaveCrmWhatsAppConfig={handleSaveCrmWhatsAppConfig}
+              onWhatsAppConversationUpdated={handleWhatsAppConversationUpdated}
+              onRefreshWhatsAppConversations={handleRefreshWhatsAppConversations}
+              onRefreshCrmInteractions={handleRefreshCrmInteractions}
+              onImportParsedOrderFromChat={handleImportParsedOrderFromChat}
             />
           )}
 

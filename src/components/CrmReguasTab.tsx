@@ -3,6 +3,7 @@ import {
   CrmInteraction,
   CrmPlaybookTriggerType,
   CrmReguasConfig,
+  CrmWhatsAppCloudConfig,
   Customer,
   FinancialPaymentChannel,
   Order,
@@ -18,14 +19,17 @@ import {
   formatDeliveryDateBR,
 } from '../utils/crmEngine';
 import {
+  buildMetaTemplateBodyParams,
   buildTrackedCardapioUrl,
-  dispatchCrmMessage,
+  dispatchCrmMessageAsync,
   renderCrmTemplate,
+  resolveMetaTemplateForTrigger,
 } from '../services/crmWhatsAppAdapter';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
 import { formatCurrencyBR } from './CurrencyInput';
 import { SearchInput } from './SearchInput';
 import {
+  AlertTriangle,
   Ban,
   Check,
   CheckCircle2,
@@ -34,6 +38,7 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  Loader2,
   MessageCircle,
   RotateCcw,
   Send,
@@ -55,6 +60,9 @@ interface CrmReguasTabProps {
   userProfile: UserProfile;
   activeUnitId?: string;
   viewMode: 'BOARD' | 'CARDS' | 'TABLE';
+  whatsappConfig?: CrmWhatsAppCloudConfig;
+  monthlyMarketingUsed?: number;
+  onRefreshInteractions?: () => Promise<void> | void;
   onSaveCustomer: (customer: Customer) => void;
   onEditCustomer?: (customer: Customer) => void;
   editingCustomerId?: string;
@@ -214,6 +222,9 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
   userProfile,
   activeUnitId = 'TODAS',
   viewMode,
+  whatsappConfig,
+  monthlyMarketingUsed = 0,
+  onRefreshInteractions,
   onSaveCustomer,
   onEditCustomer,
   editingCustomerId,
@@ -228,6 +239,19 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
   const [draftMessage, setDraftMessage] = useState('');
   const [csatNota, setCsatNota] = useState<number | null>(null);
   const [copiedMessage, setCopiedMessage] = useState(false);
+  const [sendingSingle, setSendingSingle] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+
+  const [selectedReadyIds, setSelectedReadyIds] = useState<Set<string>>(() => new Set());
+  const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{
+    done: number;
+    total: number;
+    sent: number;
+    failed: number;
+    lastError?: string;
+  } | null>(null);
 
   const effectiveGroupBy: 'REGRA' | 'SITUACAO' | 'NENHUM' =
     viewMode === 'BOARD' && groupBy === 'NENHUM' ? 'SITUACAO' : groupBy;
@@ -414,7 +438,53 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
     setDraftMessage(rendered);
     setCsatNota(null);
     setCopiedMessage(false);
+    setSendError(null);
     setActiveSendItem(item);
+  };
+
+  const buildItemTemplatePayload = (item: PlaybookQueueItem) => {
+    const referenceUnitId =
+      item.playbook.triggerType === 'ANTES_ENTREGA'
+        ? item.stats.proximaEntregaUnidadeId || item.stats.ultimoPedidoUnidadeId
+        : item.playbook.triggerType === 'POS_ENTREGA'
+        ? item.stats.ultimaEntregaUnidadeId || item.stats.ultimoPedidoUnidadeId
+        : item.stats.ultimoPedidoUnidadeId;
+    const unitObj = units.find(u => u.id === referenceUnitId) || units[0];
+    const linkCardapio = buildTrackedCardapioUrl(item.playbook.campanhaCodigo, unitObj?.codigo);
+    const preferredProduct =
+      item.playbook.triggerType === 'ANTES_ENTREGA'
+        ? item.stats.proximaEntregaProduto || item.stats.ultimoProduto
+        : item.playbook.triggerType === 'POS_ENTREGA'
+        ? item.stats.ultimoProdutoEntregue || item.stats.ultimoProduto
+        : item.stats.ultimoProduto;
+    const referenceDeliveryIso =
+      item.playbook.triggerType === 'ANTES_ENTREGA'
+        ? item.stats.proximaEntregaIso
+        : item.playbook.triggerType === 'POS_ENTREGA'
+        ? item.stats.ultimaEntregaIso || item.stats.ultimoPedidoDataEntregaIso
+        : item.stats.ultimoPedidoDataEntregaIso || item.stats.ultimaEntregaIso;
+
+    const vars = {
+      cliente: item.customer.nome,
+      ultimoProduto: preferredProduct,
+      totalGasto: item.stats.totalGasto,
+      qtdPedidos: item.stats.ordersCount,
+      linkCardapio,
+      unidade: unitObj?.nome || 'Beju Caramelos',
+      enderecoUnidade: formatUnitAddress(unitObj),
+      dataEntrega: formatDeliveryDateBR(referenceDeliveryIso),
+      dataEspecial: item.specialDateLabel,
+    };
+
+    const rendered = renderCrmTemplate(item.playbook.template, vars);
+    const { mapping } = resolveMetaTemplateForTrigger(item.playbook.triggerType, whatsappConfig);
+    const bodyParams = buildMetaTemplateBodyParams(mapping, vars);
+    return {
+      unitId: unitObj?.id || null,
+      rendered,
+      mapping,
+      bodyParams,
+    };
   };
 
   const handleRegisterConsent = async (customer: Customer) => {
@@ -479,32 +549,164 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
   const handleSendAndLog = async () => {
     if (!activeSendItem) return;
     const item = activeSendItem;
-    dispatchCrmMessage({
-      phone: item.customer.telefone,
-      message: draftMessage,
+    setSendError(null);
+    setSendingSingle(true);
+    try {
+      const payloadInfo = buildItemTemplatePayload(item);
+      const res = await dispatchCrmMessageAsync({
+        phone: item.customer.telefone,
+        message: draftMessage,
+        mode: whatsappConfig?.transportMode,
+        unidadeId: payloadInfo.unitId,
+        clienteId: item.customer.id,
+        campanhaCodigo: item.playbook.campanhaCodigo,
+        templateName: payloadInfo.mapping.name,
+        templateLanguage: payloadInfo.mapping.language,
+        templateCategory: payloadInfo.mapping.category,
+        templateParams: payloadInfo.bodyParams,
+      });
+
+      if (!res.ok) {
+        if (res.code === 'MARKETING_LIMIT_REACHED') {
+          setSendError(
+            `Teto mensal de MARKETING atingido (${res.used ?? monthlyMarketingUsed}/${res.limit ?? whatsappConfig?.monthlyMarketingLimit ?? 200}). Modelos UTILITY e janela 24h seguem liberados.`
+          );
+        } else if (res.code === 'LGPD_OPTOUT') {
+          setSendError('Cliente não aceita mensagens de marketing (Opt-Out LGPD).');
+        } else {
+          setSendError(res.message || 'Falha ao enviar mensagem pelo WhatsApp.');
+        }
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      if (res.mode === 'CLOUD_API') {
+        await onRefreshInteractions?.();
+        if (csatNota !== null) {
+          await onSaveInteraction({
+            id: `crm-int-${Date.now()}`,
+            clienteId: item.customer.id,
+            tipo: 'POS_ENTREGA',
+            canal: 'MANUAL',
+            mensagemResumo: `Avaliação pós-venda registrada: ${csatNota}/5`,
+            csatNota,
+            operadorNome: userProfile.nome,
+            createdAt: nowIso,
+          });
+        }
+      } else {
+        await onSaveInteraction({
+          id: `crm-int-${Date.now()}`,
+          clienteId: item.customer.id,
+          tipo:
+            item.playbook.triggerType === 'POS_ENTREGA'
+              ? 'POS_ENTREGA'
+              : item.playbook.triggerType === 'ANTES_ENTREGA'
+              ? 'ANTES_ENTREGA'
+              : 'CAMPANHA',
+          canal: 'WHATSAPP',
+          campanhaCodigo: item.playbook.campanhaCodigo,
+          mensagemResumo: draftMessage.slice(0, 180),
+          csatNota: csatNota ?? undefined,
+          operadorNome: userProfile.nome,
+          createdAt: nowIso,
+        });
+      }
+
+      onSaveCustomer({
+        ...item.customer,
+        ultimoContatoCrmEm: nowIso,
+      });
+      setActiveSendItem(null);
+    } finally {
+      setSendingSingle(false);
+    }
+  };
+
+  const readyFilteredItems = useMemo(
+    () => filteredQueue.filter(i => i.eligibility === 'READY'),
+    [filteredQueue]
+  );
+
+  const selectedReadyItems = useMemo(
+    () => readyFilteredItems.filter(i => selectedReadyIds.has(i.id)),
+    [readyFilteredItems, selectedReadyIds]
+  );
+
+  const toggleReadySelection = (id: string) => {
+    setSelectedReadyIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
     });
-    const nowIso = new Date().toISOString();
-    await onSaveInteraction({
-      id: `crm-int-${Date.now()}`,
-      clienteId: item.customer.id,
-      tipo:
-        item.playbook.triggerType === 'POS_ENTREGA'
-          ? 'POS_ENTREGA'
-          : item.playbook.triggerType === 'ANTES_ENTREGA'
-          ? 'ANTES_ENTREGA'
-          : 'CAMPANHA',
-      canal: 'WHATSAPP',
-      campanhaCodigo: item.playbook.campanhaCodigo,
-      mensagemResumo: draftMessage.slice(0, 180),
-      csatNota: csatNota ?? undefined,
-      operadorNome: userProfile.nome,
-      createdAt: nowIso,
-    });
-    onSaveCustomer({
-      ...item.customer,
-      ultimoContatoCrmEm: nowIso,
-    });
-    setActiveSendItem(null);
+  };
+
+  const handleConfirmBatchSend = async () => {
+    if (selectedReadyItems.length === 0) return;
+    setBatchRunning(true);
+    let sent = 0;
+    let failed = 0;
+    let lastError: string | undefined;
+    const total = selectedReadyItems.length;
+    setBatchProgress({ done: 0, total, sent: 0, failed: 0 });
+
+    try {
+      for (let idx = 0; idx < selectedReadyItems.length; idx++) {
+        const item = selectedReadyItems[idx];
+        const payloadInfo = buildItemTemplatePayload(item);
+        const res = await dispatchCrmMessageAsync({
+          phone: item.customer.telefone,
+          message: payloadInfo.rendered,
+          mode: whatsappConfig?.transportMode,
+          unidadeId: payloadInfo.unitId,
+          clienteId: item.customer.id,
+          campanhaCodigo: item.playbook.campanhaCodigo,
+          templateName: payloadInfo.mapping.name,
+          templateLanguage: payloadInfo.mapping.language,
+          templateCategory: payloadInfo.mapping.category,
+          templateParams: payloadInfo.bodyParams,
+        });
+
+        if (res.ok) {
+          sent += 1;
+          const nowIso = new Date().toISOString();
+          if (res.mode !== 'CLOUD_API') {
+            await onSaveInteraction({
+              id: `crm-int-${Date.now()}-${idx}`,
+              clienteId: item.customer.id,
+              tipo:
+                item.playbook.triggerType === 'POS_ENTREGA'
+                  ? 'POS_ENTREGA'
+                  : item.playbook.triggerType === 'ANTES_ENTREGA'
+                  ? 'ANTES_ENTREGA'
+                  : 'CAMPANHA',
+              canal: 'WHATSAPP',
+              campanhaCodigo: item.playbook.campanhaCodigo,
+              mensagemResumo: payloadInfo.rendered.slice(0, 180),
+              operadorNome: userProfile.nome,
+              createdAt: nowIso,
+            });
+          }
+          onSaveCustomer({
+            ...item.customer,
+            ultimoContatoCrmEm: nowIso,
+          });
+        } else {
+          failed += 1;
+          lastError = res.message || res.code || 'Falha no envio';
+        }
+
+        setBatchProgress({ done: idx + 1, total, sent, failed, lastError });
+      }
+
+      if (whatsappConfig?.transportMode === 'CLOUD_API') {
+        await onRefreshInteractions?.();
+      }
+      setSelectedReadyIds(new Set());
+    } finally {
+      setBatchRunning(false);
+    }
   };
 
   const renderActionButtons = (item: PlaybookQueueItem) => {
@@ -533,8 +735,17 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
       );
     }
     if (item.eligibility === 'READY') {
+      const checked = selectedReadyIds.has(item.id);
       return (
         <div className="inline-flex items-center gap-1">
+          <input
+            type="checkbox"
+            checked={checked}
+            onChange={() => toggleReadySelection(item.id)}
+            title="Selecionar para envio em lote"
+            aria-label={`Selecionar ${item.customer.nome}`}
+            className="rounded border-slate-300 text-emerald-600 cursor-pointer mr-0.5"
+          />
           <button
             type="button"
             onClick={() => openCampaignModal(item)}
@@ -743,6 +954,41 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
             <ShieldOff className="w-3.5 h-3.5" />
             <span>Ver Bloqueados ({blockedCount})</span>
           </button>
+
+          {readyFilteredItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedReadyItems.length === readyFilteredItems.length) {
+                  setSelectedReadyIds(new Set());
+                } else {
+                  setSelectedReadyIds(new Set(readyFilteredItems.map(i => i.id)));
+                }
+              }}
+              className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer shrink-0"
+            >
+              <Check className="w-3.5 h-3.5 text-emerald-600" />
+              <span>
+                {selectedReadyItems.length === readyFilteredItems.length && readyFilteredItems.length > 0
+                  ? 'Desmarcar prontos'
+                  : `Selecionar prontos (${readyFilteredItems.length})`}
+              </span>
+            </button>
+          )}
+
+          {selectedReadyItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setBatchProgress(null);
+                setIsBatchModalOpen(true);
+              }}
+              className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer shrink-0"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Enviar selecionados ({selectedReadyItems.length})</span>
+            </button>
+          )}
         </div>
 
         <div className="w-full md:w-64 shrink-0">
@@ -1025,6 +1271,13 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
                   </div>
                 </div>
               )}
+
+              {sendError && (
+                <div className="p-2.5 rounded-lg border border-rose-300 bg-rose-50 text-rose-800 text-[11px] font-semibold flex items-start gap-2">
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{sendError}</span>
+                </div>
+              )}
             </div>
 
             <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
@@ -1055,13 +1308,127 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={sendingSingle}
                   onClick={() => void handleSendAndLog()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
                 >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>Enviar no WhatsApp e Registrar</span>
+                  {sendingSingle ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {whatsappConfig?.transportMode === 'CLOUD_API'
+                      ? 'Enviar via API Oficial'
+                      : 'Enviar no WhatsApp e Registrar'}
+                  </span>
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Batch Send Confirmation Modal */}
+      {isBatchModalOpen && (
+        <div className="fixed inset-0 z-[70] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-md max-h-[92dvh] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 bg-[#f8f9ff] border-b border-slate-200 flex items-center justify-between shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 truncate">
+                  Enviar Selecionados ({selectedReadyItems.length})
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Canal ativo:{' '}
+                  <strong>
+                    {whatsappConfig?.transportMode === 'CLOUD_API'
+                      ? 'API Oficial Meta'
+                      : 'Modo Manual (wa.me)'}
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={batchRunning}
+                onClick={() => setIsBatchModalOpen(false)}
+                aria-label="Fechar envio em lote"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs overflow-y-auto">
+              <p className="text-slate-600 leading-relaxed">
+                {whatsappConfig?.transportMode === 'CLOUD_API'
+                  ? 'Cada cliente selecionado receberá o Modelo Meta correspondente à sua régua diretamente pela API Oficial, respeitando opt-outs LGPD e o teto mensal MARKETING.'
+                  : 'Os links do WhatsApp serão abertos em sequência para os clientes selecionados com registro automático no histórico.'}
+              </p>
+
+              {whatsappConfig?.transportMode === 'CLOUD_API' && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700">
+                  Consumo atual do teto MARKETING:{' '}
+                  <strong className="font-mono">
+                    {monthlyMarketingUsed} / {whatsappConfig.monthlyMarketingLimit}
+                  </strong>
+                </div>
+              )}
+
+              {batchProgress && (
+                <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
+                    <span>
+                      Progresso: {batchProgress.done} / {batchProgress.total}
+                    </span>
+                    <span className="font-mono">
+                      {batchProgress.sent} enviados • {batchProgress.failed} falhas
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-white border border-slate-200 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-600 transition-all"
+                      style={{
+                        width: `${
+                          batchProgress.total > 0
+                            ? Math.round((batchProgress.done / batchProgress.total) * 100)
+                            : 0
+                        }%`,
+                      }}
+                    />
+                  </div>
+                  {batchProgress.lastError && (
+                    <p className="text-[11px] text-rose-700 font-semibold">
+                      Último aviso: {batchProgress.lastError}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={batchRunning}
+                onClick={() => setIsBatchModalOpen(false)}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer disabled:opacity-40"
+              >
+                {batchProgress && !batchRunning ? 'Fechar' : 'Cancelar'}
+              </button>
+              {(!batchProgress || batchRunning) && (
+                <button
+                  type="button"
+                  disabled={batchRunning || selectedReadyItems.length === 0}
+                  onClick={() => void handleConfirmBatchSend()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                >
+                  {batchRunning ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  <span>{batchRunning ? 'Enviando...' : 'Confirmar Disparo'}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

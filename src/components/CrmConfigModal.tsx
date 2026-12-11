@@ -7,6 +7,9 @@ import {
   CrmProspeccaoConfig,
   CrmReguasConfig,
   CrmStageConfig,
+  CrmWhatsAppCloudConfig,
+  MetaHealthcheckUnitResult,
+  StoreUnit,
 } from '../types';
 import { SupabaseService } from '../services/supabaseService';
 import {
@@ -14,29 +17,37 @@ import {
   isImageAttachment,
 } from '../utils/prospectAttachment';
 import {
+  CRM_WHATSAPP_CONFIG_KEY,
   DEFAULT_CRM_PLAYBOOKS,
   DEFAULT_CRM_PROSPECT_TEMPLATES,
   DEFAULT_CRM_PROSPECCAO_CONFIG,
   DEFAULT_CRM_REGUAS_CONFIG,
   DEFAULT_CRM_STAGES,
+  DEFAULT_CRM_WHATSAPP_CONFIG,
   FIXED_STAGE_LOST,
   FIXED_STAGE_NEW,
   FIXED_STAGE_WON,
   normalizeCrmProspeccaoConfig,
+  normalizeCrmWhatsAppConfig,
 } from '../utils/crmEngine';
-import { CurrencyInput } from './CurrencyInput';
+import { CurrencyInput, formatCurrencyBR } from './CurrencyInput';
 import {
+  Activity,
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Check,
   ChevronDown,
+  Copy,
   ExternalLink,
   FileText,
   Layers,
   Loader2,
+  MessageCircle,
   MessageSquare,
   Paperclip,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Send,
@@ -50,10 +61,15 @@ interface CrmConfigModalProps {
   stages: CrmStageConfig[];
   reguasConfig: CrmReguasConfig;
   prospeccaoConfig?: CrmProspeccaoConfig;
+  units?: StoreUnit[];
+  whatsappConfig?: CrmWhatsAppCloudConfig;
+  monthlyMarketingUsed?: number;
+  initialTab?: 'PROSPECCAO' | 'ESTAGIOS' | 'REGUAS' | 'CANAL_WHATSAPP';
   leadCountByStage: Map<string, number>;
   onSaveStages: (stages: CrmStageConfig[], migrateFromStageKeys?: string[]) => void;
   onSaveReguas: (config: CrmReguasConfig) => void;
   onSaveProspeccao?: (config: CrmProspeccaoConfig) => void;
+  onSaveWhatsAppConfig?: (config: CrmWhatsAppCloudConfig) => void;
 }
 
 const TRIGGER_LABELS: Record<CrmPlaybookTriggerType, string> = {
@@ -92,15 +108,29 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
   stages,
   reguasConfig,
   prospeccaoConfig,
+  units = [],
+  whatsappConfig,
+  monthlyMarketingUsed = 0,
+  initialTab = 'PROSPECCAO',
   leadCountByStage,
   onSaveStages,
   onSaveReguas,
   onSaveProspeccao,
+  onSaveWhatsAppConfig,
 }) => {
-  const [activeTab, setActiveTab] = useState<'ESTAGIOS' | 'REGUAS' | 'PROSPECCAO'>('PROSPECCAO');
+  const [activeTab, setActiveTab] = useState<'ESTAGIOS' | 'REGUAS' | 'PROSPECCAO' | 'CANAL_WHATSAPP'>(initialTab);
   const [draftStages, setDraftStages] = useState<CrmStageConfig[]>([]);
   const [draftReguas, setDraftReguas] = useState<CrmReguasConfig>(DEFAULT_CRM_REGUAS_CONFIG);
   const [draftProsp, setDraftProsp] = useState<CrmProspeccaoConfig>(DEFAULT_CRM_PROSPECCAO_CONFIG);
+  const [draftWhatsApp, setDraftWhatsApp] = useState<CrmWhatsAppCloudConfig>(DEFAULT_CRM_WHATSAPP_CONFIG);
+  const [liveMarketingUsed, setLiveMarketingUsed] = useState<number>(monthlyMarketingUsed);
+  const [prospApiCostConfirmed, setProspApiCostConfirmed] = useState<boolean>(false);
+  const [healthcheckLoading, setHealthcheckLoading] = useState(false);
+  const [healthcheckResults, setHealthcheckResults] = useState<Record<string, MetaHealthcheckUnitResult>>({});
+  const [healthcheckMessage, setHealthcheckMessage] = useState<string | null>(null);
+  const [syncingTemplates, setSyncingTemplates] = useState(false);
+  const [syncTemplatesMessage, setSyncTemplatesMessage] = useState<string | null>(null);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [migrateKeys, setMigrateKeys] = useState<Set<string>>(() => new Set());
   const [selectedPlaybookId, setSelectedPlaybookId] = useState<string>('');
   const [selectedProspectTplId, setSelectedProspectTplId] = useState<string>('');
@@ -110,6 +140,7 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    setActiveTab(initialTab);
     setDraftStages(stages.map(s => ({ ...s })).sort((a, b) => a.order - b.order));
     setDraftReguas({
       ...reguasConfig,
@@ -117,10 +148,17 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
     });
     const normProsp = normalizeCrmProspeccaoConfig(prospeccaoConfig);
     setDraftProsp(normProsp);
+    const normWa = normalizeCrmWhatsAppConfig(whatsappConfig);
+    setDraftWhatsApp(normWa);
+    setLiveMarketingUsed(monthlyMarketingUsed);
+    setProspApiCostConfirmed(normWa.defaultProspectQueueMode === 'API');
+    setHealthcheckMessage(null);
+    setSyncTemplatesMessage(null);
+    setCopiedWebhook(false);
     setMigrateKeys(new Set());
     setSelectedPlaybookId(reguasConfig.playbooks[0]?.id || '');
     setSelectedProspectTplId(normProsp.templates[0]?.id || '');
-  }, [isOpen, stages, reguasConfig, prospeccaoConfig]);
+  }, [isOpen, initialTab, stages, reguasConfig, prospeccaoConfig, whatsappConfig, monthlyMarketingUsed]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -313,6 +351,17 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
   };
 
   const handleSaveAll = () => {
+    if (
+      draftWhatsApp.transportMode === 'CLOUD_API' &&
+      draftWhatsApp.enableApiProspectingQueue &&
+      draftWhatsApp.defaultProspectQueueMode === 'API' &&
+      !prospApiCostConfirmed
+    ) {
+      setActiveTab('CANAL_WHATSAPP');
+      alert('Marque a confirmação de tarifa Meta para lotes de prospecção em modo API antes de salvar.');
+      return;
+    }
+
     const cleanedStages = draftStages.map((s, idx) => ({
       ...s,
       label: s.label.trim() || s.key,
@@ -328,8 +377,78 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
       })),
     });
     onSaveProspeccao?.(normalizeCrmProspeccaoConfig(draftProsp));
+    onSaveWhatsAppConfig?.(normalizeCrmWhatsAppConfig(draftWhatsApp));
     onClose();
   };
+
+  const handleRunHealthcheck = async () => {
+    setHealthcheckLoading(true);
+    setHealthcheckMessage(null);
+    try {
+      const normalized = normalizeCrmWhatsAppConfig(draftWhatsApp);
+      if (SupabaseService.isConfigured()) {
+        await SupabaseService.saveAppConfig(CRM_WHATSAPP_CONFIG_KEY, normalized);
+      }
+      const res = await SupabaseService.runMetaHealthcheck();
+      const byUnit: Record<string, MetaHealthcheckUnitResult> = {};
+      for (const r of res.results || []) {
+        byUnit[r.unidadeId] = r;
+      }
+      setHealthcheckResults(byUnit);
+      if (res.ok) {
+        setHealthcheckMessage('Conexão Meta Graph API v22.0 verificada com sucesso!');
+      } else {
+        setHealthcheckMessage(res.message || 'Alguns números retornaram aviso/erro na Meta.');
+      }
+    } catch (err: any) {
+      setHealthcheckMessage(err?.message || 'Erro ao testar conexão com a Meta.');
+    } finally {
+      setHealthcheckLoading(false);
+    }
+  };
+
+  const handleSyncMetaTemplates = async () => {
+    setSyncingTemplates(true);
+    setSyncTemplatesMessage(null);
+    try {
+      const res = await SupabaseService.syncMetaTemplates();
+      if (!res.ok) {
+        setSyncTemplatesMessage(res.message || 'Não foi possível sincronizar modelos da WABA.');
+        return;
+      }
+      const synced = res.templates || [];
+      const nowIso = new Date().toISOString();
+      setDraftWhatsApp(prev => {
+        const nextTemplates = { ...prev.metaTemplates };
+        for (const [k, mapping] of Object.entries(nextTemplates)) {
+          const match = synced.find(t => t.name === mapping.name);
+          if (match) {
+            nextTemplates[k] = {
+              ...mapping,
+              status: match.status,
+              lastSyncedAt: nowIso,
+            };
+          }
+        }
+        return { ...prev, metaTemplates: nextTemplates };
+      });
+      if (typeof res.marketingUsed === 'number') {
+        setLiveMarketingUsed(res.marketingUsed);
+      }
+      setSyncTemplatesMessage(`${synced.length} modelo(s) consultados na WABA Meta.`);
+    } catch (err: any) {
+      setSyncTemplatesMessage(err?.message || 'Erro ao sincronizar modelos Meta.');
+    } finally {
+      setSyncingTemplates(false);
+    }
+  };
+
+  const activeUnits = units.filter(u => u.ativo);
+  const defaultUnitObj =
+    activeUnits.find(u => u.id === draftWhatsApp.defaultUnitId) ||
+    activeUnits.find(u => u.tipo === 'LOJA') ||
+    activeUnits[0];
+  const webhookUrl = `${String(import.meta.env.VITE_SUPABASE_URL || '').replace(/\/$/, '')}/functions/v1/whatsapp-webhook`;
 
   return (
     <div className="fixed inset-0 z-[70] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4">
@@ -356,7 +475,7 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
 
         {/* Sub-Tabs */}
         <div className="px-4 py-2 bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
-          <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto rounded-lg border border-slate-300 bg-slate-100 p-0.5 gap-0.5">
+          <div className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto rounded-lg border border-slate-300 bg-slate-100 p-0.5 gap-0.5">
             <button
               type="button"
               onClick={() => setActiveTab('PROSPECCAO')}
@@ -392,6 +511,18 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
             >
               <MessageSquare className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">Pós-venda</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('CANAL_WHATSAPP')}
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                activeTab === 'CANAL_WHATSAPP'
+                  ? 'bg-brand-600 text-white shadow-2xs'
+                  : 'text-slate-600 hover:bg-white/70'
+              }`}
+            >
+              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Canal WhatsApp</span>
             </button>
           </div>
         </div>
@@ -1154,6 +1285,566 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
                     </div>
                   </div>
                 )}
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'CANAL_WHATSAPP' && (
+            <div className="space-y-4">
+              {/* 1. Modo de Operação */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                    1. Modo de Operação
+                  </h3>
+                  <span
+                    className={`text-xs font-semibold px-2.5 py-0.5 rounded-full border ${
+                      draftWhatsApp.transportMode === 'CLOUD_API'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-amber-50 border-amber-200 text-amber-800'
+                    }`}
+                  >
+                    {draftWhatsApp.transportMode === 'CLOUD_API' ? 'API Oficial Ativa' : 'Modo Manual Ativo'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label
+                    className={`cursor-pointer rounded-xl p-3.5 flex items-start gap-2.5 transition-colors bg-slate-50/70 ${
+                      draftWhatsApp.transportMode === 'MANUAL_WA_ME'
+                        ? 'border-2 border-brand-600'
+                        : 'border border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="wa_transport_mode"
+                      checked={draftWhatsApp.transportMode === 'MANUAL_WA_ME'}
+                      onChange={() =>
+                        setDraftWhatsApp(prev => ({ ...prev, transportMode: 'MANUAL_WA_ME' }))
+                      }
+                      className="mt-0.5 accent-brand-600"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900">Modo Manual</div>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Custo R$ 0,00. Abre o WhatsApp Web/App com link pronto para envio assistido.
+                      </p>
+                    </div>
+                  </label>
+                  <label
+                    className={`cursor-pointer rounded-xl p-3.5 flex items-start gap-2.5 transition-colors bg-slate-50/70 ${
+                      draftWhatsApp.transportMode === 'CLOUD_API'
+                        ? 'border-2 border-brand-600'
+                        : 'border border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="wa_transport_mode"
+                      checked={draftWhatsApp.transportMode === 'CLOUD_API'}
+                      onChange={() =>
+                        setDraftWhatsApp(prev => ({ ...prev, transportMode: 'CLOUD_API' }))
+                      }
+                      className="mt-0.5 accent-brand-600"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900">API Oficial Meta</div>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Envio direto, histórico em tempo real, mídias, recibos e espelho do celular.
+                      </p>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              {/* 2. Mapeamento Híbrido por Loja */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900">
+                      2. Mapeamento Híbrido por Loja (empresas_unidades)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Unidades sem ID próprio (ex.: Ateliê de Produção) usam o número padrão selecionado.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={healthcheckLoading}
+                    onClick={() => void handleRunHealthcheck()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-brand-600 hover:bg-brand-700 text-white disabled:opacity-50 cursor-pointer"
+                  >
+                    {healthcheckLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Activity className="w-3.5 h-3.5" />
+                    )}
+                    <span>Testar Conexão Meta</span>
+                  </button>
+                </div>
+
+                {healthcheckMessage && (
+                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800">
+                    {healthcheckMessage}
+                  </div>
+                )}
+
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Regra Coexistence (13 dias):</strong> cada celular conectado (Horto / Paralela) deve abrir o app WhatsApp Business ao menos 1x a cada 13 dias.
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto max-w-full">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-left text-slate-500">
+                        <th className="py-2 pr-3 font-semibold">Unidade / Loja</th>
+                        <th className="py-2 pr-3 font-semibold">Meta Phone Number ID</th>
+                        <th className="py-2 pr-3 font-semibold">Padrão</th>
+                        <th className="py-2 font-semibold">Status Meta</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200/80">
+                      {activeUnits.map(unit => {
+                        const phoneId = draftWhatsApp.unitPhoneNumberIds[unit.id] || '';
+                        const isFallbackCentral = unit.tipo === 'CENTRAL' && !phoneId.trim();
+                        const isDefault = draftWhatsApp.defaultUnitId === unit.id;
+                        const hc = healthcheckResults[unit.id];
+                        return (
+                          <tr key={unit.id}>
+                            <td className="py-2 pr-3 font-semibold text-slate-900 whitespace-nowrap">
+                              {unit.nome}{' '}
+                              <span className="text-[10px] font-mono text-slate-500">({unit.tipo})</span>
+                            </td>
+                            <td className="py-2 pr-3">
+                              <input
+                                type="text"
+                                value={phoneId}
+                                placeholder={
+                                  unit.tipo === 'CENTRAL'
+                                    ? `Vazio = usa padrão (${defaultUnitObj?.nome || 'Horto'})`
+                                    : 'Ex.: 492817364501928'
+                                }
+                                onChange={e => {
+                                  const val = e.target.value;
+                                  setDraftWhatsApp(prev => ({
+                                    ...prev,
+                                    unitPhoneNumberIds: {
+                                      ...prev.unitPhoneNumberIds,
+                                      [unit.id]: val,
+                                    },
+                                    ...(prev.defaultUnitId === unit.id
+                                      ? { defaultPhoneNumberId: val.trim() || null }
+                                      : {}),
+                                  }));
+                                }}
+                                className="h-8 px-2 rounded border border-slate-300 bg-white text-xs font-mono w-full min-w-[160px]"
+                              />
+                            </td>
+                            <td className="py-2 pr-3">
+                              {unit.tipo === 'CENTRAL' ? (
+                                <span className="text-slate-400">—</span>
+                              ) : (
+                                <input
+                                  type="radio"
+                                  name="wa_default_unit"
+                                  checked={isDefault}
+                                  onChange={() =>
+                                    setDraftWhatsApp(prev => ({
+                                      ...prev,
+                                      defaultUnitId: unit.id,
+                                      defaultPhoneNumberId:
+                                        (prev.unitPhoneNumberIds[unit.id] || '').trim() || null,
+                                    }))
+                                  }
+                                  className="accent-brand-600"
+                                />
+                              )}
+                            </td>
+                            <td className="py-2 whitespace-nowrap">
+                              {isFallbackCentral ? (
+                                <span className="text-xs text-slate-500">Fallback ativo</span>
+                              ) : hc ? (
+                                hc.ok ? (
+                                  <span className="text-xs font-semibold text-emerald-700">
+                                    {hc.displayPhoneNumber || 'Conectado'} • {hc.qualityRating || 'OK'}
+                                  </span>
+                                ) : (
+                                  <span className="text-xs font-semibold text-rose-700">
+                                    {hc.error || 'Erro'}
+                                  </span>
+                                )
+                              ) : (
+                                <span className="text-xs text-slate-400">Não testado</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Toggles + Teto Mensal MARKETING */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 flex items-start justify-between gap-3 cursor-pointer">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900">
+                      Criar Oportunidade automática (desconhecidos)
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Desligado por padrão: usa botão + Oportunidade no Chat.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draftWhatsApp.autoCreateLeadOnInbound}
+                    onChange={e =>
+                      setDraftWhatsApp(prev => ({
+                        ...prev,
+                        autoCreateLeadOnInbound: e.target.checked,
+                      }))
+                    }
+                    className="mt-1 accent-brand-600 shrink-0"
+                  />
+                </label>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900">
+                      Teto Mensal MARKETING (Servidor)
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={draftWhatsApp.monthlyMarketingLimit}
+                      onChange={e =>
+                        setDraftWhatsApp(prev => ({
+                          ...prev,
+                          monthlyMarketingLimit: Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="h-8 w-20 px-2 rounded border border-slate-300 bg-white text-xs font-mono text-right"
+                    />
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-white overflow-hidden border border-slate-200">
+                    <div
+                      className="h-full bg-brand-600 transition-all"
+                      style={{
+                        width: `${
+                          draftWhatsApp.monthlyMarketingLimit > 0
+                            ? Math.min(
+                                100,
+                                Math.round((liveMarketingUsed / draftWhatsApp.monthlyMarketingLimit) * 100)
+                              )
+                            : 0
+                        }%`,
+                      }}
+                    />
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    {liveMarketingUsed} / {draftWhatsApp.monthlyMarketingLimit} usadas este mês (nunca bloqueia janela 24h nem UTILITY)
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. Prospecção — Agendamento de Lote & Modo de Envio */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900">
+                      3. Prospecção — Agendamento de Lote &amp; Modo de Envio
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Padrão Assistido (R$ 0,00), com opção de lote automático via API Meta.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draftWhatsApp.enableApiProspectingQueue}
+                      onChange={e =>
+                        setDraftWhatsApp(prev => ({
+                          ...prev,
+                          enableApiProspectingQueue: e.target.checked,
+                        }))
+                      }
+                      className="accent-brand-600"
+                    />
+                    <span>Permitir fila API</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraftWhatsApp(prev => ({ ...prev, defaultProspectQueueMode: 'ASSISTIDO' }))
+                    }
+                    className={`text-left rounded-xl bg-white p-3 space-y-1 cursor-pointer ${
+                      draftWhatsApp.defaultProspectQueueMode !== 'API'
+                        ? 'border-2 border-brand-600'
+                        : 'border border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-900">Envio Assistido</span>
+                      <span className="text-xs font-bold text-emerald-700">R$ 0,00</span>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      Você clica em Enviar na fila e dispara manualmente no WhatsApp Web/App.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraftWhatsApp(prev => ({ ...prev, defaultProspectQueueMode: 'API' }))
+                    }
+                    className={`text-left rounded-xl bg-white p-3 space-y-1 cursor-pointer ${
+                      draftWhatsApp.defaultProspectQueueMode === 'API'
+                        ? 'border-2 border-brand-600'
+                        : 'border border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-900">
+                        Envio Automático (API Meta)
+                      </span>
+                      <span className="text-xs font-semibold text-amber-700">Modelo MARKETING</span>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      Fila automática em horário comercial respeitando o Teto Mensal.
+                    </p>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-600">
+                      Loja remetente padrão
+                    </label>
+                    <div className="relative h-9 flex items-center border border-slate-300 rounded-lg bg-white px-2.5">
+                      <select
+                        value={draftWhatsApp.defaultProspectSenderUnitId || ''}
+                        onChange={e =>
+                          setDraftWhatsApp(prev => ({
+                            ...prev,
+                            defaultProspectSenderUnitId: e.target.value || null,
+                          }))
+                        }
+                        className="h-9 w-full appearance-none bg-transparent pr-6 text-xs font-semibold text-slate-800 focus:outline-none cursor-pointer"
+                      >
+                        <option value="">Padrão ({defaultUnitObj?.nome || 'Automático'})</option>
+                        {activeUnits.map(u => (
+                          <option key={u.id} value={u.id}>
+                            {u.nome}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-600 flex items-center justify-between">
+                      <span>Limite por lote</span>
+                      <span className="font-mono font-bold text-slate-900">
+                        {draftWhatsApp.defaultProspectBatchLimit || 30} contatos
+                      </span>
+                    </label>
+                    <input
+                      type="range"
+                      min={10}
+                      max={100}
+                      step={5}
+                      value={draftWhatsApp.defaultProspectBatchLimit || 30}
+                      onChange={e =>
+                        setDraftWhatsApp(prev => ({
+                          ...prev,
+                          defaultProspectBatchLimit: Number(e.target.value) || 30,
+                        }))
+                      }
+                      className="w-full accent-brand-600 mt-2"
+                    />
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 flex flex-col justify-center">
+                    <span className="text-xs text-slate-500">Bloqueio automático LGPD</span>
+                    <span className="text-xs font-bold text-rose-700">
+                      Opt-outs nunca entram na fila
+                    </span>
+                  </div>
+                </div>
+
+                {draftWhatsApp.defaultProspectQueueMode === 'API' && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <div className="text-xs space-y-1 text-amber-950">
+                        <div className="font-bold">
+                          Aviso de Cobrança Meta — Modelo MARKETING (
+                          <span className="font-mono">
+                            {draftWhatsApp.metaTemplates.prospeccao_inicial?.name || 'juju_prospeccao_v1'}
+                          </span>
+                          )
+                        </div>
+                        <p className="text-amber-900">
+                          Disparo de {draftWhatsApp.defaultProspectBatchLimit || 30} mensagens fora da janela 24h terá cobrança estimada pela Meta entre R${' '}
+                          {formatCurrencyBR((draftWhatsApp.defaultProspectBatchLimit || 30) * 0.3)} e R${' '}
+                          {formatCurrencyBR((draftWhatsApp.defaultProspectBatchLimit || 30) * 0.42)}.
+                        </p>
+                      </div>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs font-medium text-amber-950 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={prospApiCostConfirmed}
+                        onChange={e => setProspApiCostConfirmed(e.target.checked)}
+                        className="accent-brand-600"
+                      />
+                      <span>
+                        Estou ciente da tarifa por mensagem MARKETING da Meta para lotes marcados como API.
+                      </span>
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              {/* 4. Modelos Aprovados na Meta */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900">
+                      4. Modelos Aprovados na Meta (pt_BR)
+                    </h3>
+                    <span className="text-xs text-slate-500">
+                      Sincronizados direto da WABA e compartilhados entre todas as lojas
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={syncingTemplates}
+                    onClick={() => void handleSyncMetaTemplates()}
+                    className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {syncingTemplates ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    )}
+                    <span>Sincronizar Modelos da Meta</span>
+                  </button>
+                </div>
+
+                {syncTemplatesMessage && (
+                  <p className="text-xs font-semibold text-emerald-800">{syncTemplatesMessage}</p>
+                )}
+
+                <div className="overflow-x-auto max-w-full">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-left text-slate-500">
+                        <th className="py-2 pr-3 font-semibold">Gatilho CRM</th>
+                        <th className="py-2 pr-3 font-semibold">Nome do Modelo Meta</th>
+                        <th className="py-2 pr-3 font-semibold">Categoria</th>
+                        <th className="py-2 font-semibold">Status na Meta</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200/80">
+                      {Object.entries(draftWhatsApp.metaTemplates).map(([key, tpl]) => {
+                        const triggerLabels: Record<string, string> = {
+                          pre_entrega: 'Pré-entrega',
+                          pos_entrega: 'Pós-entrega',
+                          aniversario: 'Aniversário',
+                          reativacao: 'Reativação',
+                          prospeccao_inicial: 'Prospecção',
+                        };
+                        const st = (tpl.status || '').toUpperCase();
+                        const stCls =
+                          st === 'APPROVED' || st === 'APROVADO'
+                            ? 'text-emerald-700'
+                            : st === 'REJECTED' || st === 'REJEITADO'
+                            ? 'text-rose-700'
+                            : st === 'PENDING' || st === 'PENDENTE'
+                            ? 'text-amber-700'
+                            : 'text-slate-500';
+                        const stLabel =
+                          st === 'APPROVED'
+                            ? 'APROVADO (Meta)'
+                            : st === 'REJECTED'
+                            ? 'REJEITADO (Meta)'
+                            : st === 'PENDING'
+                            ? 'PENDENTE (Meta)'
+                            : tpl.status || 'Não sincronizado';
+                        return (
+                          <tr key={key}>
+                            <td className="py-2 pr-3 font-semibold text-slate-900 whitespace-nowrap">
+                              {triggerLabels[key] || key}
+                            </td>
+                            <td className="py-2 pr-3">
+                              <input
+                                type="text"
+                                value={tpl.name}
+                                onChange={e =>
+                                  setDraftWhatsApp(prev => ({
+                                    ...prev,
+                                    metaTemplates: {
+                                      ...prev.metaTemplates,
+                                      [key]: { ...tpl, name: e.target.value },
+                                    },
+                                  }))
+                                }
+                                className="h-8 px-2 rounded border border-slate-300 bg-white text-xs font-mono w-full min-w-[160px]"
+                              />
+                            </td>
+                            <td
+                              className={`py-2 pr-3 font-semibold whitespace-nowrap ${
+                                tpl.category === 'UTILITY' ? 'text-emerald-700' : 'text-amber-700'
+                              }`}
+                            >
+                              {tpl.category}
+                            </td>
+                            <td className={`py-2 font-bold whitespace-nowrap ${stCls}`}>{stLabel}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Webhook URL */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-900">
+                    URL do Webhook Meta (Edge Function)
+                  </span>
+                  <span className="text-xs text-slate-500">
+                    Tokens ficam apenas nos Secrets do Supabase
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={webhookUrl}
+                    className="flex-1 h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs font-mono text-slate-700 min-w-0"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(webhookUrl).then(() => {
+                        setCopiedWebhook(true);
+                        window.setTimeout(() => setCopiedWebhook(false), 2000);
+                      });
+                    }}
+                    className="h-9 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    {copiedWebhook ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedWebhook ? 'Copiado!' : 'Copiar'}</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}

@@ -8,10 +8,14 @@ import {
   CrmRfmSegment,
   CrmSpecialDate,
   CrmStageConfig,
+  CrmWhatsAppCloudConfig,
   Customer,
   FinancialPaymentChannel,
+  MetaTemplateCategory,
+  MetaTemplateMapping,
   Order,
   OrderFinancialRecord,
+  WhatsAppChannelMetrics,
 } from '../types';
 import { getOrderRevenueContribution, isOrderPureBonified } from './bonificacao';
 import { toLocalDateInput } from './financialReconciliation';
@@ -1139,5 +1143,135 @@ export function normalizeCrmProspeccaoConfig(raw: unknown): CrmProspeccaoConfig 
       validTemplates.length > 0
         ? validTemplates
         : DEFAULT_CRM_PROSPECT_TEMPLATES.map(t => ({ ...t })),
+  };
+}
+
+export const CRM_WHATSAPP_CONFIG_KEY = 'crm_whatsapp_config';
+
+export const EMPTY_WHATSAPP_CHANNEL_METRICS: WhatsAppChannelMetrics = {
+  activeWindow24hCount: 0,
+  deliveredCount: 0,
+  readCount: 0,
+  sentOutboundCount: 0,
+  coexistenceEchoCount: 0,
+  monthlyMarketingUsed: 0,
+  optOutCount: 0,
+};
+
+export const DEFAULT_CRM_WHATSAPP_CONFIG: CrmWhatsAppCloudConfig = {
+  transportMode: 'MANUAL_WA_ME',
+  coexistenceEnabled: true,
+  autoCreateLeadOnInbound: false,
+  defaultUnitId: null,
+  defaultPhoneNumberId: null,
+  unitPhoneNumberIds: {},
+  enableApiProspectingQueue: false,
+  defaultProspectQueueMode: 'ASSISTIDO',
+  defaultProspectSenderUnitId: null,
+  defaultProspectBatchLimit: 30,
+  monthlyMarketingLimit: 200,
+  metaTemplates: {
+    pre_entrega: {
+      name: 'juju_pre_entrega_v1',
+      language: 'pt_BR',
+      category: 'UTILITY',
+      params: ['primeiro_nome', 'data_entrega', 'unidade'],
+    },
+    pos_entrega: {
+      name: 'juju_pos_entrega_v1',
+      language: 'pt_BR',
+      category: 'UTILITY',
+      params: ['primeiro_nome', 'ultimo_produto'],
+    },
+    aniversario: {
+      name: 'juju_aniversario_v1',
+      language: 'pt_BR',
+      category: 'MARKETING',
+      params: ['primeiro_nome', 'link_cardapio'],
+    },
+    reativacao: {
+      name: 'juju_reativacao_v1',
+      language: 'pt_BR',
+      category: 'MARKETING',
+      params: ['primeiro_nome', 'ultimo_produto', 'link_cardapio'],
+    },
+    prospeccao_inicial: {
+      name: 'juju_prospeccao_v1',
+      language: 'pt_BR',
+      category: 'MARKETING',
+      params: ['primeiro_nome', 'link_cardapio'],
+    },
+  },
+};
+
+export function normalizeCrmWhatsAppConfig(raw: unknown): CrmWhatsAppCloudConfig {
+  const defaults = DEFAULT_CRM_WHATSAPP_CONFIG;
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...defaults,
+      unitPhoneNumberIds: {},
+      metaTemplates: Object.fromEntries(
+        Object.entries(defaults.metaTemplates).map(([k, v]) => [k, { ...v, params: [...v.params] }])
+      ),
+    };
+  }
+  const obj = raw as Partial<CrmWhatsAppCloudConfig>;
+  const unitPhoneNumberIds: Record<string, string> = {};
+  if (obj.unitPhoneNumberIds && typeof obj.unitPhoneNumberIds === 'object') {
+    for (const [k, v] of Object.entries(obj.unitPhoneNumberIds)) {
+      if (typeof k === 'string' && k.trim()) {
+        unitPhoneNumberIds[k.trim()] = typeof v === 'string' ? v.trim() : String(v || '').trim();
+      }
+    }
+  }
+
+  const mergedTemplates: Record<string, MetaTemplateMapping> = {};
+  for (const [key, defTpl] of Object.entries(defaults.metaTemplates)) {
+    const incoming =
+      obj.metaTemplates && typeof obj.metaTemplates === 'object'
+        ? (obj.metaTemplates as Record<string, Partial<MetaTemplateMapping>>)[key]
+        : undefined;
+    const rawCat = String(incoming?.category || defTpl.category).toUpperCase();
+    const category: MetaTemplateCategory =
+      rawCat === 'UTILITY' || rawCat === 'MARKETING' || rawCat === 'AUTHENTICATION'
+        ? rawCat
+        : defTpl.category;
+    mergedTemplates[key] = {
+      name: typeof incoming?.name === 'string' && incoming.name.trim() ? incoming.name.trim() : defTpl.name,
+      language:
+        typeof incoming?.language === 'string' && incoming.language.trim()
+          ? incoming.language.trim()
+          : defTpl.language,
+      category,
+      params: Array.isArray(incoming?.params)
+        ? incoming.params.map(p => String(p)).filter(Boolean)
+        : [...defTpl.params],
+      ...(incoming?.status ? { status: String(incoming.status) } : {}),
+      ...(incoming?.lastSyncedAt ? { lastSyncedAt: String(incoming.lastSyncedAt) } : {}),
+    };
+  }
+
+  return {
+    transportMode: obj.transportMode === 'CLOUD_API' ? 'CLOUD_API' : 'MANUAL_WA_ME',
+    coexistenceEnabled: obj.coexistenceEnabled !== false,
+    autoCreateLeadOnInbound: Boolean(obj.autoCreateLeadOnInbound),
+    defaultUnitId: typeof obj.defaultUnitId === 'string' && obj.defaultUnitId.trim() ? obj.defaultUnitId.trim() : null,
+    defaultPhoneNumberId:
+      typeof obj.defaultPhoneNumberId === 'string' && obj.defaultPhoneNumberId.trim()
+        ? obj.defaultPhoneNumberId.trim()
+        : null,
+    unitPhoneNumberIds,
+    enableApiProspectingQueue: Boolean(obj.enableApiProspectingQueue),
+    defaultProspectQueueMode: obj.defaultProspectQueueMode === 'API' ? 'API' : 'ASSISTIDO',
+    defaultProspectSenderUnitId:
+      typeof obj.defaultProspectSenderUnitId === 'string' && obj.defaultProspectSenderUnitId.trim()
+        ? obj.defaultProspectSenderUnitId.trim()
+        : null,
+    defaultProspectBatchLimit: Math.max(
+      1,
+      Math.min(100, Number(obj.defaultProspectBatchLimit ?? 30) || 30)
+    ),
+    monthlyMarketingLimit: Math.max(0, Number(obj.monthlyMarketingLimit ?? 200) || 0),
+    metaTemplates: mergedTemplates,
   };
 }

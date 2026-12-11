@@ -127,6 +127,11 @@ interface PedidosScreenProps {
     nonce: number;
   } | null;
   onConsumePrefillNewOrder?: () => void;
+  parsedOrderImport?: {
+    parsed: ParsedWhatsAppOrder;
+    nonce: number;
+  } | null;
+  onConsumeParsedOrderImport?: () => void;
   onSaveOrder: (order: Order, options?: SaveOrderOptions) => void;
   onDeleteOrder?: (orderId: string, forceCancelFirst?: boolean) => void;
   selectedOrderId?: string;
@@ -241,6 +246,8 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   onConsumeStatusFilterRequest,
   prefillNewOrder,
   onConsumePrefillNewOrder,
+  parsedOrderImport,
+  onConsumeParsedOrderImport,
   onSaveOrder,
   onDeleteOrder,
   onSelectOrder,
@@ -968,6 +975,13 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     setIsModalOpen(true);
     onConsumePrefillNewOrder?.();
   }, [prefillNewOrder?.nonce, prefillNewOrder, activeUnitId, units, onConsumePrefillNewOrder]);
+
+  useEffect(() => {
+    if (!parsedOrderImport) return;
+    handleWhatsAppOrderParsed(parsedOrderImport.parsed);
+    onConsumeParsedOrderImport?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [parsedOrderImport?.nonce]);
 
   useEffect(() => {
     if (!requestedStatusFilter) return;
