@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { normalizeSearchText } from '../utils/textSearch';
 import {
   BankStatementEntry,
   FinancialPaymentChannel,
@@ -269,7 +270,7 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
   }, [compStatements, orders, recordByOrderId, suggestionsMap, financialChannels]);
 
   const filteredStatements = useMemo(() => {
-    const q = searchStatements.trim().toLowerCase();
+    const q = normalizeSearchText(searchStatements).trim();
     return compStatements.filter(s => {
       const targetMatch =
         subTab === 'PENDENTE'
@@ -284,9 +285,9 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
       }
       if (q) {
         const hit =
-          s.pagadorNome.toLowerCase().includes(q) ||
-          s.descricao.toLowerCase().includes(q) ||
-          s.referenciaNsu.toLowerCase().includes(q) ||
+          normalizeSearchText(s.pagadorNome).includes(q) ||
+          normalizeSearchText(s.descricao).includes(q) ||
+          normalizeSearchText(s.referenciaNsu).includes(q) ||
           String(s.valorBruto).includes(q) ||
           formatCurrencyBR(s.valorBruto).toLowerCase().includes(q);
         if (!hit) return false;
@@ -305,12 +306,12 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
   }, [selectedStatementIds, suggestionsMap]);
 
   const filteredOpenOrders = useMemo(() => {
-    const q = searchOrders.trim().toLowerCase();
+    const q = normalizeSearchText(searchOrders).trim();
     const list = kpiStats.openOrders.filter(o => {
       if (!q) return true;
       return (
-        o.numeroPedido.toLowerCase().includes(q) ||
-        o.clienteNome.toLowerCase().includes(q) ||
+        normalizeSearchText(o.numeroPedido).includes(q) ||
+        normalizeSearchText(o.clienteNome).includes(q) ||
         String(o.valorTotal).includes(q) ||
         formatCurrencyBR(o.valorTotal).toLowerCase().includes(q)
       );

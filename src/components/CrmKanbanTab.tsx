@@ -1,4 +1,5 @@
 import React, { useMemo, useState, useEffect, useRef } from 'react';
+import { normalizeSearchText } from '../utils/textSearch';
 import {
   CrmInteraction,
   CrmLead,
@@ -307,7 +308,7 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
   }, [stages, showLost]);
 
   const filteredLeads = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = normalizeSearchText(searchTerm).trim();
     const STALE_MS = 48 * 60 * 60 * 1000;
     const now = Date.now();
     return scopedLeads.filter(l => {
@@ -320,7 +321,7 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
         if (isClosed || Number.isNaN(lastTs) || now - lastTs <= STALE_MS) return false;
       }
       if (q) {
-        const hay = `${l.titulo} ${l.clienteNome} ${l.clienteTelefone} ${l.observacoes || ''}`.toLowerCase();
+        const hay = normalizeSearchText(`${l.titulo} ${l.clienteNome} ${l.clienteTelefone} ${l.observacoes || ''}`);
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1253,12 +1254,12 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
                     inputClassName="w-full h-9 bg-white border border-slate-300 rounded-lg pl-8 pr-8 text-xs focus:outline-none focus:border-brand-500"
                   />
                   {showCustomerSuggestions && (() => {
-                    const query = (editingLead.clienteNome || '').trim().toLowerCase();
+                    const query = normalizeSearchText(editingLead.clienteNome).trim();
                     const rawDigits = (editingLead.clienteNome || '').replace(/\D/g, '');
                     const matched = customers.filter(c => {
                       if (!query) return true;
-                      if (c.nome.toLowerCase().includes(query)) return true;
-                      if (c.telefone.toLowerCase().includes(query)) return true;
+                      if (normalizeSearchText(c.nome).includes(query)) return true;
+                      if (normalizeSearchText(c.telefone).includes(query)) return true;
                       return rawDigits.length >= 3 && c.telefone.replace(/\D/g, '').includes(rawDigits);
                     });
                     if (matched.length === 0) return null;

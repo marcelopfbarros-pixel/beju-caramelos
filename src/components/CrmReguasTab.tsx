@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { normalizeSearchText } from '../utils/textSearch';
 import {
   CrmInteraction,
   CrmPlaybookTriggerType,
@@ -309,7 +310,7 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
   );
 
   const filteredQueue = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = normalizeSearchText(searchTerm).trim();
     return queue.filter(item => {
       if (!showBlocked && item.eligibility === 'OPTED_OUT') return false;
       if (effectiveGroupBy === 'SITUACAO') {
@@ -318,7 +319,7 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
         if (secondaryFilter !== 'TODAS' && item.eligibility !== secondaryFilter) return false;
       }
       if (q) {
-        const hay = `${item.customer.nome} ${item.customer.telefone} ${item.playbook.nome} ${item.reasonDetail} ${item.stats.ultimoProdutoEntregue || ''} ${item.stats.ultimoProduto || ''}`.toLowerCase();
+        const hay = normalizeSearchText(`${item.customer.nome} ${item.customer.telefone} ${item.playbook.nome} ${item.reasonDetail} ${item.stats.ultimoProdutoEntregue || ''} ${item.stats.ultimoProduto || ''}`);
         if (!hay.includes(q)) return false;
       }
       return true;

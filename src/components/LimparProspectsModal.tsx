@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { normalizeSearchText } from '../utils/textSearch';
 import { CrmProspect } from '../types';
 import {
   ExistingProspectQualityItem,
@@ -104,15 +105,15 @@ export const LimparProspectsModal: React.FC<LimparProspectsModalProps> = ({
   }, [analysis.flagged]);
 
   const visibleItems = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = normalizeSearchText(searchTerm).trim();
     return analysis.flagged.filter(item => {
       if (categoryFilter !== 'TODOS' && !item.flags.includes(categoryFilter)) return false;
       if (!q) return true;
       return (
-        item.prospect.nome.toLowerCase().includes(q) ||
-        item.prospect.telefone.toLowerCase().includes(q) ||
-        item.prospect.loteOrigem.toLowerCase().includes(q) ||
-        item.flagReasons.some(r => r.toLowerCase().includes(q))
+        normalizeSearchText(item.prospect.nome).includes(q) ||
+        normalizeSearchText(item.prospect.telefone).includes(q) ||
+        normalizeSearchText(item.prospect.loteOrigem).includes(q) ||
+        item.flagReasons.some(r => normalizeSearchText(r).includes(q))
       );
     });
   }, [analysis.flagged, categoryFilter, searchTerm]);

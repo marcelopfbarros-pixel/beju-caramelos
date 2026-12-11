@@ -68,6 +68,8 @@ export interface PedidosReportConfig {
   groupBy: PedidosReportGroupBy;
   deliveryStartDate?: string;
   deliveryEndDate?: string;
+  orderStartDate?: string;
+  orderEndDate?: string;
   orientation: PedidosReportOrientation;
 }
 
@@ -173,6 +175,7 @@ export interface PedidosReportData {
   groupLabel: string;
   groupHeaderPrefix: string;
   periodLabel: string;
+  orderPeriodLabel: string;
   productSummary: PedidosReportProductSummaryRow[];
   unitLabel: string;
   statusLabel: string;
@@ -1010,16 +1013,28 @@ export function buildPedidosReportData(params: {
 
   const startDate = config.deliveryStartDate?.trim() || '';
   const endDate = config.deliveryEndDate?.trim() || '';
-  const hasInvalidRange = Boolean(startDate && endDate && startDate > endDate);
+  const orderStartDate = config.orderStartDate?.trim() || '';
+  const orderEndDate = config.orderEndDate?.trim() || '';
+  const hasInvalidRange = Boolean(
+    (startDate && endDate && startDate > endDate) ||
+      (orderStartDate && orderEndDate && orderStartDate > orderEndDate)
+  );
 
   const periodFilteredOrders = hasInvalidRange
     ? []
     : orders.filter(order => {
-        if (!startDate && !endDate) return true;
-        const { dateKey } = formatDateBR(order.dataHoraEntrega);
-        if (!dateKey) return false;
-        if (startDate && dateKey < startDate) return false;
-        if (endDate && dateKey > endDate) return false;
+        if (startDate || endDate) {
+          const { dateKey } = formatDateBR(order.dataHoraEntrega);
+          if (!dateKey) return false;
+          if (startDate && dateKey < startDate) return false;
+          if (endDate && dateKey > endDate) return false;
+        }
+        if (orderStartDate || orderEndDate) {
+          const { dateKey: orderKey } = formatDateBR(order.dataPedido);
+          if (!orderKey) return false;
+          if (orderStartDate && orderKey < orderStartDate) return false;
+          if (orderEndDate && orderKey > orderEndDate) return false;
+        }
         return true;
       });
 
@@ -1208,6 +1223,7 @@ export function buildPedidosReportData(params: {
   const groupLabel = groupOpt?.label || 'Data da entrega';
   const groupHeaderPrefix = GROUP_HEADER_PREFIXES[groupBy] || '';
   const periodLabel = formatPeriodLabel(startDate, endDate);
+  const orderPeriodLabel = formatPeriodLabel(orderStartDate, orderEndDate);
 
   const summarizeGroup = (key: string, label: string, groupOrders: PedidosReportOrderRow[]): PedidosReportGroup => {
     const gDelivery = groupOrders.filter(r => r.tipoEntrega === 'DELIVERY').length;
@@ -1287,6 +1303,8 @@ export function buildPedidosReportData(params: {
       groupBy,
       deliveryStartDate: startDate || undefined,
       deliveryEndDate: endDate || undefined,
+      orderStartDate: orderStartDate || undefined,
+      orderEndDate: orderEndDate || undefined,
     },
     selectedColumns,
     expandItems,
@@ -1295,6 +1313,7 @@ export function buildPedidosReportData(params: {
     groupLabel,
     groupHeaderPrefix,
     periodLabel,
+    orderPeriodLabel,
     productSummary,
     unitLabel: filterContext?.unitLabel || 'Todas as Unidades',
     statusLabel: filterContext?.statusLabel || 'Todos os Status',
