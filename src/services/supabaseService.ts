@@ -3607,6 +3607,7 @@ export class SupabaseService {
     used?: number;
     limit?: number;
     results?: MetaHealthcheckUnitResult[];
+    wabaSubscription?: { ok: boolean; wabaId?: string | null; error?: string | null } | null;
     templates?: MetaSyncedTemplate[];
     marketingUsed?: number;
   }> {
@@ -3641,6 +3642,7 @@ export class SupabaseService {
     code?: string;
     message?: string;
     results?: MetaHealthcheckUnitResult[];
+    wabaSubscription?: { ok: boolean; wabaId?: string | null; error?: string | null } | null;
   }> {
     return this.invokeWhatsAppSend({ action: 'healthcheck' });
   }

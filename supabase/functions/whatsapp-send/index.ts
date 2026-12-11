@@ -46,6 +46,66 @@ function normalizeBrPhone(raw: string): string {
   return d;
 }
 
+function buildMetaRecipientCandidates(toDigits: string): string[] {
+  const candidates = [toDigits];
+  if (/^55\d{2}[6-9]\d{7}$/.test(toDigits)) {
+    candidates.push(`${toDigits.slice(0, 4)}9${toDigits.slice(4)}`);
+  } else if (/^55\d{2}9[6-9]\d{7}$/.test(toDigits)) {
+    candidates.push(`${toDigits.slice(0, 4)}${toDigits.slice(5)}`);
+  }
+  return candidates;
+}
+
+async function postMetaMessageWithBrFallback(params: {
+  phoneNumberId: string;
+  accessToken: string;
+  toDigits: string;
+  payload: Record<string, unknown>;
+}): Promise<{ ok: boolean; status: number; json: any; usedTo: string }> {
+  const candidates = buildMetaRecipientCandidates(params.toDigits);
+  let lastStatus = 400;
+  let lastJson: any = {};
+  let lastTo = params.toDigits;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    lastTo = candidate;
+    const metaRes = await fetch(
+      `https://graph.facebook.com/${GRAPH_VERSION}/${params.phoneNumberId}/messages`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${params.accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          ...params.payload,
+          to: candidate,
+        }),
+      }
+    );
+    const metaJson = await metaRes.json().catch(() => ({}));
+    lastStatus = metaRes.status;
+    lastJson = metaJson;
+    if (metaRes.ok) {
+      return { ok: true, status: metaRes.status, json: metaJson, usedTo: candidate };
+    }
+    const errCode = Number(metaJson?.error?.code || 0);
+    const errMsg = String(metaJson?.error?.message || `HTTP ${metaRes.status}`);
+    console.warn(
+      `Meta Graph send failed (attempt ${i + 1}/${candidates.length}, to=${candidate}, code=${errCode}, status=${metaRes.status}): ${errMsg}`
+    );
+    const shouldRetryBr =
+      i + 1 < candidates.length && [131030, 131026, 131009, 100].includes(errCode);
+    if (!shouldRetryBr) {
+      break;
+    }
+  }
+  return { ok: false, status: lastStatus, json: lastJson, usedTo: lastTo };
+}
+
 function resolvePhoneNumberId(
   unidadeId: string | null | undefined,
   cfg: Record<string, any>
@@ -214,7 +274,32 @@ Deno.serve(async (req: Request) => {
           error: res.ok ? null : data?.error?.message || `HTTP ${res.status}`,
         });
       }
-      return json({ ok: results.every((r) => r.ok), results }, 200, h);
+      let wabaSubscription: { ok: boolean; wabaId: string | null; error: string | null } | null = null;
+      if (wabaId) {
+        try {
+          const subRes = await fetch(
+            `https://graph.facebook.com/${GRAPH_VERSION}/${wabaId}/subscribed_apps`,
+            {
+              method: "POST",
+              headers: { Authorization: `Bearer ${accessToken}` },
+            }
+          );
+          const subData = await subRes.json().catch(() => ({}));
+          const ok = subRes.ok && Boolean(subData?.success);
+          wabaSubscription = {
+            ok,
+            wabaId,
+            error: ok ? null : subData?.error?.message || `HTTP ${subRes.status}`,
+          };
+        } catch (subErr: any) {
+          wabaSubscription = {
+            ok: false,
+            wabaId,
+            error: subErr?.message || "Erro ao inscrever WABA no webhook.",
+          };
+        }
+      }
+      return json({ ok: results.every((r) => r.ok), results, wabaSubscription }, 200, h);
     }
 
     // Action 2: sync_templates
@@ -278,22 +363,17 @@ Deno.serve(async (req: Request) => {
         return json({ ok: false, code: "WINDOW_EXPIRED", message: "Janela de 24h encerrada. Envie um Modelo aprovado pela Meta." }, 409, h);
       }
 
-      const metaRes = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}/messages`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          messaging_product: "whatsapp",
-          recipient_type: "individual",
-          to: toDigits,
+      const metaOut = await postMetaMessageWithBrFallback({
+        phoneNumberId,
+        accessToken,
+        toDigits,
+        payload: {
           type: "text",
           text: { preview_url: true, body: text },
-        }),
+        },
       });
-      const metaJson = await metaRes.json();
-      if (!metaRes.ok) {
+      const metaJson = metaOut.json;
+      if (!metaOut.ok) {
         return json({ ok: false, message: metaJson?.error?.message || "Falha no envio via Meta." }, 400, h);
       }
 
@@ -353,22 +433,17 @@ Deno.serve(async (req: Request) => {
       if (caption) mediaPayload.caption = caption;
       if (mediaType === "document" && fileName) mediaPayload.filename = fileName;
 
-      const metaRes = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}/messages`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          messaging_product: "whatsapp",
-          recipient_type: "individual",
-          to: toDigits,
+      const metaOut = await postMetaMessageWithBrFallback({
+        phoneNumberId,
+        accessToken,
+        toDigits,
+        payload: {
           type: mediaType,
           [mediaType]: mediaPayload,
-        }),
+        },
       });
-      const metaJson = await metaRes.json();
-      if (!metaRes.ok) {
+      const metaJson = metaOut.json;
+      if (!metaOut.ok) {
         return json({ ok: false, message: metaJson?.error?.message || "Falha ao enviar mídia." }, 400, h);
       }
 
@@ -444,26 +519,21 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      const metaRes = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}/messages`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          messaging_product: "whatsapp",
-          recipient_type: "individual",
-          to: toDigits,
+      const metaOut = await postMetaMessageWithBrFallback({
+        phoneNumberId,
+        accessToken,
+        toDigits,
+        payload: {
           type: "template",
           template: {
             name: templateName,
             language: { code: languageCode },
             ...(components.length > 0 ? { components } : {}),
           },
-        }),
+        },
       });
-      const metaJson = await metaRes.json();
-      if (!metaRes.ok) {
+      const metaJson = metaOut.json;
+      if (!metaOut.ok) {
         return json({ ok: false, message: metaJson?.error?.message || "Erro ao enviar modelo Meta." }, 400, h);
       }
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useCompactToolbar } from '../hooks/useCompactToolbar';
 import { normalizeSearchText } from '../utils/textSearch';
 import {
   FinancialPaymentCategory,
@@ -2314,6 +2315,11 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     return `${filteredRows.length} pedidos • ${parts.join(' • ')}`;
   })();
 
+  const { ref: topToolbarRef, isCompact: isTopToolbarCompact } =
+    useCompactToolbar<HTMLDivElement>({
+      deps: [activeModuleTab, activeFilterBadgeText, viewMode],
+    });
+
   const moduleTabs = (
     <div
       role="tablist"
@@ -2324,29 +2330,33 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         type="button"
         role="tab"
         aria-selected={activeModuleTab === 'pedidos_nf'}
+        title="Pedidos & NF"
+        aria-label="Pedidos & NF"
         onClick={() => setActiveModuleTab('pedidos_nf')}
-        className={`h-full px-2.5 rounded-md text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+        className={`toolbar-tab-btn h-full px-2.5 rounded-md text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
           activeModuleTab === 'pedidos_nf'
             ? 'bg-white text-slate-900 shadow-xs'
             : 'text-slate-600 hover:text-slate-900'
         }`}
       >
         <Receipt className="w-3.5 h-3.5 shrink-0" />
-        <span>Pedidos &amp; NF</span>
+        <span className="toolbar-btn-label">Pedidos &amp; NF</span>
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={activeModuleTab === 'conciliacao'}
+        title="Conciliação"
+        aria-label="Conciliação"
         onClick={() => setActiveModuleTab('conciliacao')}
-        className={`h-full px-2.5 rounded-md text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+        className={`toolbar-tab-btn h-full px-2.5 rounded-md text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
           activeModuleTab === 'conciliacao'
             ? 'bg-white text-emerald-700 shadow-xs'
             : 'text-slate-600 hover:text-slate-900'
         }`}
       >
         <Landmark className="w-3.5 h-3.5 shrink-0" />
-        <span>Conciliação</span>
+        <span className="toolbar-btn-label">Conciliação</span>
       </button>
     </div>
   );
@@ -2369,7 +2379,11 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       ) : (
         <>
       {/* Header */}
-      <div className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-4 lg:px-5 md:py-2.5 md:gap-2 print:hidden">
+      <div
+        ref={topToolbarRef}
+        data-toolbar-compact={isTopToolbarCompact ? 'true' : 'false'}
+        className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-4 lg:px-5 md:py-2.5 md:gap-2 print:hidden"
+      >
         <div className="bg-white border-b border-[#e2e8f0] px-3 py-2.5 md:p-0 md:bg-transparent md:border-b-0 min-w-0">
           <h1 className="text-xl font-bold text-[#0f172a] font-sans flex flex-wrap items-center gap-2 min-w-0">
             <span>Financeiro</span>
@@ -2382,7 +2396,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
           </h1>
         </div>
 
-        <div className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 min-w-0">
+        <div data-toolbar-group className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 min-w-0">
           {moduleTabs}
           <div
             className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0"

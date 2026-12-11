@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useCompactToolbar } from '../hooks/useCompactToolbar';
 import { normalizeSearchText } from '../utils/textSearch';
 import {
   CrmProspect,
@@ -1504,6 +1505,12 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
     }
   };
 
+  const { ref: prospToolbarRef, isCompact: isProspToolbarCompact } =
+    useCompactToolbar<HTMLDivElement>({
+      minViewportWidth: 768,
+      deps: [viewMode, batchTemplateChoice, lotes.length, aguardandoProspects.length],
+    });
+
   return (
     <div className="flex-1 min-h-0 min-w-0 w-full max-w-full flex flex-col overflow-hidden">
       {/* Clipboard Toast Banner */}
@@ -1542,7 +1549,11 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
       )}
 
       {/* Compact Top Filter & Template Toolbar */}
-      <div className="px-3 py-2 sm:px-6 bg-white/80 border-b border-[#e2e8f0] flex flex-col lg:flex-row lg:items-center justify-between gap-2 shrink-0 min-w-0">
+      <div
+        ref={prospToolbarRef}
+        data-toolbar-compact={isProspToolbarCompact ? 'true' : 'false'}
+        className="px-3 py-2 sm:px-6 bg-white/80 border-b border-[#e2e8f0] flex flex-col lg:flex-row lg:items-center justify-between gap-2 shrink-0 min-w-0"
+      >
         <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
           <div className="flex-1 min-w-[180px] max-w-xs">
             <SearchInput
@@ -1573,7 +1584,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div data-toolbar-group className="flex flex-wrap items-center gap-2 shrink-0">
           <div
             className={`relative inline-flex items-center h-9 rounded-lg border px-2.5 text-xs shrink-0 transition-colors ${
               batchTemplateChoice !== 'ROTATE'
@@ -1630,14 +1641,15 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
               disabled={aguardandoProspects.length === 0}
               onClick={() => setIsCleanupModalOpen(true)}
               title="Analisar e limpar contatos não-PF, já clientes, nomes estranhos e normalizar WhatsApp em Contatos Aguardando"
-              className={`h-9 inline-flex items-center gap-1.5 px-3 rounded-lg border text-xs font-bold shadow-xs cursor-pointer shrink-0 disabled:opacity-45 ${
+              aria-label="Higienizar contatos"
+              className={`toolbar-btn-h9 h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border text-xs font-bold shadow-xs cursor-pointer shrink-0 disabled:opacity-45 ${
                 higienizarBadgeCount > 0
                   ? 'bg-amber-100 hover:bg-amber-200 border-amber-300 text-amber-900'
                   : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
               }`}
             >
               <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span>Higienizar</span>
+              <span className="toolbar-btn-label">Higienizar</span>
               {higienizarBadgeCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded-full bg-amber-700 text-white text-[10px] font-mono">
                   {higienizarBadgeCount}

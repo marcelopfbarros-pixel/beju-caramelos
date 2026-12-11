@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useCompactToolbar } from '../hooks/useCompactToolbar';
 import { normalizeSearchText } from '../utils/textSearch';
 import {
   BankStatementEntry,
@@ -921,10 +922,19 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
   const tabLabel =
     subTab === 'PENDENTE' ? 'A Conciliar' : subTab === 'CONCILIADO' ? 'Conciliados' : 'Ignorados';
 
+  const { ref: topToolbarRef, isCompact: isTopToolbarCompact } =
+    useCompactToolbar<HTMLDivElement>({
+      deps: [subTab, filteredStatements.length, isPeriodLocked, isAdmin],
+    });
+
   return (
     <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden bg-[#f8f9ff]">
       {/* Header Controls Row */}
-      <div className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-4 lg:px-5 md:py-2.5 md:gap-2 print:hidden">
+      <div
+        ref={topToolbarRef}
+        data-toolbar-compact={isTopToolbarCompact ? 'true' : 'false'}
+        className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-4 lg:px-5 md:py-2.5 md:gap-2 print:hidden"
+      >
         <div className="bg-white border-b border-[#e2e8f0] px-3 py-2.5 md:p-0 md:bg-transparent md:border-b-0 min-w-0">
           <h1 className="text-xl font-bold text-[#0f172a] font-sans flex flex-wrap items-center gap-2 min-w-0">
             <span>Financeiro</span>
@@ -937,7 +947,7 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
           </h1>
         </div>
 
-        <div className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-1.5 min-w-0 shrink-0">
+        <div data-toolbar-group className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-1.5 min-w-0 shrink-0">
           {moduleTabs}
           <button
             type="button"

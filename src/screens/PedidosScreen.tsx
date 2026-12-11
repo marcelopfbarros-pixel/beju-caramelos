@@ -5,6 +5,7 @@ import { ColumnFilterSortHeader } from '../components/ColumnFilterSortHeader';
 import { CurrencyInput, formatCurrencyBR } from '../components/CurrencyInput';
 import { TimeSelect15 } from '../components/TimeSelect15';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
+import { useCompactToolbar } from '../hooks/useCompactToolbar';
 import { ORDER_CARD_STATUS_STYLES, isReplenishmentOrder, REPLENISHMENT_CARD_STYLE } from '../utils/orderStatusStyles';
 import { computeReservedStockMap, getUnitProductAvailability } from '../utils/stockAvailability';
 import {
@@ -1758,10 +1759,19 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     </>
   );
 
+  const { ref: topToolbarRef, isCompact: isTopToolbarCompact } =
+    useCompactToolbar<HTMLDivElement>({
+      deps: [activeFilterBadgeText, viewMode],
+    });
+
   return (
     <div className="flex-1 min-w-0 flex flex-col h-full bg-[#f8f9ff] overflow-hidden">
       {/* Top Action Bar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-6 md:py-4 md:gap-4 print:hidden">
+      <div
+        ref={topToolbarRef}
+        data-toolbar-compact={isTopToolbarCompact ? 'true' : 'false'}
+        className="flex flex-col md:flex-row md:items-center justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-6 md:py-4 md:gap-4 print:hidden"
+      >
         <div className="bg-white border-b border-[#e2e8f0] px-3 py-2.5 md:p-0 md:bg-transparent md:border-b-0 min-w-0">
           <h1 className="text-xl font-bold text-[#0f172a] font-sans flex flex-wrap items-center gap-2 min-w-0">
             <span>Pedidos</span>
@@ -1775,7 +1785,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
         </div>
 
         {/* Buttons */}
-        <div className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2">
+        <div data-toolbar-group className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2">
           <div className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0" role="group" aria-label="Modo de visualização">
             <button
               type="button"
@@ -1815,7 +1825,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
             onClick={() => setIsWhatsAppModalOpen(true)}
             title="Importar"
             aria-label="Importar"
-            className="flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg transition-all shadow-xs active:scale-95"
+            className="toolbar-btn flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg transition-all shadow-xs active:scale-95 shrink-0"
           >
             <svg
               viewBox="0 0 24 24"
@@ -1826,7 +1836,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
             >
               <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.79 14.12c-.24.68-1.38 1.3-1.91 1.38-.5.07-1.13.1-1.82-.12-.42-.13-.96-.31-1.65-.61-2.9-1.25-4.79-4.18-4.94-4.38-.14-.2-1.18-1.57-1.18-3s.75-2.12 1.01-2.41c.27-.29.58-.36.77-.36.2 0 .39 0 .56.01.18.01.42-.07.66.5.24.59.82 2.01.89 2.15.07.15.12.32.02.52-.1.2-.15.32-.29.49-.15.17-.3.38-.44.51-.14.14-.3.3-.13.59.17.29.76 1.26 1.64 2.04 1.13 1 2.08 1.31 2.38 1.46.29.15.46.12.63-.07.17-.2.73-.85.92-1.14.2-.29.39-.24.66-.14.27.1 1.71.81 2 .95.29.15.49.22.56.34.08.13.08.73-.16 1.41z" />
             </svg>
-            <span className="hidden md:inline">Importar</span>
+            <span className="hidden md:inline toolbar-btn-label">Importar</span>
           </button>
 
           <button
@@ -1868,10 +1878,10 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
             }}
             title="Novo Pedido"
             aria-label="Novo Pedido"
-            className="flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3.5 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-all shadow-sm active:scale-95"
+            className="toolbar-btn flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3.5 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-all shadow-sm active:scale-95 shrink-0"
           >
-            <Plus className="w-4 h-4" />
-            <span className="hidden md:inline">Pedido</span>
+            <Plus className="w-4 h-4 shrink-0" />
+            <span className="hidden md:inline toolbar-btn-label">Pedido</span>
           </button>
 
           <button

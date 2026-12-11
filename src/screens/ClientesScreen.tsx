@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { useCompactToolbar } from '../hooks/useCompactToolbar';
 import { normalizeSearchText } from '../utils/textSearch';
 import {
   CrmInteraction,
@@ -1046,11 +1047,31 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
     );
   };
 
+  const { ref: topToolbarRef, isCompact: isTopToolbarCompact } =
+    useCompactToolbar<HTMLDivElement>({
+      deps: [
+        activeSection,
+        crmAllowed,
+        totalUnreadWhatsApp > 0,
+        viewMode,
+        prospeccaoViewMode,
+        kanbanViewMode,
+        reguasViewMode,
+      ],
+    });
+
   return (
     <div className="flex-1 min-w-0 w-full flex flex-col h-full bg-[#f8f9ff] overflow-hidden">
       {/* Header */}
-      <div className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-4 lg:px-6 md:py-3 md:gap-x-3 md:gap-y-2 print:hidden">
-        <div className="bg-white border-b border-[#e2e8f0] px-3 py-2.5 md:p-0 md:bg-transparent md:border-b-0 flex flex-nowrap items-center justify-between md:justify-start gap-2 sm:gap-3 min-w-0 max-w-full overflow-x-auto">
+      <div
+        ref={topToolbarRef}
+        data-toolbar-compact={isTopToolbarCompact ? 'true' : 'false'}
+        className="shrink-0 min-w-0 flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-4 lg:px-6 md:py-3 md:gap-x-3 md:gap-y-2 print:hidden"
+      >
+        <div
+          data-toolbar-overflow
+          className="bg-white border-b border-[#e2e8f0] px-3 py-2.5 md:p-0 md:bg-transparent md:border-b-0 flex flex-nowrap items-center justify-between md:justify-start gap-2 sm:gap-3 min-w-0 max-w-full overflow-x-auto"
+        >
           <h1 className="text-lg sm:text-xl font-bold text-[#0f172a] font-sans flex items-center gap-2 min-w-0 shrink-0">
             <span>Clientes</span>
             <span
@@ -1074,12 +1095,12 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
                 title="Base de Clientes"
                 aria-label="Base de Clientes"
                 onClick={() => setActiveSection('BASE')}
-                className={`h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`toolbar-tab-btn h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
                   activeSection === 'BASE' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Users className="w-3.5 h-3.5 shrink-0 text-sky-600" />
-                <span className="hidden sm:inline">Base</span>
+                <span className="hidden sm:inline toolbar-btn-label">Base</span>
               </button>
               <button
                 type="button"
@@ -1088,12 +1109,12 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
                 title="Prospecção Ativa (.xlsx / Cadência)"
                 aria-label="Prospecção"
                 onClick={() => setActiveSection('PROSPECCAO')}
-                className={`h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`toolbar-tab-btn h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
                   activeSection === 'PROSPECCAO' ? 'bg-white text-teal-800 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Send className="w-3.5 h-3.5 shrink-0 text-teal-600" />
-                <span className="hidden sm:inline">Prospecção</span>
+                <span className="hidden sm:inline toolbar-btn-label">Prospecção</span>
               </button>
               <button
                 type="button"
@@ -1102,12 +1123,12 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
                 title="Funil"
                 aria-label="Funil"
                 onClick={() => setActiveSection('KANBAN')}
-                className={`h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`toolbar-tab-btn h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
                   activeSection === 'KANBAN' ? 'bg-white text-amber-800 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Kanban className="w-3.5 h-3.5 shrink-0 text-amber-600" />
-                <span className="hidden sm:inline">Funil</span>
+                <span className="hidden sm:inline toolbar-btn-label">Funil</span>
               </button>
               <button
                 type="button"
@@ -1116,12 +1137,12 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
                 title="Pós-venda & Retenção"
                 aria-label="Pós-venda"
                 onClick={() => setActiveSection('REGUAS')}
-                className={`h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`toolbar-tab-btn h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
                   activeSection === 'REGUAS' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <MessageSquare className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
-                <span className="hidden sm:inline">Pós-venda</span>
+                <span className="hidden sm:inline toolbar-btn-label">Pós-venda</span>
               </button>
               <button
                 type="button"
@@ -1130,14 +1151,14 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
                 title="Chat WhatsApp (API Oficial Meta)"
                 aria-label="Chat"
                 onClick={() => setActiveSection('CHAT')}
-                className={`h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`toolbar-tab-btn h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
                   activeSection === 'CHAT'
                     ? 'bg-white text-emerald-800 border border-emerald-500 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <MessageCircle className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
-                <span className="hidden sm:inline">Chat</span>
+                <span className="hidden sm:inline toolbar-btn-label">Chat</span>
                 {totalUnreadWhatsApp > 0 && (
                   <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white leading-none">
                     {totalUnreadWhatsApp}
@@ -1151,18 +1172,18 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
                 title="Resultados & Retenção"
                 aria-label="Resultados"
                 onClick={() => setActiveSection('ROI')}
-                className={`h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`toolbar-tab-btn h-full px-2 xl:px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1 xl:gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
                   activeSection === 'ROI' ? 'bg-white text-purple-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <BarChart3 className="w-3.5 h-3.5 shrink-0 text-purple-600" />
-                <span className="hidden sm:inline">Resultados</span>
+                <span className="hidden sm:inline toolbar-btn-label">Resultados</span>
               </button>
             </div>
           )}
         </div>
 
-        <div className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center justify-end gap-2 md:ml-auto min-w-0 shrink-0">
+        <div data-toolbar-group className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center justify-end gap-2 md:ml-auto min-w-0 shrink-0">
 
           {activeSection === 'BASE' && (
             <div className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0" role="group" aria-label="Modo de visualização">

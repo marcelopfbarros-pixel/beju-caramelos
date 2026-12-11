@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { useCompactToolbar } from '../hooks/useCompactToolbar';
 import { UserProfile, StoreUnit, Category, DigitalMenu, DeliveryFeeZone, Product, Order, StockItem, StockMovement, Customer, ProductionOrder, MonthlyRevenueGoals, CardapioIntroConfig, CardapioThankYouConfig, OrderFinancialRecord, FinancialPaymentChannel, DatabaseEnvironment, CrmLead, CrmInteraction, CrmStageConfig, CrmReguasConfig, SidebarScreenId } from '../types';
 import { CRM_REGUAS_CONFIG_KEY, CRM_STAGES_CONFIG_KEY } from '../utils/crmEngine';
 import {
@@ -1016,11 +1017,20 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
     { id: 'banco', label: 'Dados', icon: <Database className="w-3.5 h-3.5 shrink-0" /> }
   ];
 
+  const { ref: topToolbarRef, isCompact: isTopToolbarCompact } =
+    useCompactToolbar<HTMLDivElement>({
+      deps: [activeTab],
+    });
+
   return (
     <div className="flex-1 min-w-0 flex flex-col h-full bg-[#f8f9ff] overflow-hidden">
       {/* Top Header */}
       <div className="bg-white border-b border-[#e2e8f0] md:px-6 md:py-4">
-        <div className="max-w-5xl mx-auto flex flex-col md:flex-row md:items-center justify-between md:gap-4">
+        <div
+          ref={topToolbarRef}
+          data-toolbar-compact={isTopToolbarCompact ? 'true' : 'false'}
+          className="max-w-5xl mx-auto flex flex-col md:flex-row md:items-center justify-between md:gap-4"
+        >
           <div className="border-b border-[#e2e8f0] px-3 py-2.5 md:p-0 md:border-b-0">
             <h1 className="text-xl font-bold text-[#0f172a] font-sans flex flex-wrap items-center gap-2">
               <span>Configurações</span>
@@ -1032,7 +1042,7 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
 
           <div className="px-3 py-2 md:p-0">
             {/* Segmented Navigation Tabs */}
-            <div className="grid grid-cols-3 md:inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 w-full md:w-auto">
+            <div data-toolbar-group className="grid grid-cols-3 md:inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 w-full md:w-auto">
               {configTabs.map(tab => (
                 <button
                   key={tab.id}
@@ -1040,7 +1050,7 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                   onClick={() => setActiveTab(tab.id)}
                   title={tab.label}
                   aria-label={tab.label}
-                  className={`flex items-center justify-center gap-1.5 h-8 px-2 md:px-2.5 lg:px-3 text-[11px] md:text-xs font-semibold rounded-lg transition-all min-w-0 ${
+                  className={`toolbar-tab-btn flex items-center justify-center gap-1.5 h-8 px-2 md:px-2.5 lg:px-3 text-[11px] md:text-xs font-semibold rounded-lg transition-all min-w-0 ${
                     activeTab === tab.id
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -1050,10 +1060,10 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                   {tab.mobileLabel ? (
                     <>
                       <span className="truncate md:hidden">{tab.mobileLabel}</span>
-                      <span className="hidden md:inline">{tab.label}</span>
+                      <span className="hidden md:inline toolbar-btn-label">{tab.label}</span>
                     </>
                   ) : (
-                    <span className="truncate">{tab.label}</span>
+                    <span className="truncate toolbar-btn-label">{tab.label}</span>
                   )}
                 </button>
               ))}

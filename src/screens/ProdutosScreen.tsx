@@ -1,5 +1,6 @@
 import React, { useState, useRef, useMemo } from 'react';
 import { Product, Category, ProductUnit, StoreUnit, DigitalMenu } from '../types';
+import { useCompactToolbar } from '../hooks/useCompactToolbar';
 import { 
   Plus, 
   Download, 
@@ -330,10 +331,19 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
     setNewMenuDescription('');
   };
 
+  const { ref: topToolbarRef, isCompact: isTopToolbarCompact } =
+    useCompactToolbar<HTMLDivElement>({
+      deps: [viewMode, canEdit, selectedCategory, statusFilter, menuFilter],
+    });
+
   return (
     <div className="flex-1 min-w-0 flex flex-col h-full bg-[#f8f9ff] overflow-hidden">
       {/* Top Action Bar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-6 md:py-4 md:gap-4 print:hidden">
+      <div
+        ref={topToolbarRef}
+        data-toolbar-compact={isTopToolbarCompact ? 'true' : 'false'}
+        className="flex flex-col md:flex-row md:items-center justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-6 md:py-4 md:gap-4 print:hidden"
+      >
         <div className="bg-white border-b border-[#e2e8f0] px-3 py-2.5 md:p-0 md:bg-transparent md:border-b-0 min-w-0">
           <h1 className="text-xl font-bold text-[#0f172a] font-sans flex flex-wrap items-center gap-2 min-w-0">
             <span>Produtos</span>
@@ -371,7 +381,7 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
           </h1>
         </div>
 
-        <div className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2">
+        <div data-toolbar-group className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2">
           <div className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0" role="group" aria-label="Modo de visualização">
             <button
               type="button"
@@ -432,20 +442,20 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
                 onClick={() => setIsCategoryModalOpen(true)}
                 title="Categorias"
                 aria-label="Categorias"
-                className="flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3 text-xs font-semibold text-purple-700 bg-purple-50 border border-purple-200 rounded-lg hover:bg-purple-100 transition-colors cursor-pointer"
+                className="toolbar-btn flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3 text-xs font-semibold text-purple-700 bg-purple-50 border border-purple-200 rounded-lg hover:bg-purple-100 transition-colors cursor-pointer shrink-0"
               >
-                <FolderPlus className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Categorias</span>
+                <FolderPlus className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline toolbar-btn-label">Categorias</span>
               </button>
 
               <button
                 onClick={() => setIsMenuModalOpen(true)}
                 title="Gerenciar Cardápios"
                 aria-label="Gerenciar Cardápios"
-                className="flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors cursor-pointer"
+                className="toolbar-btn flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors cursor-pointer shrink-0"
               >
-                <BookOpen className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Cardápios</span>
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline toolbar-btn-label">Cardápios</span>
               </button>
 
               <button
@@ -466,10 +476,10 @@ export const ProdutosScreen: React.FC<ProdutosScreenProps> = ({
                 }}
                 title="Novo Produto"
                 aria-label="Novo Produto"
-                className="flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3.5 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-all shadow-sm active:scale-95"
+                className="toolbar-btn flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3.5 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-all shadow-sm active:scale-95 shrink-0"
               >
-                <Plus className="w-4 h-4" />
-                <span className="hidden md:inline">Produto</span>
+                <Plus className="w-4 h-4 shrink-0" />
+                <span className="hidden md:inline toolbar-btn-label">Produto</span>
               </button>
             </>
           )}

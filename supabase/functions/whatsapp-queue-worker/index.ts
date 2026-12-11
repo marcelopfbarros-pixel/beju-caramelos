@@ -48,6 +48,66 @@ function normalizeBrPhone(raw: string): string {
   return d;
 }
 
+function buildMetaRecipientCandidates(toDigits: string): string[] {
+  const candidates = [toDigits];
+  if (/^55\d{2}[6-9]\d{7}$/.test(toDigits)) {
+    candidates.push(`${toDigits.slice(0, 4)}9${toDigits.slice(4)}`);
+  } else if (/^55\d{2}9[6-9]\d{7}$/.test(toDigits)) {
+    candidates.push(`${toDigits.slice(0, 4)}${toDigits.slice(5)}`);
+  }
+  return candidates;
+}
+
+async function postMetaMessageWithBrFallback(params: {
+  phoneNumberId: string;
+  accessToken: string;
+  toDigits: string;
+  payload: Record<string, unknown>;
+}): Promise<{ ok: boolean; status: number; json: any; usedTo: string }> {
+  const candidates = buildMetaRecipientCandidates(params.toDigits);
+  let lastStatus = 400;
+  let lastJson: any = {};
+  let lastTo = params.toDigits;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    lastTo = candidate;
+    const metaRes = await fetch(
+      `https://graph.facebook.com/${GRAPH_VERSION}/${params.phoneNumberId}/messages`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${params.accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          ...params.payload,
+          to: candidate,
+        }),
+      }
+    );
+    const metaJson = await metaRes.json().catch(() => ({}));
+    lastStatus = metaRes.status;
+    lastJson = metaJson;
+    if (metaRes.ok) {
+      return { ok: true, status: metaRes.status, json: metaJson, usedTo: candidate };
+    }
+    const errCode = Number(metaJson?.error?.code || 0);
+    const errMsg = String(metaJson?.error?.message || `HTTP ${metaRes.status}`);
+    console.warn(
+      `Meta Graph queue send failed (attempt ${i + 1}/${candidates.length}, to=${candidate}, code=${errCode}, status=${metaRes.status}): ${errMsg}`
+    );
+    const shouldRetryBr =
+      i + 1 < candidates.length && [131030, 131026, 131009, 100].includes(errCode);
+    if (!shouldRetryBr) {
+      break;
+    }
+  }
+  return { ok: false, status: lastStatus, json: lastJson, usedTo: lastTo };
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method !== "POST") return json({ ok: false, message: "Method not allowed" }, 405);
 
@@ -166,34 +226,29 @@ Deno.serve(async (req: Request) => {
         ],
       });
 
-      const metaRes = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}/messages`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          messaging_product: "whatsapp",
-          recipient_type: "individual",
-          to: toDigits,
+      const metaOut = await postMetaMessageWithBrFallback({
+        phoneNumberId,
+        accessToken,
+        toDigits,
+        payload: {
           type: "template",
           template: {
             name: tplCfg.name || "juju_prospeccao_v1",
             language: { code: tplCfg.language || "pt_BR" },
             components,
           },
-        }),
+        },
       });
-      const metaJson = await metaRes.json();
+      const metaJson = metaOut.json;
 
-      if (!metaRes.ok) {
+      if (!metaOut.ok) {
         const nextTry = Number(item.tentativas || 0) + 1;
         await admin
           .from("crm_prospeccao_fila")
           .update({
             tentativas: nextTry,
             status: nextTry >= 3 ? "FALHOU" : "PENDENTE",
-            erro_ultimo: metaJson?.error?.message || `HTTP ${metaRes.status}`,
+            erro_ultimo: metaJson?.error?.message || `HTTP ${metaOut.status}`,
           })
           .eq("id", item.id);
         failed++;

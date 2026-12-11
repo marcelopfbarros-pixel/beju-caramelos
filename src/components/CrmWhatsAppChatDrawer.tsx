@@ -21,6 +21,7 @@ import { ParsedWhatsAppOrder, WhatsAppParserService } from '../services/whatsapp
 import { FIXED_STAGE_NEW, normalizePhoneKey } from '../utils/crmEngine';
 import { formatPhoneBR } from '../utils/phoneFormat';
 import { SearchInput } from './SearchInput';
+import { useCompactToolbar } from '../hooks/useCompactToolbar';
 import {
   AlertCircle,
   AlertTriangle,
@@ -99,6 +100,15 @@ function formatWindowRemaining(expiraEm?: string, nowMs = Date.now()): { active:
   };
 }
 
+const CHAT_SPLIT_STORAGE_KEY = 'juju_crm_chat_split_pct';
+const MIN_MASTER_PCT = 22;
+const MAX_MASTER_PCT = 55;
+const DEFAULT_MASTER_PCT = 34;
+
+function clampMasterPct(value: number): number {
+  return Math.min(MAX_MASTER_PCT, Math.max(MIN_MASTER_PCT, Math.round(value * 10) / 10));
+}
+
 export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   conversations,
   units,
@@ -122,6 +132,21 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedConvId, setSelectedConvId] = useState<string>('');
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
+  const [masterWidthPct, setMasterWidthPct] = useState<number>(() => {
+    try {
+      const saved = window.localStorage.getItem(CHAT_SPLIT_STORAGE_KEY);
+      if (saved !== null) {
+        const parsed = Number(saved);
+        if (Number.isFinite(parsed)) {
+          return clampMasterPct(parsed);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_MASTER_PCT;
+  });
+  const [isResizing, setIsResizing] = useState(false);
 
   const [messages, setMessages] = useState<WhatsAppMessage[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
@@ -135,6 +160,14 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   });
   const [sending, setSending] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [pendingAttachment, setPendingAttachment] = useState<{
+    conversaId: string;
+    storagePath: string;
+    mediaType: 'image' | 'document';
+    fileName: string;
+    mimeType: string;
+    previewUrl?: string | null;
+  } | null>(null);
   const [claiming, setClaiming] = useState(false);
   const [creatingLead, setCreatingLead] = useState(false);
   const [parsingOrder, setParsingOrder] = useState(false);
@@ -143,6 +176,80 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const sendLockRef = useRef(false);
+  const pendingPreviewUrlRef = useRef<string | null>(null);
+  pendingPreviewUrlRef.current = pendingAttachment?.previewUrl || null;
+
+  const clearPendingAttachment = useCallback(() => {
+    setPendingAttachment(prev => {
+      if (prev?.previewUrl) {
+        try {
+          URL.revokeObjectURL(prev.previewUrl);
+        } catch {
+          // ignore revoke errors
+        }
+      }
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    clearPendingAttachment();
+  }, [selectedConvId, clearPendingAttachment]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingPreviewUrlRef.current) {
+        try {
+          URL.revokeObjectURL(pendingPreviewUrlRef.current);
+        } catch {
+          // ignore revoke errors
+        }
+      }
+    };
+  }, []);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const masterWidthPctRef = useRef(masterWidthPct);
+  masterWidthPctRef.current = masterWidthPct;
+
+  useEffect(() => {
+    if (!isResizing) return;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = clampMasterPct(((e.clientX - rect.left) / rect.width) * 100);
+      masterWidthPctRef.current = pct;
+      setMasterWidthPct(pct);
+    };
+
+    const handlePointerUp = () => {
+      setIsResizing(false);
+      try {
+        window.localStorage.setItem(CHAT_SPLIT_STORAGE_KEY, String(masterWidthPctRef.current));
+      } catch {
+        // ignore storage errors
+      }
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, [isResizing]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 60000);
@@ -310,7 +417,7 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   };
 
   const handleClaimConversation = async () => {
-    if (!selectedConv) return;
+    if (!selectedConv || claiming) return;
     setClaiming(true);
     try {
       const updated = await SupabaseService.claimWhatsAppConversation(selectedConv.id, {
@@ -329,7 +436,7 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   };
 
   const handleCreateOpportunity = async () => {
-    if (!selectedConv || !onCreateLeadFromChat) return;
+    if (!selectedConv || !onCreateLeadFromChat || creatingLead) return;
     const cust = resolveCustomer(selectedConv);
     const defaultUnitId =
       selectedConv.unidadeId ||
@@ -371,7 +478,7 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   };
 
   const handleImportOrder = async (singleMessageText?: string) => {
-    if (!selectedConv || !onImportParsedOrder) return;
+    if (!selectedConv || !onImportParsedOrder || parsingOrder) return;
     const cust = resolveCustomer(selectedConv);
     const inboundTexts = singleMessageText
       ? [singleMessageText]
@@ -408,13 +515,48 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
 
   const handleSendFreeText = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedConv) return;
+    if (!selectedConv || sending || uploadingMedia || sendLockRef.current) return;
     const text = draftText.trim();
-    if (!text) return;
+    const activeAttachment =
+      pendingAttachment && pendingAttachment.conversaId === selectedConv.id
+        ? pendingAttachment
+        : null;
+    if (!text && !activeAttachment) return;
 
     const cust = resolveCustomer(selectedConv);
+    sendLockRef.current = true;
     setSending(true);
     try {
+      if (activeAttachment) {
+        const res = await SupabaseService.invokeWhatsAppSend({
+          action: 'send_media',
+          phone: selectedConv.clienteTelefone,
+          unidadeId: selectedConv.unidadeId || whatsappConfig.defaultUnitId || null,
+          conversaId: selectedConv.id,
+          storagePath: activeAttachment.storagePath,
+          mediaType: activeAttachment.mediaType,
+          fileName: activeAttachment.fileName,
+          mimeType: activeAttachment.mimeType,
+          caption: text || undefined,
+        });
+        if (!res.ok) {
+          setFeedback({
+            type: 'err',
+            text:
+              res.code === 'WINDOW_EXPIRED'
+                ? 'Janela 24h encerrada. Envie um Modelo Meta aprovado.'
+                : res.message || 'Falha ao enviar mídia via Meta.',
+          });
+          return;
+        }
+        clearPendingAttachment();
+        setDraftText('');
+        await loadMessagesForConversation(selectedConv.id);
+        await onRefreshConversations?.();
+        setFeedback({ type: 'ok', text: 'Mídia enviada via WhatsApp Cloud API!' });
+        return;
+      }
+
       const res = await dispatchCrmMessageAsync({
         phone: selectedConv.clienteTelefone,
         message: text,
@@ -443,13 +585,16 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
         await loadMessagesForConversation(selectedConv.id);
         await onRefreshConversations?.();
       }
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Erro ao enviar mensagem.' });
     } finally {
+      sendLockRef.current = false;
       setSending(false);
     }
   };
 
-  const handleUploadAndSendMedia = async (file?: File | null) => {
-    if (!file || !selectedConv) return;
+  const handleStageMediaUpload = async (file?: File | null) => {
+    if (!file || !selectedConv || uploadingMedia || sending) return;
     if (whatsappConfig.transportMode !== 'CLOUD_API') {
       setFeedback({ type: 'err', text: 'Envio direto de mídia exige o modo API Oficial Meta ativo.' });
       return;
@@ -457,25 +602,26 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
     setUploadingMedia(true);
     try {
       const uploaded = await SupabaseService.uploadWhatsAppMedia(selectedConv.id, file);
-      const res = await SupabaseService.invokeWhatsAppSend({
-        action: 'send_media',
-        phone: selectedConv.clienteTelefone,
-        unidadeId: selectedConv.unidadeId || whatsappConfig.defaultUnitId || null,
-        conversaId: selectedConv.id,
-        storagePath: uploaded.storagePath,
-        mediaType: uploaded.mediaType,
-        fileName: uploaded.fileName,
-        mimeType: uploaded.mimeType,
+      const previewUrl = uploaded.mediaType === 'image' ? URL.createObjectURL(file) : null;
+      setPendingAttachment(prev => {
+        if (prev?.previewUrl) {
+          try {
+            URL.revokeObjectURL(prev.previewUrl);
+          } catch {
+            // ignore revoke errors
+          }
+        }
+        return {
+          conversaId: selectedConv.id,
+          storagePath: uploaded.storagePath,
+          mediaType: uploaded.mediaType,
+          fileName: uploaded.fileName,
+          mimeType: uploaded.mimeType,
+          previewUrl,
+        };
       });
-      if (!res.ok) {
-        setFeedback({ type: 'err', text: res.message || 'Falha ao enviar mídia via Meta.' });
-        return;
-      }
-      await loadMessagesForConversation(selectedConv.id);
-      await onRefreshConversations?.();
-      setFeedback({ type: 'ok', text: 'Mídia enviada via WhatsApp Cloud API!' });
     } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Erro ao anexar mídia.' });
+      setFeedback({ type: 'err', text: err?.message || 'Erro ao carregar anexo.' });
     } finally {
       setUploadingMedia(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -516,7 +662,7 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   );
 
   const handleSendTemplate = async () => {
-    if (!selectedConv || !selectedTemplateMapping) return;
+    if (!selectedConv || !selectedTemplateMapping || sending || sendLockRef.current) return;
     if (whatsappConfig.transportMode !== 'CLOUD_API') {
       setFeedback({ type: 'err', text: 'Envio de Modelos Meta exige o modo API Oficial Meta ativo.' });
       return;
@@ -528,6 +674,7 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
       return;
     }
     const { preview, params } = buildTemplatePreviewForSelected(selectedConv, selectedTemplateMapping);
+    sendLockRef.current = true;
     setSending(true);
     try {
       const res = await dispatchCrmMessageAsync({
@@ -558,7 +705,10 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
       await loadMessagesForConversation(selectedConv.id);
       await onRefreshConversations?.();
       setFeedback({ type: 'ok', text: `Modelo ${selectedTemplateMapping.name} enviado!` });
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Erro ao enviar modelo Meta.' });
     } finally {
+      sendLockRef.current = false;
       setSending(false);
     }
   };
@@ -692,6 +842,12 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   const selectedUnit = selectedConv?.unidadeId ? unitById.get(selectedConv.unidadeId) : undefined;
   const selectedHasLead = selectedConv ? hasOpenLeadForConv(selectedConv, selectedCustomer) : false;
 
+  const { ref: threadHeaderRef, isCompact: isThreadHeaderCompact } =
+    useCompactToolbar<HTMLDivElement>({
+      minViewportWidth: 0,
+      deps: [selectedConv?.id, selectedHasLead, selectedConv?.atribuidoParaNome],
+    });
+
   const tplPreviewState = selectedConv
     ? buildTemplatePreviewForSelected(selectedConv, selectedTemplateMapping)
     : { preview: '', params: [] };
@@ -702,39 +858,34 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   const chatContent = (
     <div className="flex-1 min-h-0 min-w-0 w-full max-w-full flex flex-col bg-white border-2 border-emerald-500/80 rounded-2xl overflow-hidden shadow-md">
       {/* Chat Header */}
-      <div className="px-3.5 py-3 sm:px-5 bg-gradient-to-r from-emerald-50 via-teal-50/80 to-emerald-50/40 border-b-2 border-emerald-300 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+      <div className="px-3.5 py-2.5 sm:px-5 bg-gradient-to-r from-emerald-50 via-teal-50/80 to-emerald-50/40 border-b-2 border-emerald-300 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-emerald-600 text-white shadow-xs ring-2 ring-emerald-200 shrink-0">
             <MessageCircle className="w-4 h-4" />
           </span>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-sm font-bold text-slate-900">Chat WhatsApp</h2>
-              <span
-                className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${
-                  whatsappConfig.transportMode === 'CLOUD_API'
-                    ? 'bg-emerald-100 border-emerald-400 text-emerald-900'
-                    : 'bg-amber-100 border-amber-400 text-amber-900'
-                }`}
-              >
-                {whatsappConfig.transportMode === 'CLOUD_API' ? 'Realtime Ativo' : 'Modo Manual'}
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-600 truncate">
-              Áudio, comprovante PIX, PDF, atribuição entre operadores e Importar Pedido
-            </p>
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <h2 className="text-sm font-bold text-slate-900">Chat</h2>
+            <span
+              className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${
+                whatsappConfig.transportMode === 'CLOUD_API'
+                  ? 'bg-emerald-100 border-emerald-400 text-emerald-900'
+                  : 'bg-amber-100 border-amber-400 text-amber-900'
+              }`}
+            >
+              {whatsappConfig.transportMode === 'CLOUD_API' ? 'Realtime Ativo' : 'Modo Manual'}
+            </span>
           </div>
         </div>
 
         <div className="flex flex-nowrap items-center gap-2 w-full sm:w-auto">
-          <div className="relative h-9 flex flex-1 sm:flex-initial sm:w-56 items-center border-2 border-emerald-300 focus-within:border-emerald-500 rounded-lg bg-white px-2.5 min-w-0 shadow-2xs">
-            <Store className="w-3.5 h-3.5 text-emerald-700 mr-1.5 shrink-0" />
+          <div className="relative h-9 flex flex-1 sm:flex-initial sm:w-56 items-center gap-1.5 border-2 border-emerald-300 focus-within:border-emerald-500 rounded-lg bg-white pl-2.5 pr-7 min-w-0 shadow-2xs">
+            <Store className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
             <select
               value={unitFilter}
               onChange={e => setUnitFilter(e.target.value)}
               aria-label="Filtrar conversas por unidade"
-              style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
-              className="h-9 w-full appearance-none bg-transparent py-1 pr-6 leading-normal text-xs font-semibold text-slate-800 focus:outline-none cursor-pointer truncate"
+              style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none', backgroundImage: 'none' }}
+              className="appearance-none bg-transparent py-1 pr-5 -mr-5 text-xs leading-normal font-semibold text-slate-800 focus:outline-none cursor-pointer min-w-0 flex-1 truncate"
             >
               <option value="ALL">Unidades Permitidas (Todas)</option>
               {allowedUnits.map(u => (
@@ -787,10 +938,14 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
       )}
 
       {/* Master-Detail Body */}
-      <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-12 overflow-hidden">
+      <div
+        ref={splitContainerRef}
+        style={{ '--chat-master-w': `${masterWidthPct}%` } as React.CSSProperties}
+        className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden"
+      >
         {/* Master Pane */}
         <aside
-          className={`md:col-span-4 border-b-2 md:border-b-0 md:border-r-2 border-emerald-300 bg-slate-100/90 flex flex-col min-h-0 ${
+          className={`w-full md:w-[var(--chat-master-w)] md:flex-none md:shrink-0 border-b-2 md:border-b-0 border-emerald-300 bg-slate-100/90 flex flex-col min-h-0 ${
             mobileShowDetail ? 'hidden md:flex' : 'flex'
           }`}
         >
@@ -810,7 +965,7 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
             />
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2">
+          <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
             {filteredConversations.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-600 space-y-2 bg-white rounded-xl border border-slate-300">
                 <MessageCircle className="w-7 h-7 mx-auto text-emerald-500" />
@@ -844,52 +999,50 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                     key={conv.id}
                     type="button"
                     onClick={() => void handleSelectConversation(conv)}
-                    className={`w-full text-left px-3 py-2.5 rounded-xl flex flex-col gap-1.5 transition-all cursor-pointer ${
+                    className={`w-full max-w-full min-w-0 text-left px-2.5 py-2 rounded-xl flex flex-wrap items-center gap-x-2 gap-y-1 transition-all cursor-pointer ${
                       active
                         ? 'bg-emerald-50 border-2 border-emerald-500 border-l-4 border-l-emerald-600 shadow-sm'
                         : 'bg-white border border-slate-300 hover:border-emerald-400 hover:bg-emerald-50/40 shadow-2xs'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-900 truncate">{displayName}</span>
-                      <span className="text-[11px] font-mono font-semibold text-slate-500 shrink-0">
-                        {formatMessageTimeBR(conv.ultimaMensagemEm || conv.createdAt)}
+                    <span className="text-xs font-bold text-slate-900 truncate">{displayName}</span>
+                    <span className="text-[11px] font-mono text-slate-600 shrink-0">
+                      {formatPhoneBR(conv.clienteTelefone) || conv.clienteTelefone}
+                    </span>
+                    {unit && (
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded-full border font-bold shrink-0 ${getUnitBadgeClass(
+                          unit.id
+                        )}`}
+                      >
+                        {unit.nome}
                       </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {unit && (
-                        <span
-                          className={`text-[10px] px-2 py-0.5 rounded-full border font-bold ${getUnitBadgeClass(
-                            unit.id
-                          )}`}
-                        >
-                          {unit.nome}
-                        </span>
-                      )}
-                      {conv.atribuidoParaNome && (
-                        <span className="text-[10px] text-sky-800 font-semibold">
-                          • {conv.atribuidoParaNome}
-                        </span>
-                      )}
-                      {!cust && (
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 border border-amber-400 text-amber-900 font-bold">
-                          Não cadastrado
-                        </span>
-                      )}
-                      {isOptOut && (
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-100 border border-rose-400 text-rose-900 font-bold">
-                          LGPD Opt-Out
-                        </span>
-                      )}
+                    )}
+                    {conv.atribuidoParaNome && (
+                      <span className="text-[10px] text-sky-800 font-semibold shrink-0">
+                        • {conv.atribuidoParaNome}
+                      </span>
+                    )}
+                    {!cust && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 border border-amber-400 text-amber-900 font-bold shrink-0">
+                        Não cadastrado
+                      </span>
+                    )}
+                    {isOptOut && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-rose-100 border border-rose-400 text-rose-900 font-bold shrink-0">
+                        LGPD Opt-Out
+                      </span>
+                    )}
+                    <span className="ml-auto flex items-center gap-1.5 shrink-0">
                       {conv.naoLidasCount > 0 && (
-                        <span className="ml-auto px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shadow-xs">
+                        <span className="px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shadow-xs">
                           {conv.naoLidasCount}
                         </span>
                       )}
-                    </div>
-                    <p className="text-[11px] font-mono text-slate-600 truncate">
-                      {formatPhoneBR(conv.clienteTelefone) || conv.clienteTelefone}
-                    </p>
+                      <span className="text-[11px] font-mono font-semibold text-slate-500">
+                        {formatMessageTimeBR(conv.ultimaMensagemEm || conv.createdAt)}
+                      </span>
+                    </span>
                   </button>
                 );
               })
@@ -897,9 +1050,54 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
           </div>
         </aside>
 
+        {/* Resizable Split Divider (Desktop) */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Redimensionar largura da coluna Conversas Recentes"
+          aria-valuemin={MIN_MASTER_PCT}
+          aria-valuemax={MAX_MASTER_PCT}
+          aria-valuenow={Math.round(masterWidthPct)}
+          tabIndex={0}
+          title="Arraste para redimensionar (duplo clique para restaurar)"
+          onPointerDown={e => {
+            e.preventDefault();
+            setIsResizing(true);
+          }}
+          onDoubleClick={() => {
+            setMasterWidthPct(DEFAULT_MASTER_PCT);
+            try {
+              window.localStorage.setItem(CHAT_SPLIT_STORAGE_KEY, String(DEFAULT_MASTER_PCT));
+            } catch {
+              // ignore storage errors
+            }
+          }}
+          onKeyDown={e => {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+            e.preventDefault();
+            const delta = e.key === 'ArrowLeft' ? -2 : 2;
+            const next = clampMasterPct(masterWidthPct + delta);
+            setMasterWidthPct(next);
+            try {
+              window.localStorage.setItem(CHAT_SPLIT_STORAGE_KEY, String(next));
+            } catch {
+              // ignore storage errors
+            }
+          }}
+          className={`hidden md:flex items-center justify-center w-2 shrink-0 cursor-col-resize select-none transition-colors group focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+            isResizing ? 'bg-emerald-500' : 'bg-emerald-200/80 hover:bg-emerald-400'
+          }`}
+        >
+          <span
+            className={`w-1 h-10 rounded-full transition-colors ${
+              isResizing ? 'bg-white' : 'bg-emerald-600/60 group-hover:bg-white'
+            }`}
+          />
+        </div>
+
         {/* Detail Pane */}
         <div
-          className={`md:col-span-8 flex flex-col bg-[#eef4f1] min-w-0 min-h-0 ${
+          className={`flex-1 flex flex-col bg-[#eef4f1] min-w-0 min-h-0 ${
             mobileShowDetail ? 'flex' : 'hidden md:flex'
           }`}
         >
@@ -913,7 +1111,11 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
           ) : (
             <>
               {/* Thread Header */}
-              <div className="px-3 sm:px-4 py-3 border-b-2 border-slate-300 bg-gradient-to-r from-slate-50 via-sky-50/70 to-indigo-50/40 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div
+                ref={threadHeaderRef}
+                data-toolbar-compact={isThreadHeaderCompact ? 'true' : 'false'}
+                className="px-3 sm:px-4 py-3 border-b-2 border-slate-300 bg-gradient-to-r from-slate-50 via-sky-50/70 to-indigo-50/40 flex flex-wrap items-center justify-between gap-2 shrink-0"
+              >
                 <div className="flex items-center gap-2 min-w-0">
                   <button
                     type="button"
@@ -923,41 +1125,41 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                     <ArrowLeft className="w-3.5 h-3.5" />
                     <span>Voltar</span>
                   </button>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs sm:text-sm font-bold text-slate-900 truncate">
-                        {selectedCustomer?.nome || selectedConv.contatoNome || formatPhoneBR(selectedConv.clienteTelefone)}
-                      </span>
-                      {selectedUnit && (
-                        <span
-                          className={`text-[11px] px-2 py-0.5 rounded-full border font-bold ${getUnitBadgeClass(
-                            selectedUnit.id
-                          )}`}
-                        >
-                          {selectedUnit.nome}
-                        </span>
-                      )}
-                      {selectedConv.atribuidoParaNome && (
-                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-sky-100 border border-sky-300 text-sky-900 font-medium">
-                          Em atendimento: <strong>{selectedConv.atribuidoParaNome}</strong>
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-600 font-mono">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                    <span className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                      {selectedCustomer?.nome || selectedConv.contatoNome || formatPhoneBR(selectedConv.clienteTelefone)}
+                    </span>
+                    <span className="text-[11px] text-slate-600 font-mono shrink-0">
                       {formatPhoneBR(selectedConv.clienteTelefone) || selectedConv.clienteTelefone}
-                    </div>
+                    </span>
+                    {selectedUnit && (
+                      <span
+                        className={`text-[11px] px-2 py-0.5 rounded-full border font-bold shrink-0 ${getUnitBadgeClass(
+                          selectedUnit.id
+                        )}`}
+                      >
+                        {selectedUnit.nome}
+                      </span>
+                    )}
+                    {selectedConv.atribuidoParaNome && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-sky-100 border border-sky-300 text-sky-900 font-medium shrink-0">
+                        Em atendimento: <strong>{selectedConv.atribuidoParaNome}</strong>
+                      </span>
+                    )}
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div data-toolbar-group className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     disabled={claiming}
                     onClick={() => void handleClaimConversation()}
-                    className="h-8 px-2.5 rounded-lg border-2 border-slate-300 bg-white hover:border-sky-400 hover:bg-sky-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    title="Assumir atendimento"
+                    aria-label="Assumir atendimento"
+                    className="toolbar-btn h-8 px-2.5 rounded-lg border-2 border-slate-300 bg-white hover:border-sky-400 hover:bg-sky-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
                   >
-                    {claiming ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserCheck className="w-3.5 h-3.5 text-sky-700" />}
-                    <span>Assumir atendimento</span>
+                    {claiming ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : <UserCheck className="w-3.5 h-3.5 text-sky-700 shrink-0" />}
+                    <span className="toolbar-btn-label">Assumir atendimento</span>
                   </button>
 
                   {!selectedHasLead ? (
@@ -965,15 +1167,21 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                       type="button"
                       disabled={creatingLead || !onCreateLeadFromChat}
                       onClick={() => void handleCreateOpportunity()}
-                      className="h-8 px-2.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 shadow-xs"
+                      title="Criar oportunidade no Funil"
+                      aria-label="Criar oportunidade no Funil"
+                      className="toolbar-btn h-8 px-2.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 shadow-xs"
                     >
-                      {creatingLead ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                      <span>+ Oportunidade</span>
+                      {creatingLead ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : <Plus className="w-3.5 h-3.5 shrink-0" />}
+                      <span className="toolbar-btn-label">Oportunidade</span>
                     </button>
                   ) : (
-                    <span className="h-8 px-2.5 rounded-lg border-2 border-emerald-400 bg-emerald-100 text-xs font-bold text-emerald-900 inline-flex items-center gap-1">
-                      <Check className="w-3.5 h-3.5" />
-                      <span>Oportunidade</span>
+                    <span
+                      title="Já possui oportunidade no Funil"
+                      aria-label="Já possui oportunidade no Funil"
+                      className="toolbar-btn h-8 px-2.5 rounded-lg border-2 border-emerald-400 bg-emerald-100 text-xs font-bold text-emerald-900 inline-flex items-center justify-center gap-1"
+                    >
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                      <span className="toolbar-btn-label">Oportunidade</span>
                     </span>
                   )}
 
@@ -982,10 +1190,12 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                       type="button"
                       disabled={parsingOrder}
                       onClick={() => void handleImportOrder()}
-                      className="h-8 px-2.5 rounded-lg border-2 border-emerald-500 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 shadow-2xs"
+                      title="Importar Pedido a partir do Chat"
+                      aria-label="Importar Pedido"
+                      className="toolbar-btn h-8 px-2.5 rounded-lg border-2 border-emerald-500 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 shadow-2xs"
                     >
-                      {parsingOrder ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShoppingBag className="w-3.5 h-3.5 text-emerald-700" />}
-                      <span>Importar Pedido</span>
+                      {parsingOrder ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : <ShoppingBag className="w-3.5 h-3.5 text-emerald-700 shrink-0" />}
+                      <span className="toolbar-btn-label">Importar Pedido</span>
                     </button>
                   )}
                 </div>
@@ -1098,58 +1308,100 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
               {/* Composer */}
               <div className="p-3 sm:p-4 border-t-2 border-emerald-300 bg-white shadow-[0_-2px_8px_rgba(15,23,42,0.04)] shrink-0">
                 {selectedWindow.active || whatsappConfig.transportMode === 'MANUAL_WA_ME' ? (
-                  <form onSubmit={e => void handleSendFreeText(e)} className="flex items-center gap-2">
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp,application/pdf"
-                      className="hidden"
-                      onChange={e => void handleUploadAndSendMedia(e.target.files?.[0])}
-                    />
-                    <button
-                      type="button"
-                      disabled={uploadingMedia || whatsappConfig.transportMode !== 'CLOUD_API'}
-                      onClick={() => fileInputRef.current?.click()}
-                      title={
-                        whatsappConfig.transportMode === 'CLOUD_API'
-                          ? 'Anexar Imagem ou PDF'
-                          : 'Anexo direto disponível no modo API Oficial Meta'
-                      }
-                      aria-label="Anexar Imagem ou PDF"
-                      className="h-9 w-9 rounded-lg border-2 border-slate-300 bg-slate-50 hover:bg-slate-100 inline-flex items-center justify-center shrink-0 text-slate-700 cursor-pointer disabled:opacity-45"
-                    >
-                      {uploadingMedia ? <Loader2 className="w-4 h-4 animate-spin text-emerald-600" /> : <Paperclip className="w-4 h-4" />}
-                    </button>
-                    <input
-                      type="text"
-                      value={draftText}
-                      onChange={e => setDraftText(e.target.value)}
-                      placeholder={
-                        whatsappConfig.transportMode === 'CLOUD_API'
-                          ? 'Digite sua resposta (janela 24h gratuita)...'
-                          : 'Digite sua mensagem (abrirá no WhatsApp Web/App)...'
-                      }
-                      className="flex-1 h-9 px-3 rounded-lg border-2 border-slate-300 bg-white text-xs text-slate-900 min-w-0 focus:outline-none focus:border-emerald-500"
-                    />
-                    <button
-                      type="submit"
-                      disabled={sending || !draftText.trim()}
-                      className="h-9 px-4 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
-                    >
-                      {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                      <span>Enviar</span>
-                    </button>
-                  </form>
+                  <div className="space-y-2">
+                    {pendingAttachment && pendingAttachment.conversaId === selectedConv.id && (
+                      <div className="rounded-lg border border-emerald-300 bg-emerald-50/80 px-2.5 py-2 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {pendingAttachment.previewUrl ? (
+                            <img
+                              src={pendingAttachment.previewUrl}
+                              alt={pendingAttachment.fileName}
+                              className="w-10 h-10 rounded-md object-cover border border-emerald-200 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-md bg-white border border-emerald-200 flex items-center justify-center shrink-0">
+                              <FileText className="w-4 h-4 text-emerald-700" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 truncate">
+                              {pendingAttachment.fileName}
+                            </p>
+                            <p className="text-[11px] text-emerald-800">
+                              Anexo carregado • pronto para envio
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={clearPendingAttachment}
+                          title="Remover anexo"
+                          aria-label="Remover anexo"
+                          className="p-1 rounded-md text-slate-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer shrink-0"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+                    <form onSubmit={e => void handleSendFreeText(e)} className="flex items-center gap-2">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,application/pdf"
+                        className="hidden"
+                        onChange={e => void handleStageMediaUpload(e.target.files?.[0])}
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingMedia || sending || whatsappConfig.transportMode !== 'CLOUD_API'}
+                        onClick={() => fileInputRef.current?.click()}
+                        title={
+                          whatsappConfig.transportMode === 'CLOUD_API'
+                            ? 'Anexar Imagem ou PDF'
+                            : 'Anexo direto disponível no modo API Oficial Meta'
+                        }
+                        aria-label="Anexar Imagem ou PDF"
+                        className="h-9 w-9 rounded-lg border-2 border-slate-300 bg-slate-50 hover:bg-slate-100 inline-flex items-center justify-center shrink-0 text-slate-700 cursor-pointer disabled:opacity-45"
+                      >
+                        {uploadingMedia ? <Loader2 className="w-4 h-4 animate-spin text-emerald-600" /> : <Paperclip className="w-4 h-4" />}
+                      </button>
+                      <input
+                        type="text"
+                        value={draftText}
+                        onChange={e => setDraftText(e.target.value)}
+                        placeholder={
+                          pendingAttachment && pendingAttachment.conversaId === selectedConv.id
+                            ? 'Adicione uma legenda opcional e clique em Enviar...'
+                            : whatsappConfig.transportMode === 'CLOUD_API'
+                            ? 'Digite sua resposta (janela 24h gratuita)...'
+                            : 'Digite sua mensagem (abrirá no WhatsApp Web/App)...'
+                        }
+                        className="flex-1 h-9 px-3 rounded-lg border-2 border-slate-300 bg-white text-xs text-slate-900 min-w-0 focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={
+                          sending ||
+                          uploadingMedia ||
+                          (!draftText.trim() && !(pendingAttachment && pendingAttachment.conversaId === selectedConv.id))
+                        }
+                        className="h-9 px-4 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
+                      >
+                        {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                        <span>Enviar</span>
+                      </button>
+                    </form>
+                  </div>
                 ) : (
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <div className="relative flex-1 h-9 flex items-center border-2 border-slate-300 focus-within:border-emerald-500 rounded-lg bg-white px-2.5 min-w-[200px]">
+                      <div className="relative flex-1 h-9 flex items-center border-2 border-slate-300 focus-within:border-emerald-500 rounded-lg bg-white pl-2.5 pr-7 min-w-[200px]">
                         <select
                           value={selectedTemplateKey}
                           onChange={e => setSelectedTemplateKey(e.target.value)}
                           aria-label="Selecionar modelo aprovado da Meta"
-                          style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
-                          className="h-9 w-full appearance-none bg-transparent py-1 pr-6 leading-normal text-xs font-semibold text-slate-800 focus:outline-none cursor-pointer"
+                          style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none', backgroundImage: 'none' }}
+                          className="appearance-none bg-transparent py-1 pr-5 -mr-5 text-xs leading-normal font-semibold text-slate-800 focus:outline-none cursor-pointer min-w-0 flex-1 truncate"
                         >
                           {templateEntries.map(([key, tpl]) => (
                             <option key={key} value={key}>

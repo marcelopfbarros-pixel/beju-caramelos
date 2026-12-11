@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useCompactToolbar } from '../hooks/useCompactToolbar';
 import { normalizeSearchText } from '../utils/textSearch';
 import {
   CrmInteraction,
@@ -891,11 +892,21 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
     );
   };
 
+  const { ref: reguasToolbarRef, isCompact: isReguasToolbarCompact } =
+    useCompactToolbar<HTMLDivElement>({
+      minViewportWidth: 768,
+      deps: [effectiveGroupBy, blockedCount, readyFilteredItems.length, selectedReadyItems.length],
+    });
+
   return (
     <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
       {/* Unified Filter & Grouping Toolbar */}
-      <div className="px-3 py-2.5 sm:px-6 bg-white/80 border-b border-[#e2e8f0] flex flex-col md:flex-row md:items-center justify-between gap-2 shrink-0 min-w-0">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
+      <div
+        ref={reguasToolbarRef}
+        data-toolbar-compact={isReguasToolbarCompact ? 'true' : 'false'}
+        className="px-3 py-2.5 sm:px-6 bg-white/80 border-b border-[#e2e8f0] flex flex-col md:flex-row md:items-center justify-between gap-2 shrink-0 min-w-0"
+      >
+        <div data-toolbar-group className="flex flex-wrap items-center gap-2 min-w-0">
           <div className="relative inline-flex items-center h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs shrink-0">
             <span className="text-slate-500 font-medium mr-1">Agrupar:</span>
             <select
@@ -946,14 +957,16 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
           <button
             type="button"
             onClick={() => setShowBlocked(prev => !prev)}
-            className={`h-9 inline-flex items-center gap-1.5 px-3 rounded-lg border text-xs font-semibold cursor-pointer transition-colors shrink-0 ${
+            title={`Ver Bloqueados (${blockedCount})`}
+            aria-label={`Ver Bloqueados (${blockedCount})`}
+            className={`toolbar-btn-h9 h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border text-xs font-semibold cursor-pointer transition-colors shrink-0 ${
               showBlocked
                 ? 'bg-rose-50 text-rose-800 border-rose-300'
                 : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
             }`}
           >
-            <ShieldOff className="w-3.5 h-3.5" />
-            <span>Ver Bloqueados ({blockedCount})</span>
+            <ShieldOff className="w-3.5 h-3.5 shrink-0" />
+            <span className="toolbar-btn-label">Ver Bloqueados ({blockedCount})</span>
           </button>
 
           {readyFilteredItems.length > 0 && (
@@ -966,10 +979,20 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
                   setSelectedReadyIds(new Set(readyFilteredItems.map(i => i.id)));
                 }
               }}
-              className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer shrink-0"
+              title={
+                selectedReadyItems.length === readyFilteredItems.length && readyFilteredItems.length > 0
+                  ? 'Desmarcar prontos'
+                  : `Selecionar prontos (${readyFilteredItems.length})`
+              }
+              aria-label={
+                selectedReadyItems.length === readyFilteredItems.length && readyFilteredItems.length > 0
+                  ? 'Desmarcar prontos'
+                  : `Selecionar prontos (${readyFilteredItems.length})`
+              }
+              className="toolbar-btn-h9 h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer shrink-0"
             >
-              <Check className="w-3.5 h-3.5 text-emerald-600" />
-              <span>
+              <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span className="toolbar-btn-label">
                 {selectedReadyItems.length === readyFilteredItems.length && readyFilteredItems.length > 0
                   ? 'Desmarcar prontos'
                   : `Selecionar prontos (${readyFilteredItems.length})`}
@@ -984,10 +1007,12 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
                 setBatchProgress(null);
                 setIsBatchModalOpen(true);
               }}
-              className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer shrink-0"
+              title={`Enviar selecionados (${selectedReadyItems.length})`}
+              aria-label={`Enviar selecionados (${selectedReadyItems.length})`}
+              className="toolbar-btn-h9 h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer shrink-0"
             >
-              <Send className="w-3.5 h-3.5" />
-              <span>Enviar selecionados ({selectedReadyItems.length})</span>
+              <Send className="w-3.5 h-3.5 shrink-0" />
+              <span className="toolbar-btn-label">Enviar selecionados ({selectedReadyItems.length})</span>
             </button>
           )}
         </div>

@@ -396,7 +396,19 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
       }
       setHealthcheckResults(byUnit);
       if (res.ok) {
-        setHealthcheckMessage('Conexão Meta Graph API v22.0 verificada com sucesso!');
+        if (res.wabaSubscription?.ok) {
+          setHealthcheckMessage(
+            'Conexão Meta Graph API v22.0 verificada e WABA inscrita para webhooks com sucesso!'
+          );
+        } else if (res.wabaSubscription && !res.wabaSubscription.ok) {
+          setHealthcheckMessage(
+            `Conexão Meta verificada, mas falha ao inscrever WABA no webhook: ${
+              res.wabaSubscription.error || 'erro desconhecido'
+            }`
+          );
+        } else {
+          setHealthcheckMessage('Conexão Meta Graph API v22.0 verificada com sucesso!');
+        }
       } else {
         setHealthcheckMessage(res.message || 'Alguns números retornaram aviso/erro na Meta.');
       }

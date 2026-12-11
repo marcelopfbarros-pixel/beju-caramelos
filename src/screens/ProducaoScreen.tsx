@@ -12,6 +12,7 @@ import {
 import { ChefHat, Download, ChevronRight, ChevronDown, Plus, X, Save, Trash2, Printer, LayoutGrid, Table as TableIcon, Layers, Filter, Calendar, RotateCcw } from 'lucide-react';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
+import { useCompactToolbar } from '../hooks/useCompactToolbar';
 import { ColumnFilterSortHeader } from '../components/ColumnFilterSortHeader';
 import { SearchInput } from '../components/SearchInput';
 import { ProducaoReportModal } from '../components/ProducaoReportModal';
@@ -774,10 +775,19 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
     return `${totalUnitsToProduce} itens na fila • ${parts.join(' • ')}`;
   })();
 
+  const { ref: topToolbarRef, isCompact: isTopToolbarCompact } =
+    useCompactToolbar<HTMLDivElement>({
+      deps: [activeFilterBadgeText, viewMode, canEdit],
+    });
+
   return (
     <div className="flex-1 min-w-0 flex flex-col h-full bg-[#f8f9ff] overflow-hidden">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-6 md:py-4 md:gap-4 print:hidden">
+      <div
+        ref={topToolbarRef}
+        data-toolbar-compact={isTopToolbarCompact ? 'true' : 'false'}
+        className="flex flex-col md:flex-row md:items-center justify-between md:bg-white md:border-b md:border-[#e2e8f0] md:px-6 md:py-4 md:gap-4 print:hidden"
+      >
         <div className="bg-white border-b border-[#e2e8f0] px-3 py-2.5 md:p-0 md:bg-transparent md:border-b-0 min-w-0">
           <h1 className="text-xl font-bold text-[#0f172a] font-sans flex flex-wrap items-center gap-2 min-w-0">
             <span>Produção</span>
@@ -790,7 +800,7 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
           </h1>
         </div>
 
-        <div className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2">
+        <div data-toolbar-group className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2">
           <div className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0" role="group" aria-label="Modo de visualização">
             <button
               type="button"
@@ -839,10 +849,10 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
               }}
               title="Nova Produção"
               aria-label="Nova Produção"
-              className="flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3.5 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-all shadow-sm active:scale-95"
+              className="toolbar-btn flex items-center justify-center gap-1.5 h-8 w-8 md:w-auto px-0 md:px-3.5 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-all shadow-sm active:scale-95 shrink-0"
             >
-              <Plus className="w-4 h-4" />
-              <span className="hidden md:inline">Produção</span>
+              <Plus className="w-4 h-4 shrink-0" />
+              <span className="hidden md:inline toolbar-btn-label">Produção</span>
             </button>
           )}
 
