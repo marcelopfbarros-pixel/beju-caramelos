@@ -58,6 +58,7 @@ import { getOrderRemainingAmount } from '../utils/paymentStatus';
 import {
   addHoursToDateTime,
   combineDateWithTime,
+  extractLocalDateYyyyMmDd,
   extractTimeHHmm,
   formatDeliveryTimeRange
 } from '../utils/deliveryTimeRange';
@@ -1544,7 +1545,7 @@ export const CardapioDigitalScreen: React.FC<CardapioDigitalScreenProps> = ({
                     type="date"
                     required
                     aria-label="Data desejada"
-                    value={(dataHoraEntrega || getDefaultDeliveryDateTime()).slice(0, 10)}
+                    value={extractLocalDateYyyyMmDd(dataHoraEntrega || getDefaultDeliveryDateTime())}
                     onChange={e => {
                       const newDate = e.target.value;
                       if (!newDate) return;

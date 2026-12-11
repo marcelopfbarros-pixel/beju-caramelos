@@ -221,8 +221,12 @@ export function buildPedidosReportPdfDocument(
   doc.setLineWidth(0.2);
   doc.roundedRect(marginX, metaY, usableWidth, metaH, 1.2, 1.2, 'FD');
 
+  const orderPeriodPart =
+    data.orderPeriodLabel && data.orderPeriodLabel !== 'Todo o período'
+      ? `   |   Pedido: ${data.orderPeriodLabel}`
+      : '';
   const searchPart = data.searchTerm ? `   |   Busca: "${data.searchTerm}"` : '';
-  const metaLine = `Período (Entrega): ${data.periodLabel}   |   Unidade: ${data.unitLabel}   |   Status: ${data.statusLabel}   |   Ordem: ${data.sortLabel}${searchPart}`;
+  const metaLine = `Entrega: ${data.periodLabel}${orderPeriodPart}   |   Unidade: ${data.unitLabel}   |   Status: ${data.statusLabel}   |   Ordem: ${data.sortLabel}${searchPart}`;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(isPortrait ? 6.3 : 7.0);
   doc.setTextColor(...PDF_COLORS.slate700);

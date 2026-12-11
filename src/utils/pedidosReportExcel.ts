@@ -243,6 +243,10 @@ export function buildPedidosReportWorkbook(data: PedidosReportData): PedidosExce
     border: THIN_SLATE_BORDER,
   };
 
+  const orderPeriodPart =
+    data.orderPeriodLabel && data.orderPeriodLabel !== 'Todo o período'
+      ? `   •   Data do Pedido: ${data.orderPeriodLabel}`
+      : '';
   const searchPart = data.searchTerm ? `   •   Busca: "${data.searchTerm}"` : '';
   const orientationLabel = data.config.orientation === 'portrait' ? 'A4 Retrato' : 'A4 Paisagem';
 
@@ -263,7 +267,7 @@ export function buildPedidosReportWorkbook(data: PedidosReportData): PedidosExce
     0,
     1,
     maxColIdx,
-    `Período (Entrega): ${data.periodLabel}   •   Unidade: ${data.unitLabel}   •   Status: ${data.statusLabel}   •   Agrupamento: ${data.groupLabel}   •   Ordem: ${data.sortLabel}${searchPart}   •   Emitido em: ${data.generatedAtLabel}`,
+    `Período (Entrega): ${data.periodLabel}${orderPeriodPart}   •   Unidade: ${data.unitLabel}   •   Status: ${data.statusLabel}   •   Agrupamento: ${data.groupLabel}   •   Ordem: ${data.sortLabel}${searchPart}   •   Emitido em: ${data.generatedAtLabel}`,
     metaStyle
   );
 
@@ -614,7 +618,7 @@ export function buildPedidosReportWorkbook(data: PedidosReportData): PedidosExce
     0,
     1,
     maxColIdx2,
-    `Período (Entrega): ${data.periodLabel}  •  ${data.totalOrders} pedido(s)  •  ${data.productSummary.length} produto(s) distinto(s)  •  Emitido em: ${data.generatedAtLabel}`,
+    `Período (Entrega): ${data.periodLabel}${orderPeriodPart}  •  ${data.totalOrders} pedido(s)  •  ${data.productSummary.length} produto(s) distinto(s)  •  Emitido em: ${data.generatedAtLabel}`,
     metaStyle
   );
 

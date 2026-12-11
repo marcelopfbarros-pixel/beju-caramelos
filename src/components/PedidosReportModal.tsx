@@ -61,25 +61,70 @@ function toLocalYyyyMmDd(date: Date): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
-function getDatePresets(): Array<{ label: string; start: string; end: string }> {
+type DeliveryDatePresetKey =
+  | 'TODOS'
+  | 'HOJE'
+  | 'AMANHA'
+  | 'PROXIMOS_7_DIAS'
+  | 'ESTE_MES'
+  | 'MES_ANTERIOR'
+  | 'PERSONALIZADO';
+
+type OrderDatePresetKey =
+  | 'TODOS'
+  | 'HOJE'
+  | 'ULTIMOS_7_DIAS'
+  | 'ULTIMOS_30_DIAS'
+  | 'ESTE_MES'
+  | 'MES_ANTERIOR'
+  | 'PERSONALIZADO';
+
+interface DatePresetOption<T extends string> {
+  value: T;
+  label: string;
+  start?: string;
+  end?: string;
+}
+
+function getDeliveryDatePresetOptions(): DatePresetOption<DeliveryDatePresetKey>[] {
   const now = new Date();
   const today = toLocalYyyyMmDd(now);
-
-  const plus6 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 6);
-  const next7End = toLocalYyyyMmDd(plus6);
-
+  const tomorrow = toLocalYyyyMmDd(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
+  const next7End = toLocalYyyyMmDd(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 6));
   const monthStart = toLocalYyyyMmDd(new Date(now.getFullYear(), now.getMonth(), 1));
   const monthEnd = toLocalYyyyMmDd(new Date(now.getFullYear(), now.getMonth() + 1, 0));
-
   const prevMonthStart = toLocalYyyyMmDd(new Date(now.getFullYear(), now.getMonth() - 1, 1));
   const prevMonthEnd = toLocalYyyyMmDd(new Date(now.getFullYear(), now.getMonth(), 0));
 
   return [
-    { label: 'Todo o período', start: '', end: '' },
-    { label: 'Hoje', start: today, end: today },
-    { label: 'Próx. 7 dias', start: today, end: next7End },
-    { label: 'Este mês', start: monthStart, end: monthEnd },
-    { label: 'Mês anterior', start: prevMonthStart, end: prevMonthEnd },
+    { value: 'TODOS', label: 'Todo o período', start: '', end: '' },
+    { value: 'HOJE', label: 'Hoje', start: today, end: today },
+    { value: 'AMANHA', label: 'Amanhã', start: tomorrow, end: tomorrow },
+    { value: 'PROXIMOS_7_DIAS', label: 'Próximos 7 dias', start: today, end: next7End },
+    { value: 'ESTE_MES', label: 'Este mês', start: monthStart, end: monthEnd },
+    { value: 'MES_ANTERIOR', label: 'Mês anterior', start: prevMonthStart, end: prevMonthEnd },
+    { value: 'PERSONALIZADO', label: 'Período personalizado...' },
+  ];
+}
+
+function getOrderDatePresetOptions(): DatePresetOption<OrderDatePresetKey>[] {
+  const now = new Date();
+  const today = toLocalYyyyMmDd(now);
+  const last7Start = toLocalYyyyMmDd(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6));
+  const last30Start = toLocalYyyyMmDd(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29));
+  const monthStart = toLocalYyyyMmDd(new Date(now.getFullYear(), now.getMonth(), 1));
+  const monthEnd = toLocalYyyyMmDd(new Date(now.getFullYear(), now.getMonth() + 1, 0));
+  const prevMonthStart = toLocalYyyyMmDd(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+  const prevMonthEnd = toLocalYyyyMmDd(new Date(now.getFullYear(), now.getMonth(), 0));
+
+  return [
+    { value: 'TODOS', label: 'Todo o período', start: '', end: '' },
+    { value: 'HOJE', label: 'Hoje', start: today, end: today },
+    { value: 'ULTIMOS_7_DIAS', label: 'Últimos 7 dias', start: last7Start, end: today },
+    { value: 'ULTIMOS_30_DIAS', label: 'Últimos 30 dias', start: last30Start, end: today },
+    { value: 'ESTE_MES', label: 'Este mês', start: monthStart, end: monthEnd },
+    { value: 'MES_ANTERIOR', label: 'Mês anterior', start: prevMonthStart, end: prevMonthEnd },
+    { value: 'PERSONALIZADO', label: 'Período personalizado...' },
   ];
 }
 
@@ -98,8 +143,12 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
   const [format, setFormat] = useState<PedidosReportFormat>('PDF');
   const [orientation, setOrientation] = useState<PedidosReportOrientation>('landscape');
   const [groupBy, setGroupBy] = useState<PedidosReportGroupBy>('dataEntrega');
+  const [deliveryDatePreset, setDeliveryDatePreset] = useState<DeliveryDatePresetKey>('TODOS');
   const [deliveryStartDate, setDeliveryStartDate] = useState<string>('');
   const [deliveryEndDate, setDeliveryEndDate] = useState<string>('');
+  const [orderDatePreset, setOrderDatePreset] = useState<OrderDatePresetKey>('TODOS');
+  const [orderStartDate, setOrderStartDate] = useState<string>('');
+  const [orderEndDate, setOrderEndDate] = useState<string>('');
   const [originUnitFilter, setOriginUnitFilter] = useState<string>('TODAS');
   const [pickupUnitFilter, setPickupUnitFilter] = useState<string>('TODAS');
   const [modalityFilter, setModalityFilter] = useState<'TODAS' | 'DELIVERY' | 'RETIRADA'>('TODAS');
@@ -124,10 +173,16 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
     xlsxBufferRef.current = null;
   }, []);
 
-  const datePresets = useMemo(() => getDatePresets(), [isOpen]);
-  const isInvalidDateRange = Boolean(
+  const deliveryPresetOptions = useMemo(() => getDeliveryDatePresetOptions(), [isOpen]);
+  const orderPresetOptions = useMemo(() => getOrderDatePresetOptions(), [isOpen]);
+
+  const isInvalidDeliveryDateRange = Boolean(
     deliveryStartDate && deliveryEndDate && deliveryStartDate > deliveryEndDate
   );
+  const isInvalidOrderDateRange = Boolean(
+    orderStartDate && orderEndDate && orderStartDate > orderEndDate
+  );
+  const isInvalidDateRange = isInvalidDeliveryDateRange || isInvalidOrderDateRange;
 
   const hasActiveFilterDiff = filteredOrders.length !== orders.length;
 
@@ -138,6 +193,12 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
       return;
     }
     setScope(hasActiveFilterDiff ? 'filtered' : 'all');
+    setDeliveryDatePreset('TODOS');
+    setDeliveryStartDate('');
+    setDeliveryEndDate('');
+    setOrderDatePreset('TODOS');
+    setOrderStartDate('');
+    setOrderEndDate('');
     setOriginUnitFilter('TODAS');
     setPickupUnitFilter('TODAS');
     setModalityFilter('TODAS');
@@ -185,6 +246,8 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
       groupBy,
       deliveryStartDate: deliveryStartDate || undefined,
       deliveryEndDate: deliveryEndDate || undefined,
+      orderStartDate: orderStartDate || undefined,
+      orderEndDate: orderEndDate || undefined,
       orientation,
     }),
     [
@@ -195,6 +258,8 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
       groupBy,
       deliveryStartDate,
       deliveryEndDate,
+      orderStartDate,
+      orderEndDate,
       orientation,
     ]
   );
@@ -261,19 +326,43 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
   ]);
 
   const hasClearableFilters = Boolean(
-    deliveryStartDate ||
+    deliveryDatePreset !== 'TODOS' ||
+      deliveryStartDate ||
       deliveryEndDate ||
+      orderDatePreset !== 'TODOS' ||
+      orderStartDate ||
+      orderEndDate ||
       originUnitFilter !== 'TODAS' ||
       pickupUnitFilter !== 'TODAS' ||
       modalityFilter !== 'TODAS'
   );
 
   const handleClearFilters = () => {
+    setDeliveryDatePreset('TODOS');
     setDeliveryStartDate('');
     setDeliveryEndDate('');
+    setOrderDatePreset('TODOS');
+    setOrderStartDate('');
+    setOrderEndDate('');
     setOriginUnitFilter('TODAS');
     setPickupUnitFilter('TODAS');
     setModalityFilter('TODAS');
+  };
+
+  const handleDeliveryPresetChange = (nextPreset: DeliveryDatePresetKey) => {
+    setDeliveryDatePreset(nextPreset);
+    if (nextPreset === 'PERSONALIZADO') return;
+    const opt = deliveryPresetOptions.find(p => p.value === nextPreset);
+    setDeliveryStartDate(opt?.start ?? '');
+    setDeliveryEndDate(opt?.end ?? '');
+  };
+
+  const handleOrderPresetChange = (nextPreset: OrderDatePresetKey) => {
+    setOrderDatePreset(nextPreset);
+    if (nextPreset === 'PERSONALIZADO') return;
+    const opt = orderPresetOptions.find(p => p.value === nextPreset);
+    setOrderStartDate(opt?.start ?? '');
+    setOrderEndDate(opt?.end ?? '');
   };
 
   const handleOpenPreview = async () => {
@@ -387,7 +476,10 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
           reportData.groupLabel
         } • ${orientation === 'portrait' ? 'A4 Retrato' : 'A4 Paisagem'}`}
         filterParts={[
-          { label: 'Período (Entrega)', value: reportData.periodLabel },
+          { label: 'Entrega', value: reportData.periodLabel },
+          ...(reportData.orderPeriodLabel && reportData.orderPeriodLabel !== 'Todo o período'
+            ? [{ label: 'Data do Pedido', value: reportData.orderPeriodLabel }]
+            : []),
           { label: 'Unidade', value: reportData.unitLabel },
           { label: 'Status', value: reportData.statusLabel },
           { label: 'Ordem', value: reportData.sortLabel },
@@ -629,13 +721,97 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
     );
   };
 
+  const renderDatePeriodField = <T extends string>(params: {
+    label: string;
+    selectAriaLabel: string;
+    startAriaLabel: string;
+    endAriaLabel: string;
+    preset: T;
+    options: DatePresetOption<T>[];
+    onPresetChange: (next: T) => void;
+    startDate: string;
+    endDate: string;
+    onStartDateChange: (value: string) => void;
+    onEndDateChange: (value: string) => void;
+    isInvalid: boolean;
+    invalidMessage: string;
+  }) => {
+    const isActive = params.preset !== 'TODOS';
+    return (
+      <div className="min-w-0">
+        <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+          {params.label}
+        </span>
+        <div className="relative">
+          <Calendar
+            className={`w-3.5 h-3.5 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 ${
+              isActive ? 'text-brand-600' : 'text-slate-400'
+            }`}
+            aria-hidden="true"
+          />
+          <select
+            aria-label={params.selectAriaLabel}
+            value={params.preset}
+            onChange={e => params.onPresetChange(e.target.value as T)}
+            className={`w-full h-9 appearance-none border rounded-lg pl-8 pr-8 text-xs font-semibold outline-none focus:border-brand-500 cursor-pointer ${
+              isActive
+                ? 'bg-brand-50/50 border-brand-300 text-brand-900'
+                : 'bg-white border-slate-300 text-slate-800'
+            }`}
+          >
+            {params.options.map(opt => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          <ChevronDown
+            className="w-4 h-4 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+            aria-hidden="true"
+          />
+        </div>
+
+        {params.preset === 'PERSONALIZADO' && (
+          <div className="grid grid-cols-2 gap-1.5 mt-1.5 min-w-0">
+            <div className="min-w-0">
+              <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">De</span>
+              <input
+                type="date"
+                value={params.startDate}
+                max={params.endDate || undefined}
+                onChange={e => params.onStartDateChange(e.target.value)}
+                aria-label={params.startAriaLabel}
+                className="w-full min-w-0 max-w-full h-8 bg-white border border-slate-300 rounded-lg px-2 font-mono text-[11px] text-slate-800 focus:outline-none focus:border-brand-500"
+              />
+            </div>
+            <div className="min-w-0">
+              <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">Até</span>
+              <input
+                type="date"
+                value={params.endDate}
+                min={params.startDate || undefined}
+                onChange={e => params.onEndDateChange(e.target.value)}
+                aria-label={params.endAriaLabel}
+                className="w-full min-w-0 max-w-full h-8 bg-white border border-slate-300 rounded-lg px-2 font-mono text-[11px] text-slate-800 focus:outline-none focus:border-brand-500"
+              />
+            </div>
+          </div>
+        )}
+
+        {params.isInvalid && (
+          <p className="text-[11px] font-semibold text-rose-600 mt-1">{params.invalidMessage}</p>
+        )}
+      </div>
+    );
+  };
+
   return (
     <ReportModalShell
       isOpen={isOpen}
       onClose={onClose}
       step={step}
       title="Relatório de Pedidos"
-      configSubtitle="Escolha formato, período de entrega, filtros, agrupamento, ordenação e colunas"
+      configSubtitle="Escolha formato, períodos, filtros, agrupamento, ordenação e colunas"
       format={format}
       orientation={orientation}
       busy={exporting}
@@ -684,69 +860,38 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
             totalCount={orders.length}
             onScopeChange={setScope}
           >
-            {/* Período de Entrega */}
-            <div className="space-y-2 min-w-0">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-800">
-                <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span>Período (Data da Entrega)</span>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                {datePresets.map(preset => {
-                  const isActive =
-                    deliveryStartDate === preset.start && deliveryEndDate === preset.end;
-                  return (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => {
-                        setDeliveryStartDate(preset.start);
-                        setDeliveryEndDate(preset.end);
-                      }}
-                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
-                        isActive
-                          ? 'bg-brand-600 text-white border-brand-600 shadow-2xs'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 min-w-0">
-                <div className="min-w-0">
-                  <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                    De (Entrega)
-                  </span>
-                  <input
-                    type="date"
-                    value={deliveryStartDate}
-                    onChange={e => setDeliveryStartDate(e.target.value)}
-                    aria-label="Data inicial de entrega"
-                    className="w-full min-w-0 max-w-full h-9 bg-white border border-slate-300 rounded-lg px-2 sm:px-2.5 font-mono text-xs text-slate-800 focus:outline-none focus:border-brand-500"
-                  />
-                </div>
-                <div className="min-w-0">
-                  <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                    Até (Entrega)
-                  </span>
-                  <input
-                    type="date"
-                    value={deliveryEndDate}
-                    onChange={e => setDeliveryEndDate(e.target.value)}
-                    aria-label="Data final de entrega"
-                    className="w-full min-w-0 max-w-full h-9 bg-white border border-slate-300 rounded-lg px-2 sm:px-2.5 font-mono text-xs text-slate-800 focus:outline-none focus:border-brand-500"
-                  />
-                </div>
-              </div>
-
-              {isInvalidDateRange && (
-                <p className="text-[11px] font-semibold text-rose-600">
-                  A data inicial de entrega não pode ser maior que a data final.
-                </p>
-              )}
+            {/* Data da Entrega + Data do Pedido */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
+              {renderDatePeriodField({
+                label: 'Data da Entrega',
+                selectAriaLabel: 'Filtrar por data da entrega',
+                startAriaLabel: 'Data inicial de entrega',
+                endAriaLabel: 'Data final de entrega',
+                preset: deliveryDatePreset,
+                options: deliveryPresetOptions,
+                onPresetChange: handleDeliveryPresetChange,
+                startDate: deliveryStartDate,
+                endDate: deliveryEndDate,
+                onStartDateChange: setDeliveryStartDate,
+                onEndDateChange: setDeliveryEndDate,
+                isInvalid: isInvalidDeliveryDateRange,
+                invalidMessage: 'A data inicial de entrega não pode ser maior que a data final.',
+              })}
+              {renderDatePeriodField({
+                label: 'Data do Pedido',
+                selectAriaLabel: 'Filtrar por data do pedido',
+                startAriaLabel: 'Data inicial do pedido',
+                endAriaLabel: 'Data final do pedido',
+                preset: orderDatePreset,
+                options: orderPresetOptions,
+                onPresetChange: handleOrderPresetChange,
+                startDate: orderStartDate,
+                endDate: orderEndDate,
+                onStartDateChange: setOrderStartDate,
+                onEndDateChange: setOrderEndDate,
+                isInvalid: isInvalidOrderDateRange,
+                invalidMessage: 'A data inicial do pedido não pode ser maior que a data final.',
+              })}
             </div>
 
             {/* Unidade de Origem + Unidade de Retirada + Modalidade */}

@@ -248,6 +248,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   onSaveCustomer
 }) => {
   const [searchTerm, setSearchTerm] = useState(() => requestedStatusFilter?.searchTerm || '');
+  const [orderNumberFilter, setOrderNumberFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>(
     () => requestedStatusFilter?.status || 'SEM_ENTREGUES'
   );
@@ -555,6 +556,11 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
         return getEffectivePaymentStatus(o) === paymentStatusFilter;
       })();
 
+      const normalizedOrderNumberFilter = normalizeSearchText(orderNumberFilter).trim();
+      const matchesOrderNumber =
+        !normalizedOrderNumberFilter ||
+        normalizeSearchText(o.numeroPedido).includes(normalizedOrderNumberFilter);
+
       const normalizedSearch = normalizeSearchText(searchTerm).trim();
       const searchDigits = searchTerm.replace(/\D/g, '');
       const matchesSearch =
@@ -572,6 +578,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
         matchesDeliveryType &&
         matchesUnitColumn &&
         matchesPaymentStatus &&
+        matchesOrderNumber &&
         matchesSearch
       );
     })
@@ -986,6 +993,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     setDeliveryTypeFilter('TODOS');
     setUnitColumnFilter('TODOS');
     setPaymentStatusFilter('TODOS');
+    setOrderNumberFilter('');
     if (requestedStatusFilter.searchTerm !== undefined) {
       setSearchTerm(requestedStatusFilter.searchTerm);
     }
@@ -1467,6 +1475,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     deliveryTypeFilter !== 'TODOS' ||
     unitColumnFilter !== 'TODOS' ||
     paymentStatusFilter !== 'TODOS' ||
+    orderNumberFilter.trim() !== '' ||
     searchTerm.trim() !== '';
 
   const handleResetFilters = () => {
@@ -1480,6 +1489,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     setDeliveryTypeFilter('TODOS');
     setUnitColumnFilter('TODOS');
     setPaymentStatusFilter('TODOS');
+    setOrderNumberFilter('');
     setSearchTerm('');
   };
 
@@ -1537,6 +1547,9 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
     }
     if (paymentStatusFilter !== 'TODOS') {
       parts.push(paymentFilterLabels[paymentStatusFilter]);
+    }
+    if (orderNumberFilter.trim()) {
+      parts.push(`Nº: "${orderNumberFilter.trim()}"`);
     }
     if (searchTerm.trim()) {
       parts.push(`Busca: "${searchTerm.trim()}"`);
@@ -2007,6 +2020,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                 : `${filteredOrders.length} pedido(s)`,
               orderDateFilter !== 'TODOS' ? orderDateLabels[orderDateFilter] : '',
               deliveryDateFilter !== 'TODOS' ? deliveryDateLabels[deliveryDateFilter] : '',
+              orderNumberFilter.trim() ? `Nº: "${orderNumberFilter.trim()}"` : '',
             ]
               .filter(Boolean)
               .join(' • ')}
@@ -2016,7 +2030,8 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
               <tr>
                 <th className="py-2 px-1.5">
                   <ColumnFilterSortHeader
-                    label="Nº Pedido"
+                    label="Número / Data do Pedido"
+                    allowWrap
                     sortValue={sortBy}
                     onSortChange={(v) => setSortBy(v as PedidosSortBy)}
                     sortOptions={[
@@ -2027,6 +2042,9 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                     filterValue={orderDateFilter}
                     onFilterChange={(v) => setOrderDateFilter(v as PedidosOrderDateFilter)}
                     filterOptions={orderDateFilterOptions}
+                    searchValue={orderNumberFilter}
+                    onSearchChange={setOrderNumberFilter}
+                    searchPlaceholder="Filtrar nº do pedido..."
                   />
                 </th>
                 <th className="py-2 px-1.5">
@@ -2275,6 +2293,11 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                           </button>
                           <div>
                             <div>{order.numeroPedido}</div>
+                            {order.dataPedido && (
+                              <div className="text-[10px] font-mono font-normal text-slate-500">
+                                {formatDateKeyBR(toLocalDateTimeInput(order.dataPedido).slice(0, 10))}
+                              </div>
+                            )}
                             {isRep && (
                               <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-sky-600 text-white text-[9px] font-sans font-bold uppercase tracking-wider">
                                 Reposição
@@ -2567,6 +2590,11 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                               <div>
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="font-mono font-bold text-xs text-slate-900">{order.numeroPedido}</span>
+                                  {order.dataPedido && (
+                                    <span className="font-mono text-[10px] font-medium text-slate-500">
+                                      {formatDateKeyBR(toLocalDateTimeInput(order.dataPedido).slice(0, 10))}
+                                    </span>
+                                  )}
                                   {isOverdue && (
                                     <span
                                       className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-red-100 border border-red-300 text-red-700 text-[9px] font-bold uppercase"
@@ -4531,7 +4559,12 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
         units={units}
         activeUnitId={activeUnitId}
         statusFilter={statusFilter}
-        searchTerm={searchTerm}
+        searchTerm={[
+          orderNumberFilter.trim() ? `Nº: ${orderNumberFilter.trim()}` : '',
+          searchTerm.trim(),
+        ]
+          .filter(Boolean)
+          .join(' • ')}
       />
     </div>
   );
