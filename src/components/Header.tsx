@@ -359,11 +359,13 @@ export const Header: React.FC<HeaderProps> = ({
 
         {canOpenSettings(userProfile.role, userProfile.telasPermitidas) && (
           <button
+            type="button"
             onClick={onOpenSettings}
             className={`hidden md:inline-flex p-2 rounded-lg text-slate-500 hover:text-slate-900 transition-colors ${
               selectedUnitColors ? 'hover:bg-white/60' : 'hover:bg-slate-100'
             }`}
             title="Abrir Configurações do Sistema"
+            aria-label="Abrir Configurações do Sistema"
           >
             <Settings className="w-4 h-4" />
           </button>
