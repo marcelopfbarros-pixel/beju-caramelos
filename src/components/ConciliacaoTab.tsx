@@ -11,6 +11,7 @@ import {
   PaymentStatus,
   ReconciliationPeriodLock,
   StatementImportBatch,
+  StoreUnit,
   UserProfile,
 } from '../types';
 import { formatCurrencyBR } from './CurrencyInput';
@@ -29,6 +30,7 @@ import {
 import { isOrderPureBonified } from '../utils/bonificacao';
 import { formatCompetenciaLabel } from '../utils/conciliacaoReportExcel';
 import { extractLocalDateYyyyMmDd } from '../utils/deliveryTimeRange';
+import { getUnitColorScheme } from '../utils/unitColors';
 import {
   BatchCompetenceSummary,
   summarizeBatchForCompetence,
@@ -53,6 +55,7 @@ import {
 
 interface ConciliacaoTabProps {
   orders: Order[];
+  units: StoreUnit[];
   financialChannels: FinancialPaymentChannel[];
   financialRecords: OrderFinancialRecord[];
   userProfile: UserProfile;
@@ -111,6 +114,7 @@ function getCurrentCompetencia(): string {
 
 export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
   orders,
+  units,
   financialChannels,
   financialRecords,
   userProfile,
@@ -192,6 +196,8 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
     () => new Map(financialRecords.map(r => [r.pedidoId, r])),
     [financialRecords]
   );
+
+  const unitMap = useMemo(() => new Map(units.map(u => [u.id, u])), [units]);
 
   const channelByNameLower = useMemo(
     () => new Map(financialChannels.map(c => [c.nome.trim().toLowerCase(), c])),
@@ -1455,7 +1461,7 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
                   <th className="py-2.5 px-3">Pedido(s) Vinculado(s)</th>
                   <th className="py-2.5 px-3">Cliente</th>
                   <th className="py-2.5 px-3 text-center">Conciliado</th>
-                  <th className="py-2.5 px-3 text-center">Nota Fiscal</th>
+                  <th className="py-2.5 px-3 text-center">NF / Unidade</th>
                   <th className="py-2.5 px-3">Auditoria</th>
                   <th className="py-2.5 px-3 text-right">Ação</th>
                 </tr>
@@ -1590,11 +1596,20 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
                               const nfStatus = getEffectiveInvoiceStatus(rec);
                               const canToggleNf =
                                 !isPeriodLocked && isConc && metrics.saldoDevedor <= 0.009;
+                              const resolvedChannel =
+                                (st.canalId
+                                  ? financialChannels.find(c => c.id === st.canalId)
+                                  : undefined) ||
+                                channelByNameLower.get(st.canalNome.trim().toLowerCase());
+                              const chUnitId = resolvedChannel?.unidadeDestinoId;
+                              const chUnitName = chUnitId
+                                ? unitMap.get(chUnitId)?.nome || 'Unidade'
+                                : '';
 
                               return (
                                 <div
                                   key={ord.id}
-                                  className="min-h-[34px] flex items-center justify-center"
+                                  className="min-h-[34px] flex flex-col items-center justify-center gap-1"
                                 >
                                   {renderInvoiceToggle(
                                     ord,
@@ -1602,6 +1617,16 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
                                     nfStatus,
                                     busyAction || isPeriodLocked,
                                     canToggleNf
+                                  )}
+                                  {chUnitId && (
+                                    <span
+                                      title={`Unidade do meio de pagamento: ${chUnitName}`}
+                                      className={`inline-block max-w-[115px] truncate px-2 py-0.5 rounded-full text-[9px] font-semibold border ${
+                                        getUnitColorScheme(chUnitId, units, chUnitName).badge
+                                      }`}
+                                    >
+                                      {chUnitName}
+                                    </span>
                                   )}
                                 </div>
                               );

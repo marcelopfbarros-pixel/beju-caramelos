@@ -161,11 +161,14 @@ CREATE TABLE IF NOT EXISTS public.meios_pagamento_financeiro (
     categoria TEXT NOT NULL DEFAULT 'OUTROS'
         CHECK (categoria IN ('PIX', 'CARTAO', 'DINHEIRO', 'BOLETO', 'BONIFICADO', 'OUTROS')),
     exige_nf_padrao BOOLEAN NOT NULL DEFAULT TRUE,
+    unidade_destino_id UUID REFERENCES public.empresas_unidades(id) ON DELETE SET NULL,
     ativo BOOLEAN NOT NULL DEFAULT TRUE,
     ordem INT NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE INDEX IF NOT EXISTS idx_meios_pagamento_financeiro_unidade_destino_id
+  ON public.meios_pagamento_financeiro (unidade_destino_id);
 
 -- 12. CONCILIAÇÃO BANCÁRIA E CONTROLE DE NOTA FISCAL POR PEDIDO
 CREATE TABLE IF NOT EXISTS public.financeiro_pedidos (

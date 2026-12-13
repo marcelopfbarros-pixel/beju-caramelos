@@ -19,6 +19,7 @@ import { ProducaoReportModal } from '../components/ProducaoReportModal';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
 import { isReplenishmentOrder } from '../utils/orderStatusStyles';
 import { canEditProduction, UserRole } from '../utils/permissions';
+import { getUnitColorSchemeByName } from '../utils/unitColors';
 import type { ConsolidatedProductionItem } from '../utils/producaoReportData';
 
 interface ProducaoScreenProps {
@@ -607,24 +608,9 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
     CANCELADA: { label: 'Cancelada', color: 'bg-red-100 text-red-800 border-red-300' }
   };
 
-  const STORE_BADGE_PALETTE = [
-    'bg-amber-100 text-amber-900 border-amber-300',
-    'bg-rose-100 text-rose-900 border-rose-300',
-    'bg-indigo-100 text-indigo-900 border-indigo-300',
-    'bg-emerald-100 text-emerald-900 border-emerald-300',
-    'bg-purple-100 text-purple-900 border-purple-300',
-    'bg-cyan-100 text-cyan-900 border-cyan-300',
-    'bg-orange-100 text-orange-900 border-orange-300',
-    'bg-teal-100 text-teal-900 border-teal-300'
-  ];
-
   const getStoreBadgeClasses = (lojaName: string): string => {
     const baseName = lojaName.replace(/\s*\(Manual\/Antec\.\)$/, '').trim();
-    let idx = units.findIndex(u => u.nome === baseName);
-    if (idx < 0) {
-      idx = Array.from(baseName).reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
-    }
-    return STORE_BADGE_PALETTE[idx % STORE_BADGE_PALETTE.length];
+    return getUnitColorSchemeByName(baseName, units).badge;
   };
 
   const renderStageControl = (item: ConsolidatedProductionItem) => {

@@ -47,6 +47,8 @@ import {
   getBonificadoMotivoLabel,
   getOrderBonifiedCommercialValue
 } from '../utils/bonificacao';
+import { resolveOrderBillingUnitId } from '../utils/faturamentoReportData';
+import { getUnitColorScheme } from '../utils/unitColors';
 import { 
   AlarmClock,
   Calendar,
@@ -509,7 +511,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   // Filtered & sorted orders
   const filteredOrders = orders
     .filter(o => {
-      const matchesUnit = activeUnitId === 'all' || o.unidadeOrigemId === activeUnitId || o.unidadeRetiradaId === activeUnitId;
+      const matchesUnit = activeUnitId === 'all' || resolveOrderBillingUnitId(o) === activeUnitId;
       const matchesStatus =
         statusFilter === 'TODOS'
           ? true
@@ -555,7 +557,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
       const matchesUnitColumn =
         unitColumnFilter === 'TODOS'
           ? true
-          : o.unidadeOrigemId === unitColumnFilter || o.unidadeRetiradaId === unitColumnFilter;
+          : o.unidadeOrigemId === unitColumnFilter;
 
       const matchesPaymentStatus = (() => {
         if (paymentStatusFilter === 'TODOS') return true;
@@ -1344,13 +1346,10 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   };
 
   const hideModalidade = groupBy === 'MODALIDADE';
-  const hideLojaOrigem = groupBy === 'LOJA_ORIGEM';
   const hideStatus = groupBy === 'STATUS';
   const hidePagamento = groupBy === 'PAGAMENTO';
   const visibleColumnCount =
-    9 -
-    (hideModalidade ? 1 : 0) -
-    (hideLojaOrigem ? 1 : 0) -
+    8 -
     (hideStatus ? 1 : 0) -
     (hidePagamento ? 1 : 0);
 
@@ -2054,18 +2053,27 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
               <tr>
                 <th className="py-2 px-1.5">
                   <ColumnFilterSortHeader
-                    label="Número / Data do Pedido"
+                    label="Pedido / Data / Origem"
                     allowWrap
                     sortValue={sortBy}
                     onSortChange={(v) => setSortBy(v as PedidosSortBy)}
                     sortOptions={[
                       { value: 'DATA_PEDIDO_DESC', label: 'Data do Pedido ↓', direction: 'desc' },
                       { value: 'DATA_PEDIDO_ASC', label: 'Data do Pedido ↑', direction: 'asc' },
+                      { value: 'LOJA_ASC', label: 'Origem (A-Z)', direction: 'asc' },
+                      { value: 'LOJA_DESC', label: 'Origem (Z-A)', direction: 'desc' },
                     ]}
                     filterTitle="Data do Pedido"
                     filterValue={orderDateFilter}
                     onFilterChange={(v) => setOrderDateFilter(v as PedidosOrderDateFilter)}
                     filterOptions={orderDateFilterOptions}
+                    secondFilterTitle="Unidade de Origem"
+                    secondFilterValue={unitColumnFilter}
+                    onSecondFilterChange={setUnitColumnFilter}
+                    secondFilterOptions={[
+                      { value: 'TODOS', label: 'Todas as Unidades' },
+                      ...units.map(u => ({ value: u.id, label: u.nome })),
+                    ]}
                     searchValue={orderNumberFilter}
                     onSearchChange={setOrderNumberFilter}
                     searchPlaceholder="Filtrar nº do pedido..."
@@ -2101,47 +2109,26 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                     onSearchChange={setSearchTerm}
                   />
                 </th>
-                {!hideModalidade && (
-                  <th className="py-2 px-1.5">
-                    <ColumnFilterSortHeader
-                      label="Modalidade"
-                      sortValue={sortBy}
-                      onSortChange={(v) => setSortBy(v as PedidosSortBy)}
-                      sortOptions={[
-                        { value: 'MODALIDADE_ASC', label: 'Entrega primeiro', direction: 'asc' },
-                        { value: 'MODALIDADE_DESC', label: 'Retirada primeiro', direction: 'desc' },
-                      ]}
-                      filterTitle="Modalidade"
-                      filterValue={deliveryTypeFilter}
-                      onFilterChange={(v) => setDeliveryTypeFilter(v as 'TODOS' | 'DELIVERY' | 'RETIRADA')}
-                      filterOptions={[
-                        { value: 'TODOS', label: 'Todas' },
-                        { value: 'DELIVERY', label: 'Entrega (Delivery)' },
-                        { value: 'RETIRADA', label: 'Retirada em Loja' },
-                      ]}
-                    />
-                  </th>
-                )}
-                {!hideLojaOrigem && (
-                  <th className="py-2 px-1.5">
-                    <ColumnFilterSortHeader
-                      label="Loja Origem"
-                      sortValue={sortBy}
-                      onSortChange={(v) => setSortBy(v as PedidosSortBy)}
-                      sortOptions={[
-                        { value: 'LOJA_ASC', label: 'Loja (A-Z)', direction: 'asc' },
-                        { value: 'LOJA_DESC', label: 'Loja (Z-A)', direction: 'desc' },
-                      ]}
-                      filterTitle="Loja Origem"
-                      filterValue={unitColumnFilter}
-                      onFilterChange={setUnitColumnFilter}
-                      filterOptions={[
-                        { value: 'TODOS', label: 'Todas as Unidades' },
-                        ...units.map(u => ({ value: u.id, label: u.nome })),
-                      ]}
-                    />
-                  </th>
-                )}
+                <th className="py-2 px-1.5">
+                  <ColumnFilterSortHeader
+                    label={hideModalidade ? 'Destino' : 'Modalidade / Destino'}
+                    allowWrap
+                    sortValue={sortBy}
+                    onSortChange={(v) => setSortBy(v as PedidosSortBy)}
+                    sortOptions={[
+                      { value: 'MODALIDADE_ASC', label: 'Entrega primeiro', direction: 'asc' },
+                      { value: 'MODALIDADE_DESC', label: 'Retirada primeiro', direction: 'desc' },
+                    ]}
+                    filterTitle="Modalidade"
+                    filterValue={deliveryTypeFilter}
+                    onFilterChange={(v) => setDeliveryTypeFilter(v as 'TODOS' | 'DELIVERY' | 'RETIRADA')}
+                    filterOptions={[
+                      { value: 'TODOS', label: 'Todas' },
+                      { value: 'DELIVERY', label: 'Entrega (Delivery)' },
+                      { value: 'RETIRADA', label: 'Retirada em Loja' },
+                    ]}
+                  />
+                </th>
                 {!hidePagamento && (
                   <th className="py-2 px-1.5">
                     <ColumnFilterSortHeader
@@ -2230,19 +2217,21 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                         </tr>
                       )}
                       {expanded && group.orders.map(order => {
-                  const unitIndex = units.findIndex(u => u.id === order.unidadeOrigemId);
-                  const unit = unitIndex >= 0 ? units[unitIndex] : undefined;
-                  const unitTextColors = [
-                    'text-amber-700',
-                    'text-rose-700',
-                    'text-indigo-700',
-                    'text-emerald-700',
-                    'text-purple-700',
-                    'text-cyan-700',
-                    'text-orange-700',
-                    'text-teal-700'
-                  ];
-                  const unitColorClass = unitIndex >= 0 ? unitTextColors[unitIndex % unitTextColors.length] : 'text-slate-600';
+                  const originUnit = units.find(u => u.id === order.unidadeOrigemId);
+                  const originUnitName = originUnit?.nome || '—';
+                  const originUnitBadgeClass = getUnitColorScheme(
+                    order.unidadeOrigemId,
+                    units,
+                    originUnitName
+                  ).badge;
+                  const deliveryUnitId = resolveOrderBillingUnitId(order);
+                  const deliveryUnit = units.find(u => u.id === deliveryUnitId);
+                  const deliveryUnitName = deliveryUnit?.nome || originUnitName;
+                  const deliveryUnitBadgeClass = getUnitColorScheme(
+                    deliveryUnitId,
+                    units,
+                    deliveryUnitName
+                  ).badge;
 
                   const isRep = isReplenishmentOrder(order);
                   const isSelected = isModalOpen && editingOrder.id === order.id;
@@ -2322,6 +2311,14 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                                 {formatDateKeyBR(toLocalDateTimeInput(order.dataPedido).slice(0, 10))}
                               </div>
                             )}
+                            <div className="mt-1">
+                              <span
+                                title={`Unidade de Origem: ${originUnitName}`}
+                                className={`inline-block max-w-[130px] truncate px-2 py-0.5 rounded-full text-[10px] font-sans font-semibold border ${originUnitBadgeClass}`}
+                              >
+                                {originUnitName}
+                              </span>
+                            </div>
                             {isRep && (
                               <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-sky-600 text-white text-[9px] font-sans font-bold uppercase tracking-wider">
                                 Reposição
@@ -2397,23 +2394,39 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                           )}
                         </div>
                       </td>
-                      {!hideModalidade && (
                       <td className="py-2 px-1.5 whitespace-nowrap">
-                        <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold border ${
-                          order.tipoEntrega === 'DELIVERY'
-                            ? 'bg-blue-50 text-blue-700 border-blue-200'
-                            : 'bg-amber-50 text-amber-700 border-amber-200'
-                        }`}>
-                          {order.tipoEntrega === 'DELIVERY' ? <Truck className="w-3 h-3" /> : <Store className="w-3 h-3" />}
-                          {order.tipoEntrega === 'DELIVERY' ? 'Entrega' : 'Retirada'}
-                        </span>
+                        <div className="flex flex-col items-start gap-1">
+                          {!hideModalidade && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold border ${
+                                order.tipoEntrega === 'DELIVERY'
+                                  ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                  : 'bg-amber-50 text-amber-700 border-amber-200'
+                              }`}
+                            >
+                              {order.tipoEntrega === 'DELIVERY' ? (
+                                <Truck className="w-3 h-3" />
+                              ) : (
+                                <Store className="w-3 h-3" />
+                              )}
+                              {order.tipoEntrega === 'DELIVERY' ? 'Entrega' : 'Retirada'}
+                            </span>
+                          )}
+                          <span
+                            title={`Unidade de Entrega (${
+                              order.tipoEntrega === 'RETIRADA' ? 'Retirada' : 'Entrega'
+                            }): ${deliveryUnitName}`}
+                            className={`inline-flex items-center gap-1 max-w-[135px] px-2 py-0.5 rounded-full text-[10px] font-semibold border ${deliveryUnitBadgeClass}`}
+                          >
+                            {order.tipoEntrega === 'RETIRADA' ? (
+                              <Store className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <Truck className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                            )}
+                            <span className="truncate">{deliveryUnitName}</span>
+                          </span>
+                        </div>
                       </td>
-                      )}
-                      {!hideLojaOrigem && (
-                      <td className={`py-2 px-1.5 font-semibold text-[11px] max-w-[100px] truncate ${unitColorClass}`} title={unit?.nome || '-'}>
-                        {unit?.nome || '-'}
-                      </td>
-                      )}
                       {!hidePagamento && (
                       <td className="py-2 px-1.5 whitespace-nowrap">
                         {isRep ? (
@@ -2586,7 +2599,21 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                     {expanded && (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                       {group.orders.map(order => {
-                        const unit = units.find(u => u.id === order.unidadeOrigemId);
+                        const originUnit = units.find(u => u.id === order.unidadeOrigemId);
+                        const originUnitName = originUnit?.nome || '—';
+                        const originUnitBadgeClass = getUnitColorScheme(
+                          order.unidadeOrigemId,
+                          units,
+                          originUnitName
+                        ).badge;
+                        const deliveryUnitId = resolveOrderBillingUnitId(order);
+                        const deliveryUnit = units.find(u => u.id === deliveryUnitId);
+                        const deliveryUnitName = deliveryUnit?.nome || originUnitName;
+                        const deliveryUnitBadgeClass = getUnitColorScheme(
+                          deliveryUnitId,
+                          units,
+                          deliveryUnitName
+                        ).badge;
                         const isRep = isReplenishmentOrder(order);
                         const isSelected = isModalOpen && editingOrder.id === order.id;
                         const isOrderExpanded = expandedOrderIds.has(order.id);
@@ -2642,9 +2669,14 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                                     </span>
                                   )}
                                 </div>
-                                {!hideLojaOrigem && (
-                                  <span className="block text-[10px] text-slate-500">{unit?.nome || '-'}</span>
-                                )}
+                                <div className="mt-1">
+                                  <span
+                                    title={`Unidade de Origem: ${originUnitName}`}
+                                    className={`inline-block max-w-[140px] truncate px-2 py-0.5 rounded-full text-[10px] font-semibold border ${originUnitBadgeClass}`}
+                                  >
+                                    {originUnitName}
+                                  </span>
+                                </div>
                               </div>
                               {renderStatusControl(order)}
                               <span className="hidden print:inline-block text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
@@ -2670,16 +2702,31 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                               ) : (
                                 <div className="font-mono text-[11px] text-emerald-700">{order.clienteTelefone}</div>
                               )}
-                              <div className="text-[11px] text-slate-500">
-                                {formatDeliveryTimeRange(order.dataHoraEntrega, order.dataHoraEntregaFim, {
-                                  tipoEntrega: order.tipoEntrega,
-                                  turnoEntrega: order.tipoEntrega === 'DELIVERY' ? order.turnoEntrega : undefined
-                                })}
-                                {!hideModalidade && (
-                                  <>
-                                    {' '}• {order.tipoEntrega === 'DELIVERY' ? 'Entrega' : 'Retirada'}
-                                  </>
-                                )}
+                              <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5">
+                                <span>
+                                  {formatDeliveryTimeRange(order.dataHoraEntrega, order.dataHoraEntregaFim, {
+                                    tipoEntrega: order.tipoEntrega,
+                                    turnoEntrega: order.tipoEntrega === 'DELIVERY' ? order.turnoEntrega : undefined
+                                  })}
+                                  {!hideModalidade && (
+                                    <>
+                                      {' '}• {order.tipoEntrega === 'DELIVERY' ? 'Entrega' : 'Retirada'}
+                                    </>
+                                  )}
+                                </span>
+                                <span
+                                  title={`Unidade de Entrega (${
+                                    order.tipoEntrega === 'RETIRADA' ? 'Retirada' : 'Entrega'
+                                  }): ${deliveryUnitName}`}
+                                  className={`inline-flex items-center gap-1 max-w-[135px] px-2 py-0.5 rounded-full text-[10px] font-semibold border ${deliveryUnitBadgeClass}`}
+                                >
+                                  {order.tipoEntrega === 'RETIRADA' ? (
+                                    <Store className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                  ) : (
+                                    <Truck className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                  )}
+                                  <span className="truncate">{deliveryUnitName}</span>
+                                </span>
                               </div>
                             </div>
                             <div

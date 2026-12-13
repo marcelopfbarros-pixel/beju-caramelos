@@ -225,7 +225,7 @@ export const RightBar: React.FC<RightBarProps> = ({
   const scopedOrders = activeUnitId === 'all'
     ? orders
     : orders.filter(
-        o => o.unidadeOrigemId === activeUnitId || o.unidadeRetiradaId === activeUnitId
+        o => resolveOrderBillingUnitId(o) === activeUnitId
       );
 
   const activeFinancialChannels = useMemo(

@@ -65,6 +65,7 @@ import {
   getOrderBonifiedCommercialValue,
   isOrderPureBonified,
 } from '../utils/bonificacao';
+import { getUnitColorScheme } from '../utils/unitColors';
 import {
   AlertCircle,
   ArrowLeft,
@@ -88,7 +89,9 @@ import {
   Receipt,
   RotateCcw,
   Save,
+  Store,
   Trash2,
+  Truck,
   X,
 } from 'lucide-react';
 
@@ -262,23 +265,22 @@ const BILLING_REPORT_STATUS_LABELS: Record<BillingReportStatusFilter, string> = 
   NF_PENDENTE: 'NF a Emitir',
 };
 
-const STORE_BADGE_PALETTE = [
-  'bg-amber-100 text-amber-900 border-amber-300',
-  'bg-rose-100 text-rose-900 border-rose-300',
-  'bg-indigo-100 text-indigo-900 border-indigo-300',
-  'bg-emerald-100 text-emerald-900 border-emerald-300',
-  'bg-purple-100 text-purple-900 border-purple-300',
-  'bg-cyan-100 text-cyan-900 border-cyan-300',
-  'bg-orange-100 text-orange-900 border-orange-300',
-  'bg-teal-100 text-teal-900 border-teal-300',
-];
-
 function suggestChannelForOrder(
   order: Order,
   channels: FinancialPaymentChannel[]
 ): FinancialPaymentChannel | undefined {
+  const destUnitId = resolveOrderBillingUnitId(order);
   const active = channels.filter(c => c.ativo);
-  const pool = active.length > 0 ? active : channels;
+  const unitMatched = active.filter(c => c.unidadeDestinoId === destUnitId);
+  const unassigned = active.filter(c => !c.unidadeDestinoId);
+  const pool =
+    unitMatched.length > 0
+      ? unitMatched
+      : unassigned.length > 0
+      ? unassigned
+      : active.length > 0
+      ? active
+      : channels;
   if (pool.length === 0) return undefined;
 
   if (order.formaPagamento === 'pix') {
@@ -358,22 +360,42 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
   const inlineStatementDateRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const modalStatementDateRefs = useRef<Record<number, HTMLInputElement | null>>({});
 
+  const getDefaultChannelUnitId = () =>
+    activeUnitId !== 'all'
+      ? activeUnitId
+      : units.find(u => u.ativo)?.id || units[0]?.id || '';
+
   // Quick inline new channel inside conciliation modal
   const [showInlineNewChannel, setShowInlineNewChannel] = useState(false);
   const [inlineChannelTargetIdx, setInlineChannelTargetIdx] = useState<number>(0);
   const [inlineChannelName, setInlineChannelName] = useState('');
   const [inlineChannelCat, setInlineChannelCat] = useState<FinancialPaymentCategory>('OUTROS');
+  const [inlineChannelUnitId, setInlineChannelUnitId] = useState<string>(() =>
+    getDefaultChannelUnitId()
+  );
 
   // Modal de Meios de Pagamento
   const [isChannelsModalOpen, setIsChannelsModalOpen] = useState(false);
-  const [editingChannel, setEditingChannel] = useState<Partial<FinancialPaymentChannel>>({
+  const [channelModalUnitFilter, setChannelModalUnitFilter] = useState<string>('TODOS');
+  const [editingChannel, setEditingChannel] = useState<Partial<FinancialPaymentChannel>>(() => ({
     nome: '',
     categoria: 'OUTROS',
     exigeNfPadrao: true,
+    unidadeDestinoId: getDefaultChannelUnitId(),
     ativo: true,
     ordem: financialChannels.length + 1,
-  });
+  }));
   const [savingChannel, setSavingChannel] = useState(false);
+  const [pendingChannelUnitMismatch, setPendingChannelUnitMismatch] = useState<{
+    mode: 'inline' | 'modal';
+    order: Order;
+    record?: OrderFinancialRecord;
+    entryIdx: number;
+    channelIdOrName: string;
+    channelName: string;
+    channelUnitName: string;
+    orderDestUnitName: string;
+  } | null>(null);
 
   // Modal de Relatório Financeiro Padronizado (PDF / XLSX)
   const [isFinanceiroReportModalOpen, setIsFinanceiroReportModalOpen] = useState(false);
@@ -412,13 +434,28 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     };
   }, [billingPdfPreviewUrl]);
 
+  const closeChannelsModal = () => {
+    setIsChannelsModalOpen(false);
+    setChannelModalUnitFilter('TODOS');
+    setEditingChannel({
+      nome: '',
+      categoria: 'OUTROS',
+      exigeNfPadrao: true,
+      unidadeDestinoId: getDefaultChannelUnitId(),
+      ativo: true,
+      ordem: financialChannels.length + 1,
+    });
+  };
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (isBillingReportModalOpen) {
+        if (pendingChannelUnitMismatch) {
+          setPendingChannelUnitMismatch(null);
+        } else if (isBillingReportModalOpen) {
           closeBillingReportModal();
         } else if (isChannelsModalOpen) {
-          setIsChannelsModalOpen(false);
+          closeChannelsModal();
         } else if (isModalOpen) {
           setIsModalOpen(false);
         }
@@ -426,7 +463,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isModalOpen, isChannelsModalOpen, isBillingReportModalOpen]);
+  }, [isModalOpen, isChannelsModalOpen, isBillingReportModalOpen, pendingChannelUnitMismatch]);
 
   const unitMap = useMemo(() => new Map(units.map(u => [u.id, u])), [units]);
   const productMap = useMemo(() => new Map(products.map(p => [p.id, p])), [products]);
@@ -486,8 +523,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       if (!isOrderEligibleForFinancial(order)) return false;
       const matchesUnit =
         activeUnitId === 'all' ||
-        order.unidadeOrigemId === activeUnitId ||
-        order.unidadeRetiradaId === activeUnitId;
+        resolveOrderBillingUnitId(order) === activeUnitId;
       if (!matchesUnit) return false;
 
       if (orderDateFilter !== 'TODOS' && !matchesDatePeriod(order.dataPedido, orderDateFilter)) {
@@ -1055,7 +1091,22 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     return currentNf;
   };
 
-  const handleInlineChannelChange = (
+  const checkChannelUnitMismatch = (order: Order, channelIdOrName: string) => {
+    if (!channelIdOrName) return null;
+    const ch =
+      channelById.get(channelIdOrName) ||
+      channelByName.get(channelIdOrName.toLowerCase());
+    if (!ch?.unidadeDestinoId) return null;
+    const orderDestUnitId = resolveOrderBillingUnitId(order);
+    if (ch.unidadeDestinoId === orderDestUnitId) return null;
+    return {
+      channelName: ch.nome,
+      channelUnitName: unitMap.get(ch.unidadeDestinoId)?.nome || 'Outra unidade',
+      orderDestUnitName: unitMap.get(orderDestUnitId)?.nome || 'Unidade do pedido',
+    };
+  };
+
+  const applyInlineChannelChange = (
     order: Order,
     record: OrderFinancialRecord | undefined,
     entryIdx: number,
@@ -1093,6 +1144,28 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       nfStatus: nextNfStatus,
       nfDataEmissao: nextNfStatus === 'EMITIDA' ? record?.nfDataEmissao : '',
     });
+  };
+
+  const handleInlineChannelChange = (
+    order: Order,
+    record: OrderFinancialRecord | undefined,
+    entryIdx: number,
+    channelIdOrName: string
+  ) => {
+    if (getEffectiveReconciliationStatus(order, record) === 'CONCILIADO') return;
+    const mismatch = checkChannelUnitMismatch(order, channelIdOrName);
+    if (mismatch) {
+      setPendingChannelUnitMismatch({
+        mode: 'inline',
+        order,
+        record,
+        entryIdx,
+        channelIdOrName,
+        ...mismatch,
+      });
+      return;
+    }
+    applyInlineChannelChange(order, record, entryIdx, channelIdOrName);
   };
 
   const handleInlineDateChange = (
@@ -1437,7 +1510,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     }
   };
 
-  const handleSelectChannelForEntry = (idx: number, channelIdOrName: string) => {
+  const applyModalChannelSelection = (idx: number, channelIdOrName: string) => {
     const ch =
       channelById.get(channelIdOrName) ||
       channelByName.get(channelIdOrName.toLowerCase());
@@ -1450,6 +1523,23 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       i === idx ? { ...entry, ...patch } : entry
     );
     applyDraftEntriesWithNfSync(nextEntries);
+  };
+
+  const handleSelectChannelForEntry = (idx: number, channelIdOrName: string) => {
+    if (editingOrder) {
+      const mismatch = checkChannelUnitMismatch(editingOrder, channelIdOrName);
+      if (mismatch) {
+        setPendingChannelUnitMismatch({
+          mode: 'modal',
+          order: editingOrder,
+          entryIdx: idx,
+          channelIdOrName,
+          ...mismatch,
+        });
+        return;
+      }
+    }
+    applyModalChannelSelection(idx, channelIdOrName);
   };
 
   const handleAddEntry = () => {
@@ -1474,21 +1564,28 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
   };
 
   const handleCreateInlineChannel = async () => {
+    if (savingChannel) return;
     const trimmed = inlineChannelName.trim();
     if (!trimmed) return;
+    const unidadeDestinoId = inlineChannelUnitId.trim();
+    if (!unidadeDestinoId) {
+      alert('Selecione a Unidade de Destino do novo meio de pagamento.');
+      return;
+    }
     const isBonificado = inlineChannelCat === 'BONIFICADO';
     const newChannel: FinancialPaymentChannel = {
       id: `fin-ch-${Date.now()}`,
       nome: trimmed,
       categoria: inlineChannelCat,
       exigeNfPadrao: !isBonificado,
+      unidadeDestinoId,
       ativo: true,
       ordem: financialChannels.length + 1,
     };
     setSavingChannel(true);
     try {
       const saved = (await onSaveFinancialChannel(newChannel)) || newChannel;
-      handleSelectChannelForEntry(inlineChannelTargetIdx, saved.id || saved.nome);
+      applyModalChannelSelection(inlineChannelTargetIdx, saved.id || saved.nome);
       setShowInlineNewChannel(false);
       setInlineChannelName('');
     } finally {
@@ -1498,7 +1595,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
 
   const handleSaveRecord = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingOrder) return;
+    if (!editingOrder || savingRecord) return;
 
     const normalizedEntries = draftEntries.map(ent => ({
       ...ent,
@@ -1591,9 +1688,15 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
 
   const handleSaveChannelForm = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingChannel) return;
     const nome = (editingChannel.nome || '').trim();
     if (!nome) {
       alert('Informe o nome da forma de pagamento.');
+      return;
+    }
+    const unidadeDestinoId = (editingChannel.unidadeDestinoId || '').trim();
+    if (!unidadeDestinoId) {
+      alert('Selecione a Unidade de Destino do meio de pagamento.');
       return;
     }
     setSavingChannel(true);
@@ -1603,6 +1706,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         nome,
         categoria: (editingChannel.categoria || 'OUTROS') as FinancialPaymentCategory,
         exigeNfPadrao: editingChannel.exigeNfPadrao !== false,
+        unidadeDestinoId,
         ativo: editingChannel.ativo !== false,
         ordem: Number(editingChannel.ordem ?? financialChannels.length + 1),
       });
@@ -1610,6 +1714,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         nome: '',
         categoria: 'OUTROS',
         exigeNfPadrao: true,
+        unidadeDestinoId: getDefaultChannelUnitId(),
         ativo: true,
         ordem: financialChannels.length + 2,
       });
@@ -2223,27 +2328,26 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     </div>
   );
 
-  const getUnitBadgeClasses = (unidadeId: string, unitName: string): string => {
-    let idx = units.findIndex(u => u.id === unidadeId);
-    if (idx < 0) {
-      idx = Array.from(unitName).reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
-    }
-    return STORE_BADGE_PALETTE[idx % STORE_BADGE_PALETTE.length];
-  };
+  const getUnitBadgeClasses = (unidadeId: string, unitName: string): string =>
+    getUnitColorScheme(unidadeId, units, unitName).badge;
 
   const renderUnitBadge = (
     unidadeId: string,
     unitName: string,
-    maxWidthClass = 'max-w-[95px]'
+    maxWidthClass = 'max-w-[95px]',
+    tooltip?: string,
+    icon?: 'truck' | 'store'
   ) => (
     <span
-      className={`inline-block ${maxWidthClass} truncate px-2 py-0.5 rounded-full text-[10px] font-semibold border ${getUnitBadgeClasses(
+      className={`inline-flex items-center gap-1 ${maxWidthClass} px-2 py-0.5 rounded-full text-[10px] font-semibold border ${getUnitBadgeClasses(
         unidadeId,
         unitName
       )}`}
-      title={unitName}
+      title={tooltip || unitName}
     >
-      {unitName}
+      {icon === 'truck' && <Truck className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />}
+      {icon === 'store' && <Store className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />}
+      <span className="truncate">{unitName}</span>
     </span>
   );
 
@@ -2258,6 +2362,105 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       >
         {label}
       </span>
+    );
+  };
+
+  const getPaymentChannelUnitsForEntries = (
+    entries: OrderFinancialPaymentEntry[]
+  ): Array<{ id: string; nome: string }> => {
+    const seen = new Set<string>();
+    const result: Array<{ id: string; nome: string }> = [];
+    for (const ent of entries) {
+      const ch =
+        (ent.meioPagamentoId ? channelById.get(ent.meioPagamentoId) : undefined) ||
+        (ent.meioPagamentoNome ? channelByName.get(ent.meioPagamentoNome.toLowerCase()) : undefined);
+      const unitId = ch?.unidadeDestinoId;
+      if (!unitId || seen.has(unitId)) continue;
+      seen.add(unitId);
+      result.push({
+        id: unitId,
+        nome: unitMap.get(unitId)?.nome || 'Unidade',
+      });
+    }
+    return result;
+  };
+
+  const renderChannelSelectOptions = (
+    order: Order,
+    entry: OrderFinancialPaymentEntry,
+    inactiveSuffix = ''
+  ) => {
+    const orderDestUnitId = resolveOrderBillingUnitId(order);
+    const orderDestUnitName = unitMap.get(orderDestUnitId)?.nome || 'Unidade do pedido';
+    const matchingChannels = activeChannels.filter(
+      ch => ch.unidadeDestinoId === orderDestUnitId || !ch.unidadeDestinoId
+    );
+    const otherUnitChannels = activeChannels.filter(
+      ch => Boolean(ch.unidadeDestinoId && ch.unidadeDestinoId !== orderDestUnitId)
+    );
+    const hasLegacySelected =
+      Boolean(entry.meioPagamentoNome) &&
+      !activeChannels.some(
+        c =>
+          c.id === entry.meioPagamentoId ||
+          c.nome.toLowerCase() === entry.meioPagamentoNome.toLowerCase()
+      );
+
+    return (
+      <>
+        {otherUnitChannels.length > 0 ? (
+          <>
+            {matchingChannels.length > 0 && (
+              <optgroup label={`Unidade de destino (${orderDestUnitName})`}>
+                {matchingChannels.map(ch => (
+                  <option
+                    key={ch.id}
+                    value={ch.id}
+                    className={getStatementChannelTextColorClass(ch, ch.nome)}
+                  >
+                    {ch.nome}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            <optgroup label="Outras unidades (alerta ao selecionar)">
+              {otherUnitChannels.map(ch => {
+                const chUnitName =
+                  (ch.unidadeDestinoId && unitMap.get(ch.unidadeDestinoId)?.nome) ||
+                  'Outra unidade';
+                return (
+                  <option
+                    key={ch.id}
+                    value={ch.id}
+                    className={getStatementChannelTextColorClass(ch, ch.nome)}
+                  >
+                    {ch.nome} ({chUnitName})
+                  </option>
+                );
+              })}
+            </optgroup>
+          </>
+        ) : (
+          activeChannels.map(ch => (
+            <option
+              key={ch.id}
+              value={ch.id}
+              className={getStatementChannelTextColorClass(ch, ch.nome)}
+            >
+              {ch.nome}
+            </option>
+          ))
+        )}
+        {hasLegacySelected && (
+          <option
+            value={entry.meioPagamentoNome}
+            className={getStatementChannelTextColorClass(undefined, entry.meioPagamentoNome)}
+          >
+            {entry.meioPagamentoNome}
+            {inactiveSuffix}
+          </option>
+        )}
+      </>
     );
   };
 
@@ -2366,6 +2569,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       {activeModuleTab === 'conciliacao' ? (
         <ConciliacaoTab
           orders={orders}
+          units={units}
           financialChannels={financialChannels}
           financialRecords={financialRecords}
           userProfile={userProfile}
@@ -2433,7 +2637,15 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
 
           <button
             type="button"
-            onClick={() => setIsChannelsModalOpen(true)}
+            onClick={() => {
+              if (!editingChannel.id && !editingChannel.unidadeDestinoId) {
+                setEditingChannel(prev => ({
+                  ...prev,
+                  unidadeDestinoId: getDefaultChannelUnitId(),
+                }));
+              }
+              setIsChannelsModalOpen(true);
+            }}
             title="Gerenciar Meios de Pagamento"
             aria-label="Gerenciar Meios de Pagamento"
             className="flex items-center justify-center h-8 w-8 p-0 text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors shadow-2xs cursor-pointer"
@@ -2691,6 +2903,8 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                           const isSaving = savingInlineOrderId === order.id;
                           const isOrderExpanded = expandedOrderIds.has(order.id);
                           const unitName = unitMap.get(order.unidadeOrigemId)?.nome || '—';
+                          const deliveryUnitId = resolveOrderBillingUnitId(order);
+                          const deliveryUnitName = unitMap.get(deliveryUnitId)?.nome || unitName;
                           const {
                             entries,
                             draftTotals,
@@ -2698,6 +2912,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                             saldoDevedor,
                             displayConciliated,
                           } = getOrderRowMetrics(order, record);
+                          const paymentChannelUnits = getPaymentChannelUnitsForEntries(entries);
 
                           return (
                             <div
@@ -2757,8 +2972,23 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                 </div>
 
                                 <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                                  {!hideUnidadeCol && renderUnitBadge(order.unidadeOrigemId, unitName, 'max-w-[110px]')}
+                                  {!hideUnidadeCol &&
+                                    renderUnitBadge(
+                                      order.unidadeOrigemId,
+                                      unitName,
+                                      'max-w-[115px]',
+                                      `Origem: ${unitName}`
+                                    )}
                                   {renderOrderPaymentMethodBadge(order)}
+                                  {renderUnitBadge(
+                                    deliveryUnitId,
+                                    deliveryUnitName,
+                                    'max-w-[125px]',
+                                    `Unidade de Entrega (${
+                                      order.tipoEntrega === 'RETIRADA' ? 'Retirada' : 'Entrega'
+                                    }): ${deliveryUnitName}`,
+                                    order.tipoEntrega === 'RETIRADA' ? 'store' : 'truck'
+                                  )}
                                   <span
                                     className={`px-2 py-0.5 rounded-full font-semibold border ${RECONCILIATION_STATUS_BADGES[recStatus]}`}
                                   >
@@ -2949,9 +3179,9 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                     nfStatus === 'EMITIDA'
                                   )}
                                 </div>
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="text-[10px] font-mono font-bold uppercase text-slate-500">
-                                    NF
+                                    NF / Unidade
                                   </span>
                                   {renderInvoiceToggle(
                                     order,
@@ -2960,6 +3190,16 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                     isSaving,
                                     recStatus === 'CONCILIADO' && saldoDevedor <= 0.009
                                   )}
+                                  {paymentChannelUnits.map(pu => (
+                                    <React.Fragment key={pu.id}>
+                                      {renderUnitBadge(
+                                        pu.id,
+                                        pu.nome,
+                                        'max-w-[115px]',
+                                        `Unidade do meio de pagamento: ${pu.nome}`
+                                      )}
+                                    </React.Fragment>
+                                  ))}
                                 </div>
                               </div>
                             </div>
@@ -3023,7 +3263,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                 </th>
                 <th className="py-2 px-1.5 font-semibold leading-tight">
                   <ColumnFilterSortHeader
-                    label={hideUnidadeCol ? 'Cliente / Entrega' : 'Cliente / Entrega / Unidade'}
+                    label={hideUnidadeCol ? 'Cliente / Entrega' : 'Cliente / Entrega / Origem'}
                     allowWrap
                     sortValue={sortBy}
                     onSortChange={v => setSortBy(v as FinancialSortBy)}
@@ -3038,7 +3278,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                 </th>
                 <th className="py-2 px-1.5 font-semibold leading-tight">
                   <ColumnFilterSortHeader
-                    label="Forma / Pagamento"
+                    label="Forma / Pagamento / Destino"
                     allowWrap
                     sortValue={sortBy}
                     onSortChange={v => setSortBy(v as FinancialSortBy)}
@@ -3052,7 +3292,12 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                     filterOptions={[
                       { value: 'TODOS', label: 'Todos os Meios' },
                       { value: 'SEM_MEIO', label: 'Sem Meio Definido' },
-                      ...financialChannels.map(ch => ({ value: ch.id, label: ch.nome })),
+                      ...financialChannels.map(ch => ({
+                        value: ch.id,
+                        label: ch.unidadeDestinoId
+                          ? `${ch.nome} (${unitMap.get(ch.unidadeDestinoId)?.nome || 'Unidade'})`
+                          : ch.nome,
+                      })),
                     ]}
                   />
                 </th>
@@ -3116,7 +3361,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                 </th>
                 <th className="py-2 px-1 font-semibold text-center leading-tight">
                   <ColumnFilterSortHeader
-                    label="Nota Fiscal"
+                    label="NF / Unidade"
                     align="center"
                     allowWrap
                     sortValue={sortBy}
@@ -3208,6 +3453,8 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                           const isSaving = savingInlineOrderId === order.id;
                           const isOrderExpanded = expandedOrderIds.has(order.id);
                           const unitName = unitMap.get(order.unidadeOrigemId)?.nome || '—';
+                          const deliveryUnitId = resolveOrderBillingUnitId(order);
+                          const deliveryUnitName = unitMap.get(deliveryUnitId)?.nome || unitName;
                           const deliveryTimeText = formatDeliveryTimeRange(
                             order.dataHoraEntrega,
                             order.dataHoraEntregaFim,
@@ -3223,6 +3470,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                             entriesTotal,
                             saldoDevedor,
                           } = getOrderRowMetrics(order, record);
+                          const paymentChannelUnits = getPaymentChannelUnitsForEntries(entries);
                           const rowCount = entries.length;
 
                           const rowBgClass = isSelected
@@ -3335,7 +3583,8 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                               {renderUnitBadge(
                                                 order.unidadeOrigemId,
                                                 unitName,
-                                                'max-w-full'
+                                                'max-w-full',
+                                                `Unidade de Origem: ${unitName}`
                                               )}
                                             </div>
                                           )}
@@ -3344,6 +3593,17 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                           <div className="flex flex-col items-start gap-1">
                                             {renderOrderPaymentMethodBadge(order)}
                                             {renderOrderPaymentStatusBadge(order, payStatus)}
+                                            {renderUnitBadge(
+                                              deliveryUnitId,
+                                              deliveryUnitName,
+                                              'max-w-[130px]',
+                                              `Unidade de Entrega (${
+                                                order.tipoEntrega === 'RETIRADA'
+                                                  ? 'Retirada'
+                                                  : 'Entrega'
+                                              }): ${deliveryUnitName}`,
+                                              order.tipoEntrega === 'RETIRADA' ? 'store' : 'truck'
+                                            )}
                                           </div>
                                           {payStatus === 'SINAL' && (
                                             <div className="text-[10px] font-mono text-sky-700 mt-0.5 whitespace-nowrap">
@@ -3514,35 +3774,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                             <option value="" className="text-slate-500">
                                               Meio...
                                             </option>
-                                            {activeChannels.map(ch => (
-                                              <option
-                                                key={ch.id}
-                                                value={ch.id}
-                                                className={getStatementChannelTextColorClass(
-                                                  ch,
-                                                  ch.nome
-                                                )}
-                                              >
-                                                {ch.nome}
-                                              </option>
-                                            ))}
-                                            {entry.meioPagamentoNome &&
-                                              !activeChannels.some(
-                                                c =>
-                                                  c.id === entry.meioPagamentoId ||
-                                                  c.nome.toLowerCase() ===
-                                                    entry.meioPagamentoNome.toLowerCase()
-                                              ) && (
-                                                <option
-                                                  value={entry.meioPagamentoNome}
-                                                  className={getStatementChannelTextColorClass(
-                                                    undefined,
-                                                    entry.meioPagamentoNome
-                                                  )}
-                                                >
-                                                  {entry.meioPagamentoNome}
-                                                </option>
-                                              )}
+                                            {renderChannelSelectOptions(order, entry)}
                                           </select>
                                           {entries.length > 1 && (
                                             <button
@@ -3606,15 +3838,36 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                           className="py-2 px-1 align-middle text-center text-[11px] whitespace-nowrap"
                                           onClick={e => e.stopPropagation()}
                                         >
-                                          {renderInvoiceToggle(
-                                            order,
-                                            record,
-                                            nfStatus,
-                                            isSaving,
-                                            isConciliated && saldoDevedor <= 0.009
-                                          )}
+                                          <div className="inline-flex flex-col items-center gap-1">
+                                            {renderInvoiceToggle(
+                                              order,
+                                              record,
+                                              nfStatus,
+                                              isSaving,
+                                              isConciliated && saldoDevedor <= 0.009
+                                            )}
+                                            {paymentChannelUnits.length > 0 && (
+                                              <div className="flex flex-col items-center gap-0.5 print:hidden">
+                                                {paymentChannelUnits.map(pu => (
+                                                  <React.Fragment key={pu.id}>
+                                                    {renderUnitBadge(
+                                                      pu.id,
+                                                      pu.nome,
+                                                      'max-w-[115px]',
+                                                      `Unidade do meio de pagamento: ${pu.nome}`
+                                                    )}
+                                                  </React.Fragment>
+                                                ))}
+                                              </div>
+                                            )}
+                                          </div>
                                           <span className="hidden print:inline font-semibold text-xs">
                                             {INVOICE_STATUS_LABELS[nfStatus]}
+                                            {paymentChannelUnits.length > 0
+                                              ? ` (${paymentChannelUnits
+                                                  .map(pu => pu.nome)
+                                                  .join(', ')})`
+                                              : ''}
                                           </span>
                                         </td>
                                       </>
@@ -3835,6 +4088,11 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                               disabled={draftConciliated}
                               onClick={() => {
                                 setInlineChannelTargetIdx(idx);
+                                setInlineChannelUnitId(
+                                  editingOrder
+                                    ? resolveOrderBillingUnitId(editingOrder)
+                                    : getDefaultChannelUnitId()
+                                );
                                 setShowInlineNewChannel(prev => !prev);
                               }}
                               className="text-[10px] font-bold text-brand-700 hover:underline cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:no-underline"
@@ -3854,31 +4112,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                             <option value="" className="text-slate-500">
                               Selecione...
                             </option>
-                            {activeChannels.map(ch => (
-                              <option
-                                key={ch.id}
-                                value={ch.id}
-                                className={getStatementChannelTextColorClass(ch, ch.nome)}
-                              >
-                                {ch.nome}
-                              </option>
-                            ))}
-                            {entry.meioPagamentoNome &&
-                              !activeChannels.some(
-                                c =>
-                                  c.id === entry.meioPagamentoId ||
-                                  c.nome.toLowerCase() === entry.meioPagamentoNome.toLowerCase()
-                              ) && (
-                                <option
-                                  value={entry.meioPagamentoNome}
-                                  className={getStatementChannelTextColorClass(
-                                    undefined,
-                                    entry.meioPagamentoNome
-                                  )}
-                                >
-                                  {entry.meioPagamentoNome} (Inativo/Histórico)
-                                </option>
-                              )}
+                            {renderChannelSelectOptions(editingOrder, entry, ' (Inativo/Histórico)')}
                           </select>
                         </div>
 
@@ -3951,25 +4185,59 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                             <label className="text-[10px] font-bold text-blue-900 block mb-0.5">
                               Categoria
                             </label>
-                            <select
-                              value={inlineChannelCat}
-                              onChange={e =>
-                                setInlineChannelCat(e.target.value as FinancialPaymentCategory)
-                              }
-                              className="bg-white border border-blue-300 rounded-md px-2 py-1 text-xs"
-                            >
-                              {Object.entries(FINANCIAL_CATEGORY_LABELS).map(([k, label]) => (
-                                <option key={k} value={k}>
-                                  {label}
-                                </option>
-                              ))}
-                            </select>
+                            <div className="relative">
+                              <select
+                                value={inlineChannelCat}
+                                onChange={e =>
+                                  setInlineChannelCat(e.target.value as FinancialPaymentCategory)
+                                }
+                                className="h-8 appearance-none bg-white border border-blue-300 rounded-md pl-2 pr-7 text-xs cursor-pointer"
+                              >
+                                {Object.entries(FINANCIAL_CATEGORY_LABELS).map(([k, label]) => (
+                                  <option key={k} value={k}>
+                                    {label}
+                                  </option>
+                                ))}
+                              </select>
+                              <ChevronDown
+                                className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2"
+                                aria-hidden="true"
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-blue-900 block mb-0.5">
+                              Unidade de Destino
+                            </label>
+                            <div className="relative">
+                              <select
+                                value={inlineChannelUnitId}
+                                onChange={e => setInlineChannelUnitId(e.target.value)}
+                                aria-label="Unidade de Destino do novo meio"
+                                className="h-8 appearance-none bg-white border border-blue-300 rounded-md pl-2 pr-7 text-xs cursor-pointer"
+                              >
+                                <option value="">Selecione...</option>
+                                {units
+                                  .filter(u => u.ativo)
+                                  .map(u => (
+                                    <option key={u.id} value={u.id}>
+                                      {u.nome}
+                                    </option>
+                                  ))}
+                              </select>
+                              <ChevronDown
+                                className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2"
+                                aria-hidden="true"
+                              />
+                            </div>
                           </div>
                           <button
                             type="button"
-                            disabled={savingChannel || !inlineChannelName.trim()}
+                            disabled={
+                              savingChannel || !inlineChannelName.trim() || !inlineChannelUnitId
+                            }
                             onClick={handleCreateInlineChannel}
-                            className="px-2.5 py-1 rounded-md bg-brand-600 hover:bg-brand-700 disabled:bg-slate-300 text-white text-[11px] font-bold cursor-pointer"
+                            className="px-2.5 py-1 h-8 rounded-md bg-brand-600 hover:bg-brand-700 disabled:bg-slate-300 text-white text-[11px] font-bold cursor-pointer"
                           >
                             Criar e Usar
                           </button>
@@ -4273,43 +4541,112 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       )}
 
       {/* Modal de Gestão de Meios de Pagamento */}
-      {isChannelsModalOpen && (
+      {isChannelsModalOpen && (() => {
+        const sortedChannels = [...financialChannels].sort(
+          (a, b) => (a.ordem ?? 0) - (b.ordem ?? 0) || a.nome.localeCompare(b.nome, 'pt-BR')
+        );
+        const unassignedChannels = sortedChannels.filter(ch => !ch.unidadeDestinoId);
+        const activeModalUnits = [...units]
+          .filter(
+            u =>
+              u.ativo ||
+              sortedChannels.some(ch => ch.unidadeDestinoId === u.id)
+          )
+          .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+        const filteredChannels = sortedChannels.filter(ch => {
+          if (channelModalUnitFilter === 'TODOS') return true;
+          if (channelModalUnitFilter === 'SEM_UNIDADE') return !ch.unidadeDestinoId;
+          return ch.unidadeDestinoId === channelModalUnitFilter;
+        });
+        const showUnassignedGroup =
+          (channelModalUnitFilter === 'TODOS' || channelModalUnitFilter === 'SEM_UNIDADE') &&
+          unassignedChannels.length > 0;
+        const unitGroups = activeModalUnits
+          .filter(
+            u => channelModalUnitFilter === 'TODOS' || channelModalUnitFilter === u.id
+          )
+          .map(u => ({
+            unit: u,
+            items: filteredChannels.filter(ch => ch.unidadeDestinoId === u.id),
+          }))
+          .filter(g => g.items.length > 0);
+        const isEditingExisting = Boolean(editingChannel.id);
+
+        return (
         <div
-          onClick={() => setIsChannelsModalOpen(false)}
+          onClick={closeChannelsModal}
           className="fixed inset-0 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center z-[60] p-2 sm:p-4"
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="bg-white rounded-xl sm:rounded-2xl shadow-2xl w-full max-w-lg max-h-[92dvh] flex flex-col overflow-hidden border border-slate-200"
+            className="bg-white rounded-xl sm:rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden border border-slate-200"
           >
-            <div className="px-3.5 py-2.5 sm:px-6 sm:py-4 bg-[#f8f9ff] border-b border-slate-200 flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2">
-                <CreditCard className="w-4 h-4 text-brand-600" />
-                <h3 className="text-sm font-bold text-slate-900">
-                  Meios de Pagamento (Financeiro)
-                </h3>
+            <div className="px-4 py-3 sm:px-6 sm:py-4 bg-[#f8f9ff] border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-brand-100 text-brand-700 flex items-center justify-center shrink-0">
+                  <CreditCard className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 leading-tight">
+                    Meios de Pagamento (Financeiro)
+                  </h3>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    Associe cada meio à unidade de destino e defina a regra padrão de NF.
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
-                onClick={() => setIsChannelsModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
+                onClick={closeChannelsModal}
+                className="text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-lg p-1.5 cursor-pointer transition-colors"
                 aria-label="Fechar meios de pagamento"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-3 sm:p-5 space-y-4 text-xs overflow-y-auto">
+            <div className="p-3.5 sm:p-5 space-y-4 text-xs overflow-y-auto">
               <form
                 onSubmit={handleSaveChannelForm}
-                className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5"
+                className={`rounded-xl border p-3.5 space-y-3 transition-colors ${
+                  isEditingExisting
+                    ? 'bg-brand-50/50 border-brand-300 ring-1 ring-brand-200'
+                    : 'bg-slate-50/80 border-slate-200'
+                }`}
               >
-                <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-600 block">
-                  {editingChannel.id ? 'Editar Meio de Pagamento' : 'Nova Forma de Pagamento'}
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <div>
-                    <label className="font-semibold text-slate-700 block mb-0.5">Nome *</label>
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-[11px] font-mono font-bold uppercase tracking-wider ${
+                      isEditingExisting ? 'text-brand-800' : 'text-slate-600'
+                    }`}
+                  >
+                    {isEditingExisting
+                      ? `Editando: ${editingChannel.nome || 'Meio de Pagamento'}`
+                      : 'Novo Meio de Pagamento'}
+                  </span>
+                  {isEditingExisting && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingChannel({
+                          nome: '',
+                          categoria: 'OUTROS',
+                          exigeNfPadrao: true,
+                          unidadeDestinoId: getDefaultChannelUnitId(),
+                          ativo: true,
+                          ordem: financialChannels.length + 1,
+                        })
+                      }
+                      className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
+                    >
+                      Cancelar edição
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                  <div className="sm:col-span-5">
+                    <label className="font-semibold text-slate-700 block mb-1">Nome *</label>
                     <input
                       type="text"
                       required
@@ -4317,30 +4654,70 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                       onChange={e =>
                         setEditingChannel({ ...editingChannel, nome: e.target.value })
                       }
-                      placeholder="Ex: PixC6, Sumup, Link Pagamento..."
-                      className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 text-xs"
+                      placeholder="Ex: PixC6, Sumup, Rede..."
+                      className="w-full h-9 bg-white border border-slate-300 focus:border-brand-500 rounded-lg px-2.5 text-xs outline-none"
                     />
                   </div>
-                  <div>
-                    <label className="font-semibold text-slate-700 block mb-0.5">Categoria</label>
-                    <select
-                      value={editingChannel.categoria || 'OUTROS'}
-                      onChange={e => {
-                        const cat = e.target.value as FinancialPaymentCategory;
-                        setEditingChannel({
-                          ...editingChannel,
-                          categoria: cat,
-                          exigeNfPadrao: cat === 'BONIFICADO' ? false : editingChannel.exigeNfPadrao,
-                        });
-                      }}
-                      className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 text-xs"
-                    >
-                      {Object.entries(FINANCIAL_CATEGORY_LABELS).map(([k, label]) => (
-                        <option key={k} value={k}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
+                  <div className="sm:col-span-4">
+                    <label className="font-semibold text-slate-700 block mb-1">
+                      Unidade de Destino *
+                    </label>
+                    <div className="relative">
+                      <select
+                        required
+                        value={editingChannel.unidadeDestinoId || ''}
+                        onChange={e =>
+                          setEditingChannel({
+                            ...editingChannel,
+                            unidadeDestinoId: e.target.value || undefined,
+                          })
+                        }
+                        aria-label="Unidade de Destino do meio de pagamento"
+                        className="w-full h-9 appearance-none bg-white border border-slate-300 focus:border-brand-500 rounded-lg pl-2.5 pr-8 text-xs font-medium outline-none cursor-pointer"
+                      >
+                        <option value="">Selecione...</option>
+                        {units
+                          .filter(u => u.ativo || u.id === editingChannel.unidadeDestinoId)
+                          .map(u => (
+                            <option key={u.id} value={u.id}>
+                              {u.nome}
+                            </option>
+                          ))}
+                      </select>
+                      <ChevronDown
+                        className="w-4 h-4 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="font-semibold text-slate-700 block mb-1">Categoria</label>
+                    <div className="relative">
+                      <select
+                        value={editingChannel.categoria || 'OUTROS'}
+                        onChange={e => {
+                          const cat = e.target.value as FinancialPaymentCategory;
+                          setEditingChannel({
+                            ...editingChannel,
+                            categoria: cat,
+                            exigeNfPadrao:
+                              cat === 'BONIFICADO' ? false : editingChannel.exigeNfPadrao,
+                          });
+                        }}
+                        aria-label="Categoria do meio de pagamento"
+                        className="w-full h-9 appearance-none bg-white border border-slate-300 focus:border-brand-500 rounded-lg pl-2.5 pr-8 text-xs font-medium outline-none cursor-pointer"
+                      >
+                        {Object.entries(FINANCIAL_CATEGORY_LABELS).map(([k, label]) => (
+                          <option key={k} value={k}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown
+                        className="w-4 h-4 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+                        aria-hidden="true"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -4358,133 +4735,374 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                       className="rounded border-slate-300 text-brand-600"
                     />
                     <span>Exige emissão de NF por padrão</span>
+                    {editingChannel.exigeNfPadrao === false && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 text-[9px] font-semibold">
+                        NF Dispensada
+                      </span>
+                    )}
                   </label>
 
-                  <div className="flex items-center gap-1.5">
-                    {editingChannel.id && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setEditingChannel({
-                            nome: '',
-                            categoria: 'OUTROS',
-                            exigeNfPadrao: true,
-                            ativo: true,
-                            ordem: financialChannels.length + 1,
-                          })
-                        }
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold cursor-pointer"
-                      >
-                        Cancelar edição
-                      </button>
-                    )}
-                    <button
-                      type="submit"
-                      disabled={savingChannel}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:bg-slate-300 text-white font-bold cursor-pointer"
-                    >
+                  <button
+                    type="submit"
+                    disabled={savingChannel}
+                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:bg-slate-300 text-white font-bold cursor-pointer shadow-xs transition-colors"
+                  >
+                    {isEditingExisting ? (
+                      <Save className="w-3.5 h-3.5" />
+                    ) : (
                       <Plus className="w-3.5 h-3.5" />
-                      <span>
-                        {savingChannel
-                          ? 'Salvando...'
-                          : editingChannel.id
-                          ? 'Atualizar'
-                          : 'Adicionar'}
-                      </span>
-                    </button>
-                  </div>
+                    )}
+                    <span>
+                      {savingChannel
+                        ? 'Salvando...'
+                        : isEditingExisting
+                        ? 'Salvar alterações'
+                        : 'Adicionar meio'}
+                    </span>
+                  </button>
                 </div>
               </form>
 
-              <div className="space-y-1.5">
-                <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-500 block">
-                  Meios Cadastrados ({financialChannels.length})
-                </span>
-                <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">
-                  {[...financialChannels]
-                    .sort(
-                      (a, b) =>
-                        (a.ordem ?? 0) - (b.ordem ?? 0) || a.nome.localeCompare(b.nome, 'pt-BR')
-                    )
-                    .map(ch => (
-                      <div
-                        key={ch.id}
-                        onClick={() => setEditingChannel({ ...ch })}
-                        className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                          editingChannel.id === ch.id
-                            ? 'bg-brand-50/70'
-                            : 'bg-white hover:bg-slate-50'
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-500">
+                    Meios Cadastrados ({filteredChannels.length}
+                    {channelModalUnitFilter !== 'TODOS' ? ` de ${financialChannels.length}` : ''})
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    Clique em um meio para editar
+                  </span>
+                </div>
+
+                {/* Unit Filter Pills */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setChannelModalUnitFilter('TODOS')}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      channelModalUnitFilter === 'TODOS'
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Todos ({sortedChannels.length})
+                  </button>
+                  {unassignedChannels.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setChannelModalUnitFilter('SEM_UNIDADE')}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                        channelModalUnitFilter === 'SEM_UNIDADE'
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                      }`}
+                    >
+                      Sem unidade ({unassignedChannels.length})
+                    </button>
+                  )}
+                  {activeModalUnits.map(u => {
+                    const count = sortedChannels.filter(ch => ch.unidadeDestinoId === u.id).length;
+                    const scheme = getUnitColorScheme(u.id, units, u.nome);
+                    const isSelected = channelModalUnitFilter === u.id;
+                    return (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() => setChannelModalUnitFilter(u.id)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                          isSelected
+                            ? scheme.badge + ' ring-1 ring-offset-1 ring-slate-400'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                         }`}
                       >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className={`font-bold text-xs ${
-                                ch.ativo ? 'text-slate-900' : 'text-slate-400 line-through'
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${scheme.iconChip.split(' ')[0]}`}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {u.nome} ({count})
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {filteredChannels.length === 0 ? (
+                  <div className="border border-dashed border-slate-200 rounded-xl p-6 text-center text-slate-400 text-xs">
+                    Nenhum meio de pagamento nesta seleção.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {showUnassignedGroup && (
+                      <div className="border border-amber-200 rounded-xl overflow-hidden">
+                        <div className="px-3.5 py-2 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-amber-900">
+                            Sem unidade vinculada — clique para associar
+                          </span>
+                          <span className="text-[10px] font-mono font-semibold text-amber-800">
+                            {unassignedChannels.length}
+                          </span>
+                        </div>
+                        <div className="divide-y divide-amber-100/80">
+                          {unassignedChannels.map(ch => (
+                            <div
+                              key={ch.id}
+                              onClick={() => setEditingChannel({ ...ch })}
+                              className={`px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                                editingChannel.id === ch.id
+                                  ? 'bg-brand-50/80 ring-1 ring-inset ring-brand-300'
+                                  : 'bg-white hover:bg-amber-50/40'
                               }`}
                             >
-                              {ch.nome}
-                            </span>
-                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-mono">
-                              {FINANCIAL_CATEGORY_LABELS[ch.categoria]}
-                            </span>
-                            {!ch.exigeNfPadrao && (
-                              <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[9px] font-semibold">
-                                NF Dispensada
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div
-                          className="flex items-center gap-1.5 shrink-0"
-                          onClick={e => e.stopPropagation()}
-                        >
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onSaveFinancialChannel({ ...ch, ativo: !ch.ativo })
-                            }
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
-                              ch.ativo
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                : 'bg-slate-100 text-slate-500 border-slate-200'
-                            }`}
-                          >
-                            {ch.ativo ? 'Ativo' : 'Inativo'}
-                          </button>
-                          {canDeleteChannels && onDeleteFinancialChannel && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (
-                                  confirm(
-                                    `Deseja excluir o meio de pagamento "${ch.nome}"? Registros existentes manterão o nome no histórico.`
-                                  )
-                                ) {
-                                  onDeleteFinancialChannel(ch.id);
-                                }
-                              }}
-                              title="Excluir meio de pagamento"
-                              className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                              <div className="min-w-0 flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`font-bold text-xs ${
+                                    ch.ativo
+                                      ? getStatementChannelTextColorClass(ch, ch.nome)
+                                      : 'text-slate-400 line-through'
+                                  }`}
+                                >
+                                  {ch.nome}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-mono">
+                                  {FINANCIAL_CATEGORY_LABELS[ch.categoria]}
+                                </span>
+                                {!ch.exigeNfPadrao && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[9px] font-semibold">
+                                    NF Dispensada
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                className="flex items-center gap-1.5 shrink-0"
+                                onClick={e => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onSaveFinancialChannel({ ...ch, ativo: !ch.ativo })
+                                  }
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
+                                    ch.ativo
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : 'bg-slate-100 text-slate-500 border-slate-200'
+                                  }`}
+                                >
+                                  {ch.ativo ? 'Ativo' : 'Inativo'}
+                                </button>
+                                {canDeleteChannels && onDeleteFinancialChannel && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (
+                                        confirm(
+                                          `Deseja excluir o meio de pagamento "${ch.nome}"? Registros existentes manterão o nome no histórico.`
+                                        )
+                                      ) {
+                                        onDeleteFinancialChannel(ch.id);
+                                      }
+                                    }}
+                                    title="Excluir meio de pagamento"
+                                    aria-label={`Excluir meio de pagamento ${ch.nome}`}
+                                    className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       </div>
-                    ))}
-                </div>
+                    )}
+
+                    {unitGroups.map(({ unit, items }) => {
+                      const scheme = getUnitColorScheme(unit.id, units, unit.nome);
+                      return (
+                        <div
+                          key={unit.id}
+                          className="border border-slate-200 rounded-xl overflow-hidden"
+                        >
+                          <div
+                            className={`px-3.5 py-2 border-b flex items-center justify-between gap-2 ${scheme.headerBg}`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 ${scheme.iconChip}`}
+                                aria-hidden="true"
+                              >
+                                <Store className="w-3 h-3" />
+                              </span>
+                              <span className="text-xs font-bold text-slate-900 truncate">
+                                {unit.nome}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-white/80 text-slate-700 border border-slate-200/80">
+                              {items.length} {items.length === 1 ? 'meio' : 'meios'}
+                            </span>
+                          </div>
+                          <div className="divide-y divide-slate-100">
+                            {items.map(ch => (
+                              <div
+                                key={ch.id}
+                                onClick={() => setEditingChannel({ ...ch })}
+                                className={`px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                                  editingChannel.id === ch.id
+                                    ? 'bg-brand-50/80 ring-1 ring-inset ring-brand-300'
+                                    : 'bg-white hover:bg-slate-50'
+                                }`}
+                              >
+                                <div className="min-w-0 flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`font-bold text-xs ${
+                                      ch.ativo
+                                        ? getStatementChannelTextColorClass(ch, ch.nome)
+                                        : 'text-slate-400 line-through'
+                                    }`}
+                                  >
+                                    {ch.nome}
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-mono">
+                                    {FINANCIAL_CATEGORY_LABELS[ch.categoria]}
+                                  </span>
+                                  {!ch.exigeNfPadrao && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[9px] font-semibold">
+                                      NF Dispensada
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div
+                                  className="flex items-center gap-1.5 shrink-0"
+                                  onClick={e => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onSaveFinancialChannel({ ...ch, ativo: !ch.ativo })
+                                    }
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
+                                      ch.ativo
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : 'bg-slate-100 text-slate-500 border-slate-200'
+                                    }`}
+                                  >
+                                    {ch.ativo ? 'Ativo' : 'Inativo'}
+                                  </button>
+                                  {canDeleteChannels && onDeleteFinancialChannel && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (
+                                          confirm(
+                                            `Deseja excluir o meio de pagamento "${ch.nome}"? Registros existentes manterão o nome no histórico.`
+                                          )
+                                        ) {
+                                          onDeleteFinancialChannel(ch.id);
+                                        }
+                                      }}
+                                      title="Excluir meio de pagamento"
+                                      aria-label={`Excluir meio de pagamento ${ch.nome}`}
+                                      className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
 
-            <div className="px-3.5 py-2.5 sm:px-6 sm:py-3 bg-slate-50 border-t border-slate-200 flex justify-end shrink-0">
+            <div className="px-4 py-2.5 sm:px-6 sm:py-3 bg-slate-50 border-t border-slate-200 flex justify-end shrink-0">
               <button
                 type="button"
-                onClick={() => setIsChannelsModalOpen(false)}
+                onClick={closeChannelsModal}
                 className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-lg cursor-pointer"
               >
                 Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+        );
+      })()}
+
+      {/* Alerta de confirmação quando Meio de Pagamento pertence a outra Unidade de Destino */}
+      {pendingChannelUnitMismatch && (
+        <div
+          onClick={() => setPendingChannelUnitMismatch(null)}
+          className="fixed inset-0 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center z-[70] p-3 sm:p-4"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="bg-white rounded-2xl shadow-2xl border border-amber-200 w-full max-w-md p-5 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 border border-amber-300 text-amber-700 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1.5 text-xs">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Unidade do Meio de Pagamento Diferente
+                </h3>
+                <p className="text-slate-600 leading-relaxed">
+                  O meio de pagamento{' '}
+                  <strong className="text-slate-900">
+                    {pendingChannelUnitMismatch.channelName}
+                  </strong>{' '}
+                  está associado à unidade{' '}
+                  <strong className="text-amber-800">
+                    {pendingChannelUnitMismatch.channelUnitName}
+                  </strong>
+                  , que é diferente da unidade de destino do pedido{' '}
+                  <strong className="font-mono text-slate-900">
+                    {pendingChannelUnitMismatch.order.numeroPedido}
+                  </strong>{' '}
+                  (
+                  <strong className="text-slate-900">
+                    {pendingChannelUnitMismatch.orderDestUnitName}
+                  </strong>
+                  ).
+                </p>
+                <p className="font-semibold text-slate-700">
+                  Deseja confirmar a seleção deste meio de pagamento mesmo assim?
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingChannelUnitMismatch(null)}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingChannelUnitMismatch;
+                  setPendingChannelUnitMismatch(null);
+                  if (target.mode === 'inline') {
+                    applyInlineChannelChange(
+                      target.order,
+                      target.record,
+                      target.entryIdx,
+                      target.channelIdOrName
+                    );
+                  } else {
+                    applyModalChannelSelection(target.entryIdx, target.channelIdOrName);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-xl shadow-xs cursor-pointer"
+              >
+                Confirmar mesmo assim
               </button>
             </div>
           </div>
