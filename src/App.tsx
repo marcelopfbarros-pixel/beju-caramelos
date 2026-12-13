@@ -30,6 +30,7 @@ import {
   getOrderBonifiedCommercialValue,
   hasFinancialBonificadoEntry,
 } from './utils/bonificacao';
+import { resolveOrderBillingUnitId } from './utils/faturamentoReportData';
 import {
   isLowStockItem,
   pruneZeroedAutoStock,
@@ -2613,9 +2614,7 @@ export const App: React.FC = () => {
     () =>
       activeUnitId === 'all'
         ? allowedOrders
-        : allowedOrders.filter(
-            o => o.unidadeOrigemId === activeUnitId || o.unidadeRetiradaId === activeUnitId
-          ),
+        : allowedOrders.filter(o => resolveOrderBillingUnitId(o) === activeUnitId),
     [allowedOrders, activeUnitId]
   );
 
@@ -2893,8 +2892,7 @@ export const App: React.FC = () => {
       }
       const matchesCurrentUnit =
         activeUnitId === 'all' ||
-        order.unidadeOrigemId === activeUnitId ||
-        order.unidadeRetiradaId === activeUnitId;
+        resolveOrderBillingUnitId(order) === activeUnitId;
       if (!matchesCurrentUnit && allowedUnits.length > 1) {
         setActiveUnitId('all');
       }
@@ -2926,7 +2924,7 @@ export const App: React.FC = () => {
             (normTel && oTel && normTel === oTel) ||
             (normName && oName === normName);
           if (!isCustomerMatch) return false;
-          return o.unidadeOrigemId !== activeUnitId && o.unidadeRetiradaId !== activeUnitId;
+          return resolveOrderBillingUnitId(o) !== activeUnitId;
         });
         if (hasOrderOutsideActiveUnit) {
           setActiveUnitId('all');

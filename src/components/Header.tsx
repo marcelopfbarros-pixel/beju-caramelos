@@ -1,9 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { StoreUnit, UserProfile, ProductionShift } from '../types';
-import { Store, Settings, Download, ChevronDown } from 'lucide-react';
+import { Store, Settings, Download, ChevronDown, Check } from 'lucide-react';
 import { AuthModal } from './AuthModal';
 import { getSeasonalDecoration } from '../utils/seasonalDecoration';
 import { canOpenSettings } from '../utils/permissions';
+import { getUnitColorScheme } from '../utils/unitColors';
 
 interface HeaderProps {
   units: StoreUnit[];
@@ -44,6 +46,14 @@ export const Header: React.FC<HeaderProps> = ({
   const [now, setNow] = useState<Date>(() => new Date());
   const [isHourlyBlink, setIsHourlyBlink] = useState(false);
   const [isSpecialBlink, setIsSpecialBlink] = useState(false);
+  const [isUnitMenuOpen, setIsUnitMenuOpen] = useState(false);
+  const [unitMenuPos, setUnitMenuPos] = useState<{ top: number; left: number; width: number }>({
+    top: 56,
+    left: 8,
+    width: 240,
+  });
+  const unitTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const unitMenuRef = useRef<HTMLDivElement | null>(null);
   const [showSeasonalDecoration, setShowSeasonalDecoration] = useState<boolean>(() => {
     try {
       return localStorage.getItem('juju_seasonal_decoration') !== 'false';
@@ -119,6 +129,58 @@ export const Header: React.FC<HeaderProps> = ({
 
   const isConnected = Boolean(supabaseUser || isOperatorAuthenticated);
   const seasonal = getSeasonalDecoration(now, userProfile?.nome);
+  const activeUnits = units.filter(u => u.ativo);
+  const selectedUnit = activeUnitId !== 'all' ? units.find(u => u.id === activeUnitId) : undefined;
+  const selectedUnitColors = selectedUnit
+    ? getUnitColorScheme(selectedUnit.id, units, selectedUnit.nome)
+    : null;
+
+  useEffect(() => {
+    if (!isUnitMenuOpen) return;
+
+    const updatePosition = () => {
+      if (!unitTriggerRef.current) return;
+      const rect = unitTriggerRef.current.getBoundingClientRect();
+      const viewportW = window.innerWidth;
+      const desiredWidth = Math.max(rect.width, 230);
+      const maxWidth = Math.max(180, viewportW - 16);
+      const width = Math.min(desiredWidth, maxWidth);
+      const clampedLeft = Math.max(8, Math.min(rect.left, viewportW - width - 8));
+      setUnitMenuPos({
+        top: rect.bottom + 6,
+        left: clampedLeft,
+        width,
+      });
+    };
+
+    updatePosition();
+
+    const handleMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (
+        unitTriggerRef.current?.contains(target) ||
+        unitMenuRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setIsUnitMenuOpen(false);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsUnitMenuOpen(false);
+      }
+    };
+
+    window.addEventListener('mousedown', handleMouseDown);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', updatePosition);
+    return () => {
+      window.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', updatePosition);
+    };
+  }, [isUnitMenuOpen]);
 
   useEffect(() => {
     if (!seasonal.blinkEvery10Min || !showSeasonalDecoration) {
@@ -144,7 +206,11 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <>
-    <header className="h-14 md:h-16 bg-white border-b border-[#e2e8f0] px-2.5 md:px-4 flex items-center justify-between gap-2 z-20 shrink-0 print:hidden">
+    <header
+      className={`h-14 md:h-16 border-b px-2.5 md:px-4 flex items-center justify-between gap-2 z-20 shrink-0 transition-colors duration-200 print:hidden ${
+        selectedUnitColors ? selectedUnitColors.headerBg : 'bg-white border-[#e2e8f0]'
+      }`}
+    >
       {/* Brand Identity & Logo */}
       <div
         className={`flex items-center gap-2 md:gap-3 min-w-0 ${isHourlyBlink ? 'animate-hourly-blink' : ''}`}
@@ -198,29 +264,58 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* Center Controls: N-Stores Selector */}
+      {/* Center Controls: N-Stores Delivery Unit Selector */}
       <div className="flex items-center gap-2 md:gap-3 min-w-0">
         {/* Dynamic N-Store Dropdown (overflow-safe) */}
-        <div className="relative flex items-center gap-1.5 md:gap-2 h-9 bg-[#f8f9ff] border border-[#cbd5e1] rounded-lg pl-2.5 md:pl-3 pr-6 md:pr-7 shadow-xs hover:border-brand-500 transition-colors max-w-[185px] sm:max-w-[270px] min-w-0">
-          <Store className="w-4 h-4 text-brand-600 shrink-0" />
-          <span className="hidden sm:inline text-xs leading-normal font-medium text-[#64748b] shrink-0">Unidade:</span>
-          <select
-            value={activeUnitId}
-            onChange={(e) => onSelectUnit(e.target.value)}
-            aria-label="Unidade"
-            className="appearance-none bg-transparent py-1 pr-5 -mr-5 text-[11px] md:text-xs leading-normal font-semibold text-[#0f172a] focus:outline-none cursor-pointer min-w-0 flex-1 truncate"
+        <button
+          ref={unitTriggerRef}
+          type="button"
+          onClick={() => {
+            if (activeUnits.length > 1) {
+              setIsUnitMenuOpen(prev => !prev);
+            }
+          }}
+          aria-haspopup="listbox"
+          aria-expanded={isUnitMenuOpen}
+          aria-label="Unidade de Entrega"
+          title={
+            selectedUnit
+              ? `Unidade de Entrega: ${selectedUnit.nome}`
+              : 'Unidade de Entrega: Todas as Unidades'
+          }
+          className={`flex items-center gap-1.5 md:gap-2 h-9 bg-white/95 border rounded-lg pl-2 md:pl-2.5 pr-2.5 shadow-xs transition-colors max-w-[205px] sm:max-w-[330px] md:max-w-[380px] min-w-0 ${
+            activeUnits.length > 1 ? 'cursor-pointer' : 'cursor-default'
+          } ${
+            selectedUnitColors
+              ? selectedUnitColors.triggerBorder
+              : 'border-[#cbd5e1] hover:border-brand-500'
+          }`}
+        >
+          <span
+            className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 ${
+              selectedUnitColors
+                ? selectedUnitColors.iconChip
+                : 'bg-white border border-slate-300 text-brand-600'
+            }`}
+            aria-hidden="true"
           >
-            {units.filter(u => u.ativo).length > 1 && (
-              <option value="all">Todas as Unidades</option>
-            )}
-            {units.filter(u => u.ativo).map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.nome}
-              </option>
-            ))}
-          </select>
-          <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2 md:right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-        </div>
+            <Store className="w-3 h-3" />
+          </span>
+          <span className="hidden sm:inline text-xs leading-normal font-medium text-[#64748b] shrink-0">
+            Unidade de Entrega:
+          </span>
+          <span className="text-[11px] md:text-xs leading-normal font-semibold text-[#0f172a] truncate min-w-0 flex-1 text-left">
+            {selectedUnit ? selectedUnit.nome : 'Todas as Unidades'}
+          </span>
+          {activeUnits.length > 1 && (
+            <ChevronDown
+              className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${
+                isUnitMenuOpen ? 'rotate-180' : ''
+              }`}
+              aria-hidden="true"
+            />
+          )}
+        </button>
       </div>
 
       {/* User Profile & Auth Trigger */}
@@ -240,7 +335,11 @@ export const Header: React.FC<HeaderProps> = ({
 
         <button
           onClick={() => setShowAuthModal(true)}
-          className="flex items-center gap-2.5 p-1.5 pr-2 rounded-lg hover:bg-slate-50 border border-transparent hover:border-slate-200 transition-all text-left"
+          className={`flex items-center gap-2.5 p-1.5 pr-2 rounded-lg border border-transparent transition-all text-left ${
+            selectedUnitColors
+              ? 'hover:bg-white/60 hover:border-white/80'
+              : 'hover:bg-slate-50 hover:border-slate-200'
+          }`}
           title="Login / Logout do Usuário (E-mail e Senha)"
         >
           <img
@@ -261,7 +360,9 @@ export const Header: React.FC<HeaderProps> = ({
         {canOpenSettings(userProfile.role, userProfile.telasPermitidas) && (
           <button
             onClick={onOpenSettings}
-            className="hidden md:inline-flex p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+            className={`hidden md:inline-flex p-2 rounded-lg text-slate-500 hover:text-slate-900 transition-colors ${
+              selectedUnitColors ? 'hover:bg-white/60' : 'hover:bg-slate-100'
+            }`}
             title="Abrir Configurações do Sistema"
           >
             <Settings className="w-4 h-4" />
@@ -269,6 +370,83 @@ export const Header: React.FC<HeaderProps> = ({
         )}
       </div>
     </header>
+
+    {isUnitMenuOpen &&
+      typeof document !== 'undefined' &&
+      createPortal(
+        <div
+          ref={unitMenuRef}
+          role="listbox"
+          aria-label="Selecionar Unidade de Entrega"
+          style={{
+            top: unitMenuPos.top,
+            left: unitMenuPos.left,
+            width: unitMenuPos.width,
+          }}
+          className="fixed z-[65] bg-white border border-slate-200 rounded-xl shadow-xl p-1.5 space-y-0.5 text-xs"
+        >
+          {activeUnits.length > 1 && (
+            <button
+              type="button"
+              role="option"
+              aria-selected={activeUnitId === 'all'}
+              onClick={() => {
+                onSelectUnit('all');
+                setIsUnitMenuOpen(false);
+              }}
+              className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                activeUnitId === 'all'
+                  ? 'bg-slate-100 text-slate-900 font-bold'
+                  : 'text-slate-700 hover:bg-slate-50 font-medium'
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span
+                  className="w-5 h-5 rounded-md bg-white border border-slate-300 text-slate-600 flex items-center justify-center shrink-0"
+                  aria-hidden="true"
+                >
+                  <Store className="w-3 h-3" />
+                </span>
+                <span className="truncate">Todas as Unidades</span>
+              </span>
+              {activeUnitId === 'all' && <Check className="w-3.5 h-3.5 text-slate-700 shrink-0" />}
+            </button>
+          )}
+          {activeUnits.map(u => {
+            const scheme = getUnitColorScheme(u.id, units, u.nome);
+            const isSelected = activeUnitId === u.id;
+            return (
+              <button
+                key={u.id}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                onClick={() => {
+                  onSelectUnit(u.id);
+                  setIsUnitMenuOpen(false);
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                  isSelected
+                    ? scheme.optionActive
+                    : 'text-slate-700 hover:bg-slate-50 font-medium'
+                }`}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 ${scheme.iconChip}`}
+                    aria-hidden="true"
+                  >
+                    <Store className="w-3 h-3" />
+                  </span>
+                  <span className="truncate">{u.nome}</span>
+                </span>
+                {isSelected && <Check className="w-3.5 h-3.5 text-slate-800 shrink-0" />}
+              </button>
+            );
+          })}
+        </div>,
+        document.body
+      )}
 
     {/* Auth Modal */}
     <AuthModal

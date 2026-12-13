@@ -245,6 +245,7 @@ export interface FinancialPaymentChannel {
   nome: string;
   categoria: FinancialPaymentCategory;
   exigeNfPadrao: boolean;
+  unidadeDestinoId?: string;
   ativo: boolean;
   ordem: number;
 }

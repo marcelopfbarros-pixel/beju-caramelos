@@ -1909,6 +1909,7 @@ export class SupabaseService {
       nome: row.nome,
       categoria: (row.categoria || 'OUTROS') as FinancialPaymentCategory,
       exigeNfPadrao: row.exige_nf_padrao !== false,
+      unidadeDestinoId: row.unidade_destino_id || undefined,
       ativo: row.ativo !== false,
       ordem: Number(row.ordem ?? 0)
     }));
@@ -1925,6 +1926,7 @@ export class SupabaseService {
       nome: channel.nome.trim(),
       categoria: channel.categoria || 'OUTROS',
       exige_nf_padrao: channel.exigeNfPadrao !== false,
+      unidade_destino_id: isUuid(channel.unidadeDestinoId) ? channel.unidadeDestinoId : null,
       ativo: channel.ativo !== false,
       ordem: Number(channel.ordem ?? 0),
       updated_at: new Date().toISOString()
@@ -1950,6 +1952,7 @@ export class SupabaseService {
       nome: data.nome,
       categoria: (data.categoria || 'OUTROS') as FinancialPaymentCategory,
       exigeNfPadrao: data.exige_nf_padrao !== false,
+      unidadeDestinoId: data.unidade_destino_id || undefined,
       ativo: data.ativo !== false,
       ordem: Number(data.ordem ?? 0)
     };
