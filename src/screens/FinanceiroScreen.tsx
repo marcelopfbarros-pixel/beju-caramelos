@@ -45,6 +45,8 @@ import {
   getFinancialPendingGroupLabel,
   isEntryBonificado,
   isEntryCash,
+  isEntryReconciled,
+  isEntryStatementDataValid,
   isFutureDateInput,
   isOrderEligibleForFinancial,
   isOrderOperationallyReadyForInvoice,
@@ -52,23 +54,11 @@ import {
   isOrderReadyForInvoice,
   toLocalDateInput,
 } from '../utils/financialReconciliation';
-import {
-  FaturamentoBonificadoRow,
-  FaturamentoReportData,
-  FaturamentoReportRow,
-  formatPedidoWithPaymentMethod,
-  groupAndSortFaturamentoRows,
-  resolveOrderBillingUnitId,
-} from '../utils/faturamentoReportData';
-import {
-  getBonificadoMotivoLabel,
-  getOrderBonifiedCommercialValue,
-  isOrderPureBonified,
-} from '../utils/bonificacao';
+import { resolveOrderBillingUnitId } from '../utils/faturamentoReportData';
+import { getBonificadoMotivoLabel } from '../utils/bonificacao';
 import { getUnitColorScheme } from '../utils/unitColors';
 import {
   AlertCircle,
-  ArrowLeft,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -76,9 +66,6 @@ import {
   CreditCard,
   Download,
   ExternalLink,
-  Eye,
-  FileSpreadsheet,
-  FileText,
   Gift,
   Landmark,
   LayoutGrid,
@@ -250,21 +237,6 @@ const DATE_FILTER_LABELS: Record<FinancialDateFilter, string> = {
   ULTIMOS_7_DIAS: 'Últimos 7 dias',
 };
 
-type BillingReportStatusFilter =
-  | 'TODOS'
-  | 'CONCILIADO'
-  | 'NAO_CONCILIADO'
-  | 'NF_EMITIDA'
-  | 'NF_PENDENTE';
-
-const BILLING_REPORT_STATUS_LABELS: Record<BillingReportStatusFilter, string> = {
-  TODOS: 'Todos os Pedidos',
-  CONCILIADO: 'Somente Conciliados',
-  NAO_CONCILIADO: 'Não Conciliados',
-  NF_EMITIDA: 'NF Emitida',
-  NF_PENDENTE: 'NF a Emitir',
-};
-
 function suggestChannelForOrder(
   order: Order,
   channels: FinancialPaymentChannel[]
@@ -359,6 +331,27 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
   const [savingInlineOrderId, setSavingInlineOrderId] = useState<string | null>(null);
   const inlineStatementDateRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const modalStatementDateRefs = useRef<Record<number, HTMLInputElement | null>>({});
+  const tableScrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [tableViewportWidth, setTableViewportWidth] = useState<number>(0);
+
+  useEffect(() => {
+    const el = tableScrollContainerRef.current;
+    if (!el || viewMode !== 'TABLE' || activeModuleTab !== 'pedidos_nf') {
+      setTableViewportWidth(0);
+      return;
+    }
+    const updateWidth = () => {
+      setTableViewportWidth(el.clientWidth);
+    };
+    updateWidth();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(updateWidth);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', updateWidth);
+    return () => window.removeEventListener('resize', updateWidth);
+  }, [viewMode, activeModuleTab]);
 
   const getDefaultChannelUnitId = () =>
     activeUnitId !== 'all'
@@ -400,40 +393,6 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
   // Modal de Relatório Financeiro Padronizado (PDF / XLSX)
   const [isFinanceiroReportModalOpen, setIsFinanceiroReportModalOpen] = useState(false);
 
-  // Modal de Relatório de Faturamento (PDF / XLSX)
-  const [isBillingReportModalOpen, setIsBillingReportModalOpen] = useState(false);
-  const [billingReportUnitId, setBillingReportUnitId] = useState<string>(activeUnitId);
-  const [billingReportStatus, setBillingReportStatus] =
-    useState<BillingReportStatusFilter>('TODOS');
-  const [billingReportStartDate, setBillingReportStartDate] = useState('');
-  const [billingReportEndDate, setBillingReportEndDate] = useState('');
-  const [exportingBillingFormat, setExportingBillingFormat] = useState<'PDF' | 'XLSX' | null>(null);
-  const [billingReportStep, setBillingReportStep] = useState<'config' | 'preview'>('config');
-  const [billingPreviewTab, setBillingPreviewTab] = useState<'pdf' | 'faturamento' | 'resumo'>('pdf');
-  const [billingPdfPreviewUrl, setBillingPdfPreviewUrl] = useState<string | null>(null);
-  const [preparingBillingPreview, setPreparingBillingPreview] = useState(false);
-  const billingPdfBlobRef = useRef<Blob | null>(null);
-
-  const clearBillingPreview = () => {
-    setBillingPdfPreviewUrl(prev => {
-      if (prev) URL.revokeObjectURL(prev);
-      return null;
-    });
-    billingPdfBlobRef.current = null;
-  };
-
-  const closeBillingReportModal = () => {
-    clearBillingPreview();
-    setBillingReportStep('config');
-    setIsBillingReportModalOpen(false);
-  };
-
-  useEffect(() => {
-    return () => {
-      if (billingPdfPreviewUrl) URL.revokeObjectURL(billingPdfPreviewUrl);
-    };
-  }, [billingPdfPreviewUrl]);
-
   const closeChannelsModal = () => {
     setIsChannelsModalOpen(false);
     setChannelModalUnitFilter('TODOS');
@@ -452,8 +411,6 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       if (e.key === 'Escape') {
         if (pendingChannelUnitMismatch) {
           setPendingChannelUnitMismatch(null);
-        } else if (isBillingReportModalOpen) {
-          closeBillingReportModal();
         } else if (isChannelsModalOpen) {
           closeChannelsModal();
         } else if (isModalOpen) {
@@ -463,7 +420,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isModalOpen, isChannelsModalOpen, isBillingReportModalOpen, pendingChannelUnitMismatch]);
+  }, [isModalOpen, isChannelsModalOpen, pendingChannelUnitMismatch]);
 
   const unitMap = useMemo(() => new Map(units.map(u => [u.id, u])), [units]);
   const productMap = useMemo(() => new Map(products.map(p => [p.id, p])), [products]);
@@ -772,7 +729,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
   }, [filteredRows, groupBy, unitMap]);
 
   const hideUnidadeCol = groupBy === 'LOJA_ORIGEM';
-  const visibleColumnCount = 7;
+  const visibleColumnCount = 8;
 
   const activeChannels = useMemo(
     () =>
@@ -791,7 +748,13 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       return inlineDraft;
     }
     if (record && record.lancamentos && record.lancamentos.length > 0) {
-      return record.lancamentos.map(e => ({ ...e }));
+      return record.lancamentos.map(e => ({
+        ...e,
+        conciliado:
+          e.conciliado !== undefined
+            ? Boolean(e.conciliado)
+            : isEntryStatementDataValid(e, financialChannels),
+      }));
     }
     const suggested = suggestChannelForOrder(order, financialChannels);
     if (
@@ -801,17 +764,17 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         record.dataExtrato ||
         record.valorConciliado > 0)
     ) {
-      return [
-        {
-          id: `ent-${order.id}-legacy`,
-          dataPagamento: record.dataPagamento || '',
-          dataExtrato: record.dataExtrato || '',
-          meioPagamentoId: record.meioPagamentoId,
-          meioPagamentoNome: record.meioPagamentoNome || suggested?.nome || '',
-          valor: record.valorConciliado || 0,
-          referenciaExtrato: record.referenciaExtrato || '',
-        },
-      ];
+      const legacyEntry: OrderFinancialPaymentEntry = {
+        id: `ent-${order.id}-legacy`,
+        dataPagamento: record.dataPagamento || '',
+        dataExtrato: record.dataExtrato || '',
+        meioPagamentoId: record.meioPagamentoId,
+        meioPagamentoNome: record.meioPagamentoNome || suggested?.nome || '',
+        valor: record.valorConciliado || 0,
+        referenciaExtrato: record.referenciaExtrato || '',
+      };
+      legacyEntry.conciliado = isEntryStatementDataValid(legacyEntry, financialChannels);
+      return [legacyEntry];
     }
     return [
       {
@@ -822,6 +785,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         meioPagamentoNome: suggested?.nome || '',
         valor: 0,
         referenciaExtrato: '',
+        conciliado: false,
       },
     ];
   };
@@ -849,12 +813,18 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     orderPaymentSync?: { statusPagamento: PaymentStatus; valorPago: number };
     canMarkConciliated: boolean;
   } => {
-    const normalizedEntries = entries.map(ent => ({
-      ...ent,
-      meioPagamentoNome: (ent.meioPagamentoNome || '').trim(),
-      valor: Math.max(0, Number(ent.valor) || 0),
-      referenciaExtrato: ent.referenciaExtrato?.trim() || undefined,
-    }));
+    const normalizedEntries = entries.map(ent => {
+      const baseEnt: OrderFinancialPaymentEntry = {
+        ...ent,
+        meioPagamentoNome: (ent.meioPagamentoNome || '').trim(),
+        valor: Math.max(0, Number(ent.valor) || 0),
+        referenciaExtrato: ent.referenciaExtrato?.trim() || undefined,
+      };
+      return {
+        ...baseEnt,
+        conciliado: Boolean(ent.conciliado) && isEntryStatementDataValid(baseEnt, financialChannels),
+      };
+    });
 
     const cleanEntries = normalizedEntries.filter(ent => {
       const hasAmount = ent.valor > 0;
@@ -863,7 +833,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       );
       const hasRef = Boolean((ent.referenciaExtrato || '').trim());
       const isBonif = isEntryBonificado(ent, financialChannels);
-      return hasAmount || hasDate || hasRef || isBonif;
+      return hasAmount || hasDate || hasRef || isBonif || Boolean(ent.conciliado);
     });
 
     const { valorConciliado, conciliacaoStatus, canMarkConciliated } =
@@ -993,15 +963,18 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     valor: number
   ) => {
     if (getEffectiveReconciliationStatus(order, record) === 'CONCILIADO') return;
+    const currentEntries = getOrderTableEntries(order, record);
+    const targetEntry = currentEntries[entryIdx];
+    if (targetEntry && isEntryReconciled(targetEntry, financialChannels)) return;
     if (valor <= 0) {
-      const currentEntries = getOrderTableEntries(order, record);
-      const targetEntry = currentEntries[entryIdx];
       const isCash = targetEntry ? isEntryCash(targetEntry, financialChannels) : false;
       setInlineEntryPatch(
         order,
         record,
         entryIdx,
-        isCash ? { valor, dataExtrato: '', dataPagamento: '' } : { valor, dataExtrato: '' }
+        isCash
+          ? { valor, dataExtrato: '', dataPagamento: '', conciliado: false }
+          : { valor, dataExtrato: '', conciliado: false }
       );
       return;
     }
@@ -1034,28 +1007,53 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     if (getEffectiveReconciliationStatus(order, record) === 'CONCILIADO') return;
     const currentEntries = getOrderTableEntries(order, record);
     const totalOrderVal = Number((Number(order.valorTotal) || 0).toFixed(2));
+    const draftTotals = computeConciliatedTotals(order, currentEntries, financialChannels);
 
-    let targetIdx = 0;
+    const editableEmptyIdx = currentEntries.findIndex(
+      e => !isEntryReconciled(e, financialChannels) && (Number(e.valor) || 0) <= 0
+    );
+    const firstEditableIdx =
+      editableEmptyIdx >= 0
+        ? editableEmptyIdx
+        : currentEntries.findIndex(e => !isEntryReconciled(e, financialChannels));
+
+    let targetIdx = firstEditableIdx;
     let replicatedVal = totalOrderVal;
+    let nextEntries: OrderFinancialPaymentEntry[];
 
-    if (currentEntries.length > 1) {
-      const emptyIdx = currentEntries.findIndex(e => (Number(e.valor) || 0) <= 0);
-      if (emptyIdx >= 0) {
-        targetIdx = emptyIdx;
-        const otherSum = currentEntries.reduce(
-          (sum, e, idx) => (idx === emptyIdx ? sum : sum + Math.max(0, Number(e.valor) || 0)),
-          0
-        );
-        replicatedVal =
-          otherSum > 0
-            ? Math.max(0, Number((totalOrderVal - otherSum).toFixed(2)))
-            : totalOrderVal;
-      }
+    if (targetIdx >= 0) {
+      const otherSum = currentEntries.reduce(
+        (sum, e, idx) => (idx === targetIdx ? sum : sum + Math.max(0, Number(e.valor) || 0)),
+        0
+      );
+      replicatedVal =
+        otherSum > 0
+          ? Math.max(0, Number((totalOrderVal - otherSum).toFixed(2)))
+          : totalOrderVal;
+      nextEntries = setInlineEntryPatch(order, record, targetIdx, {
+        valor: replicatedVal,
+      });
+    } else {
+      if (draftTotals.saldoDevedor <= 0.009) return;
+      replicatedVal = draftTotals.saldoDevedor;
+      targetIdx = currentEntries.length;
+      const suggested = suggestChannelForOrder(order, financialChannels);
+      nextEntries = [
+        ...currentEntries.map(e => ({ ...e })),
+        {
+          id: `ent-${order.id}-${Date.now()}-${currentEntries.length}`,
+          dataPagamento: '',
+          dataExtrato: '',
+          meioPagamentoId: suggested?.id,
+          meioPagamentoNome: suggested?.nome || '',
+          valor: replicatedVal,
+          referenciaExtrato: '',
+          conciliado: false,
+        },
+      ];
+      setInlineDraftsByOrderId(prev => ({ ...prev, [order.id]: nextEntries }));
     }
 
-    const nextEntries = setInlineEntryPatch(order, record, targetIdx, {
-      valor: replicatedVal,
-    });
     void persistInlineOrderState(order, nextEntries, record, {
       manualConciliated: record?.conciliacaoStatus === 'CONCILIADO',
     });
@@ -1113,6 +1111,10 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     channelIdOrName: string
   ) => {
     if (getEffectiveReconciliationStatus(order, record) === 'CONCILIADO') return;
+    const prevEntries = getOrderTableEntries(order, record);
+    const targetEntry = prevEntries[entryIdx];
+    if (targetEntry && isEntryReconciled(targetEntry, financialChannels)) return;
+
     const ch =
       channelById.get(channelIdOrName) ||
       channelByName.get(channelIdOrName.toLowerCase());
@@ -1120,7 +1122,6 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       ? { meioPagamentoId: ch.id, meioPagamentoNome: ch.nome }
       : { meioPagamentoId: undefined, meioPagamentoNome: channelIdOrName };
 
-    const prevEntries = getOrderTableEntries(order, record);
     const nextEntries = setInlineEntryPatch(order, record, entryIdx, patch);
     const currentEntry = nextEntries[entryIdx];
     const currentNf = record?.nfStatus || 'PENDENTE';
@@ -1153,6 +1154,8 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     channelIdOrName: string
   ) => {
     if (getEffectiveReconciliationStatus(order, record) === 'CONCILIADO') return;
+    const targetEntry = getOrderTableEntries(order, record)[entryIdx];
+    if (targetEntry && isEntryReconciled(targetEntry, financialChannels)) return;
     const mismatch = checkChannelUnitMismatch(order, channelIdOrName);
     if (mismatch) {
       setPendingChannelUnitMismatch({
@@ -1177,6 +1180,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     if (getEffectiveReconciliationStatus(order, record) === 'CONCILIADO') return;
     const currentEntries = getOrderTableEntries(order, record);
     const targetEntry = currentEntries[entryIdx];
+    if (targetEntry && isEntryReconciled(targetEntry, financialChannels)) return;
     if (dateValue && (Number(targetEntry?.valor) || 0) <= 0) {
       alert('Informe um Valor do Extrato maior que zero antes de preencher a Data do Extrato.');
       return;
@@ -1188,8 +1192,15 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
 
     const isCash = targetEntry ? isEntryCash(targetEntry, financialChannels) : false;
     const patch: Partial<OrderFinancialPaymentEntry> = isCash
-      ? { dataExtrato: dateValue, dataPagamento: dateValue }
-      : { dataExtrato: dateValue };
+      ? {
+          dataExtrato: dateValue,
+          dataPagamento: dateValue,
+          ...(!dateValue ? { conciliado: false } : {}),
+        }
+      : {
+          dataExtrato: dateValue,
+          ...(!dateValue ? { conciliado: false } : {}),
+        };
 
     const nextEntries = setInlineEntryPatch(order, record, entryIdx, patch);
     void persistInlineOrderState(order, nextEntries, record, {
@@ -1211,6 +1222,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         meioPagamentoNome: suggested?.nome || '',
         valor: 0,
         referenciaExtrato: '',
+        conciliado: false,
       },
     ];
     setInlineDraftsByOrderId(prev => ({ ...prev, [order.id]: nextEntries }));
@@ -1223,6 +1235,8 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
   ) => {
     if (getEffectiveReconciliationStatus(order, record) === 'CONCILIADO') return;
     const currentEntries = getOrderTableEntries(order, record);
+    const targetEntry = currentEntries[entryIdx];
+    if (targetEntry && isEntryReconciled(targetEntry, financialChannels)) return;
     if (currentEntries.length <= 1) return;
     const nextEntries = currentEntries.filter((_, idx) => idx !== entryIdx).map(e => ({ ...e }));
     setInlineDraftsByOrderId(prev => ({ ...prev, [order.id]: nextEntries }));
@@ -1239,6 +1253,71 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         nfDataEmissao: nextNfStatus === 'EMITIDA' ? record.nfDataEmissao : '',
       });
     }
+  };
+
+  const getSingleEntryConciliationBlockReason = (
+    entry: OrderFinancialPaymentEntry
+  ): string | null => {
+    if (!(entry.meioPagamentoNome || '').trim()) {
+      return 'Selecione o meio de pagamento antes de conciliar este pagamento.';
+    }
+    if (isEntryBonificado(entry, financialChannels)) {
+      return null;
+    }
+    if ((Number(entry.valor) || 0) <= 0) {
+      return 'Informe um Valor do Extrato maior que zero antes de conciliar este pagamento.';
+    }
+    const warning = getEntryMissingDateWarning(entry, financialChannels);
+    if (warning) {
+      return warning;
+    }
+    return null;
+  };
+
+  const handleToggleEntryConciliation = async (
+    order: Order,
+    record: OrderFinancialRecord | undefined,
+    entryIdx: number,
+    nextChecked: boolean
+  ) => {
+    if (getEffectiveInvoiceStatus(record) === 'EMITIDA') {
+      alert(
+        'Não é possível alterar a conciliação enquanto a Nota Fiscal estiver Emitida. Volte a NF para "A emitir" primeiro.'
+      );
+      return;
+    }
+    if (getEffectiveReconciliationStatus(order, record) === 'CONCILIADO') {
+      alert(
+        'Desmarque "Pago Total" antes de alterar a conciliação de um pagamento individual.'
+      );
+      return;
+    }
+
+    const currentEntries = getOrderTableEntries(order, record);
+    const target = currentEntries[entryIdx];
+    if (!target) return;
+
+    if (nextChecked) {
+      const blockReason = getSingleEntryConciliationBlockReason(target);
+      if (blockReason) {
+        alert(blockReason);
+        return;
+      }
+    } else if (isEntryReconciled(target, financialChannels)) {
+      const confirmed = window.confirm(
+        `Deseja desmarcar a conciliação do pagamento de R$ ${formatCurrencyBR(
+          Number(target.valor) || 0
+        )} (${target.meioPagamentoNome || 'Sem meio'}) do pedido #${order.numeroPedido}?`
+      );
+      if (!confirmed) return;
+    }
+
+    const nextEntries = setInlineEntryPatch(order, record, entryIdx, {
+      conciliado: nextChecked,
+    });
+    await persistInlineOrderState(order, nextEntries, record, {
+      manualConciliated: false,
+    });
   };
 
   const getConciliationBlockReason = (
@@ -1263,20 +1342,20 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       return 'A data informada no extrato não pode ser futura.';
     }
 
-    const { hasBonificado, canMarkConciliated } = computeConciliatedTotals(
-      order,
-      entries,
-      financialChannels
-    );
-    const entriesTotal = Number(
-      entries.reduce((sum, e) => sum + Math.max(0, Number(e.valor) || 0), 0).toFixed(2)
-    );
-    const saldoDevedor = hasBonificado
-      ? 0
-      : Math.max(0, Number((order.valorTotal - entriesTotal).toFixed(2)));
+    const { saldoDevedor, hasUnreconciledPositiveEntries, canMarkConciliated } =
+      computeConciliatedTotals(order, entries, financialChannels);
 
     if (saldoDevedor > 0.009) {
-      return 'Só é possível marcar como Conciliado quando o saldo devedor for igual a zero (R$ 0,00).';
+      if (hasUnreconciledPositiveEntries) {
+        return `Concilie cada pagamento individual com o extrato antes de marcar como Pago Total (saldo devedor atual: R$ ${formatCurrencyBR(
+          saldoDevedor
+        )}).`;
+      }
+      return 'Só é possível marcar como Pago Total quando o saldo devedor for igual a zero (R$ 0,00).';
+    }
+
+    if (hasUnreconciledPositiveEntries) {
+      return 'Há lançamento(s) com valor preenchido ainda não conciliado(s). Concilie ou remova antes de marcar como Pago Total.';
     }
 
     if (!canMarkConciliated) {
@@ -1288,7 +1367,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         : null;
       return (
         warning ||
-        'Só é possível marcar como Conciliado com saldo devedor zerado (R$ 0,00) e Data do Extrato preenchida (ou Bonificado).'
+        'Só é possível marcar como Pago Total com saldo devedor zerado (R$ 0,00) e pagamentos conciliados no extrato.'
       );
     }
 
@@ -1321,7 +1400,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       }
     } else if (getEffectiveReconciliationStatus(order, record) === 'CONCILIADO') {
       const confirmed = window.confirm(
-        `Deseja realmente desmarcar a conciliação do pedido #${order.numeroPedido}?\n\nOs campos de Valor / Data do Extrato serão reabilitados e a Nota Fiscal ficará bloqueada até conciliar novamente.`
+        `Deseja realmente desmarcar "Pago Total" do pedido #${order.numeroPedido}?\n\nOs lançamentos individuais permanecem conciliados e podem ser editados/desmarcados separadamente, enquanto a Nota Fiscal ficará bloqueada até marcar "Pago Total" novamente.`
       );
       if (!confirmed) return;
     }
@@ -1387,22 +1466,28 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     if (inlineDraft && inlineDraft.length > 0) {
       initialEntries = inlineDraft.map(e => ({ ...e }));
     } else if (existing && existing.lancamentos && existing.lancamentos.length > 0) {
-      initialEntries = existing.lancamentos.map(e => ({ ...e }));
+      initialEntries = existing.lancamentos.map(e => ({
+        ...e,
+        conciliado:
+          e.conciliado !== undefined
+            ? Boolean(e.conciliado)
+            : isEntryStatementDataValid(e, financialChannels),
+      }));
     } else if (
       existing &&
       (existing.meioPagamentoNome || existing.dataPagamento || existing.dataExtrato || existing.valorConciliado > 0)
     ) {
-      initialEntries = [
-        {
-          id: `ent-${Date.now()}`,
-          dataPagamento: existing.dataPagamento || '',
-          dataExtrato: existing.dataExtrato || '',
-          meioPagamentoId: existing.meioPagamentoId,
-          meioPagamentoNome: existing.meioPagamentoNome || suggested?.nome || '',
-          valor: existing.valorConciliado || 0,
-          referenciaExtrato: existing.referenciaExtrato || '',
-        },
-      ];
+      const legacyEntry: OrderFinancialPaymentEntry = {
+        id: `ent-${Date.now()}`,
+        dataPagamento: existing.dataPagamento || '',
+        dataExtrato: existing.dataExtrato || '',
+        meioPagamentoId: existing.meioPagamentoId,
+        meioPagamentoNome: existing.meioPagamentoNome || suggested?.nome || '',
+        valor: existing.valorConciliado || 0,
+        referenciaExtrato: existing.referenciaExtrato || '',
+      };
+      legacyEntry.conciliado = isEntryStatementDataValid(legacyEntry, financialChannels);
+      initialEntries = [legacyEntry];
     } else {
       const defaultAmt =
         payStatus === 'PAGO'
@@ -1419,6 +1504,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
           meioPagamentoNome: suggested?.nome || '',
           valor: Number((defaultAmt || 0).toFixed(2)),
           referenciaExtrato: '',
+          conciliado: false,
         },
       ];
     }
@@ -1460,6 +1546,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     patch: Partial<OrderFinancialPaymentEntry>
   ) => {
     const currentEntry = draftEntries[idx];
+    if (draftConciliated || Boolean(currentEntry?.conciliado)) return;
     const effectiveValor =
       patch.valor !== undefined
         ? Number(patch.valor) || 0
@@ -1480,6 +1567,10 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         const next = { ...entry, ...patch };
         if (patch.valor !== undefined && (Number(patch.valor) || 0) <= 0) {
           next.dataExtrato = '';
+          next.conciliado = false;
+        }
+        if (patch.dataExtrato !== undefined && !patch.dataExtrato) {
+          next.conciliado = false;
         }
         if (
           patch.dataPagamento !== undefined &&
@@ -1559,6 +1650,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         meioPagamentoNome: suggested?.nome || '',
         valor: remaining,
         referenciaExtrato: '',
+        conciliado: false,
       },
     ]);
   };
@@ -1597,12 +1689,18 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     e.preventDefault();
     if (!editingOrder || savingRecord) return;
 
-    const normalizedEntries = draftEntries.map(ent => ({
-      ...ent,
-      meioPagamentoNome: (ent.meioPagamentoNome || '').trim(),
-      valor: Math.max(0, Number(ent.valor) || 0),
-      referenciaExtrato: ent.referenciaExtrato?.trim() || undefined,
-    }));
+    const normalizedEntries = draftEntries.map(ent => {
+      const baseEnt: OrderFinancialPaymentEntry = {
+        ...ent,
+        meioPagamentoNome: (ent.meioPagamentoNome || '').trim(),
+        valor: Math.max(0, Number(ent.valor) || 0),
+        referenciaExtrato: ent.referenciaExtrato?.trim() || undefined,
+      };
+      return {
+        ...baseEnt,
+        conciliado: Boolean(ent.conciliado) && isEntryStatementDataValid(baseEnt, financialChannels),
+      };
+    });
 
     const hasMissingChannel = normalizedEntries.some(
       ent => ent.valor > 0 && !ent.meioPagamentoNome
@@ -1632,18 +1730,14 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       }
     }
 
-    const modalEntriesTotal = Number(
-      normalizedEntries.reduce((sum, ent) => sum + ent.valor, 0).toFixed(2)
+    const { saldoDevedor: modalSaldoDevedor } = computeConciliatedTotals(
+      editingOrder,
+      normalizedEntries,
+      financialChannels
     );
-    const modalHasBonif = normalizedEntries.some(ent =>
-      isEntryBonificado(ent, financialChannels)
-    );
-    const modalSaldoDevedor = modalHasBonif
-      ? 0
-      : Math.max(0, Number((editingOrder.valorTotal - modalEntriesTotal).toFixed(2)));
     if (draftNfStatus === 'EMITIDA' && !draftConciliated) {
       alert(
-        'Só é possível manter ou marcar a Nota Fiscal como Emitida quando o pedido estiver Conciliado.'
+        'Só é possível manter ou marcar a Nota Fiscal como Emitida quando o pedido estiver com Pago Total marcado.'
       );
       return;
     }
@@ -1725,6 +1819,59 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
 
   const canDeleteChannels = userProfile.role === 'ADMIN';
 
+  const renderEntryConciliationToggle = (
+    order: Order,
+    record: OrderFinancialRecord | undefined,
+    entry: OrderFinancialPaymentEntry,
+    entryIdx: number,
+    isEntryChecked: boolean,
+    isSaving: boolean,
+    isOrderConciliated: boolean,
+    isLockedByNf: boolean
+  ) => {
+    const blockReason = getSingleEntryConciliationBlockReason(entry);
+    const canCheck = !blockReason;
+    const isLocked = isSaving || isOrderConciliated || isLockedByNf;
+
+    return (
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={isEntryChecked}
+        aria-label={`Conciliar pagamento ${entryIdx + 1} do pedido ${order.numeroPedido}`}
+        title={
+          isLockedByNf
+            ? 'Nota Fiscal já emitida — volte a NF para "A emitir" para alterar pagamentos'
+            : isOrderConciliated
+            ? 'Pedido marcado como Pago Total — desmarque Pago Total para alterar este pagamento'
+            : isEntryChecked
+            ? 'Pagamento conciliado com o extrato — clique para desmarcar'
+            : canCheck
+            ? 'Confirmar conciliação deste pagamento com o extrato'
+            : blockReason || 'Preencha meio, valor e data do extrato para conciliar este pagamento'
+        }
+        disabled={isLocked}
+        onClick={e => {
+          e.stopPropagation();
+          void handleToggleEntryConciliation(order, record, entryIdx, !isEntryChecked);
+        }}
+        className={`inline-flex items-center justify-center w-6 h-6 rounded-md border-2 transition-all disabled:cursor-not-allowed print:hidden ${
+          isLocked
+            ? isEntryChecked
+              ? 'bg-sky-600/50 border-sky-600/50 text-white opacity-60'
+              : 'bg-slate-100 border-slate-200 text-transparent opacity-50'
+            : isEntryChecked
+            ? 'bg-sky-600 border-sky-600 text-white shadow-2xs hover:bg-sky-700 hover:border-sky-700 cursor-pointer'
+            : canCheck
+            ? 'bg-white border-sky-400 text-transparent hover:border-sky-600 hover:bg-sky-50 cursor-pointer'
+            : 'bg-slate-100 border-slate-200 text-transparent opacity-60 cursor-not-allowed'
+        }`}
+      >
+        <Check className="w-3.5 h-3.5 stroke-[3]" aria-hidden="true" />
+      </button>
+    );
+  };
+
   const renderConciliationToggle = (
     order: Order,
     record: OrderFinancialRecord | undefined,
@@ -1738,15 +1885,15 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
       type="button"
       role="checkbox"
       aria-checked={isConciliated}
-      aria-label={`Conciliado do pedido ${order.numeroPedido}`}
+      aria-label={`Pago Total do pedido ${order.numeroPedido}`}
       title={
         isLockedByNf
-          ? 'Nota Fiscal já emitida — volte a NF para "A emitir" para alterar Conciliado'
+          ? 'Nota Fiscal já emitida — volte a NF para "A emitir" para alterar Pago Total'
           : isConciliated
-          ? 'Conciliado — clique para desmarcar'
+          ? 'Pedido totalmente pago e conciliado — clique para desmarcar'
           : canCheck
-          ? 'Marcar pedido como Conciliado'
-          : 'Só é possível conciliar com saldo devedor zerado (R$ 0,00) e data no extrato'
+          ? 'Confirmar pedido totalmente pago (saldo devedor R$ 0,00)'
+          : 'Concilie os pagamentos até zerar o saldo devedor (R$ 0,00) para marcar Pago Total'
       }
       disabled={isSaving || isLockedByNf}
       onClick={e => {
@@ -1876,7 +2023,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     const totalPedido = Number(order.valorTotal) || 0;
 
     return (
-      <div className="bg-emerald-50 border border-emerald-200 rounded-lg overflow-hidden shadow-2xs">
+      <div className="bg-emerald-50 border border-emerald-200 rounded-lg overflow-hidden shadow-2xs w-full max-w-full min-w-0">
         <div className="bg-emerald-100/80 border-b border-emerald-200 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[11px] font-bold text-slate-800">
@@ -1989,13 +2136,8 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     const entriesTotal = Number(
       entries.reduce((sum, e) => sum + Math.max(0, Number(e.valor) || 0), 0).toFixed(2)
     );
-    const saldoDevedor = draftTotals.hasBonificado
-      ? 0
-      : Math.max(0, Number((order.valorTotal - entriesTotal).toFixed(2)));
-    const displayConciliated =
-      record?.valorConciliado && record.valorConciliado > 0
-        ? record.valorConciliado
-        : draftTotals.valorValidadoExtrato;
+    const saldoDevedor = draftTotals.saldoDevedor;
+    const displayConciliated = draftTotals.valorValidadoExtrato;
     return { entries, draftTotals, entriesTotal, saldoDevedor, displayConciliated };
   };
 
@@ -2006,297 +2148,12 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     let totalExtrato = 0;
     for (const { order, record } of items) {
       totalPedido += Number(order.valorTotal) || 0;
-      totalExtrato += getOrderRowMetrics(order, record).entriesTotal;
+      totalExtrato += getOrderRowMetrics(order, record).draftTotals.valorValidadoExtrato;
     }
     return {
       totalPedido: Number(totalPedido.toFixed(2)),
       totalExtrato: Number(totalExtrato.toFixed(2)),
     };
-  };
-
-  const getOrderBillingUnit = (order: Order) => {
-    const preferredId = resolveOrderBillingUnitId(order);
-    const resolvedUnit = unitMap.get(preferredId) || unitMap.get(order.unidadeOrigemId);
-    return {
-      unidadeId: resolvedUnit?.id || preferredId,
-      unidadeNome: resolvedUnit?.nome || 'Unidade Não Identificada',
-    };
-  };
-
-  const sortedBillingUnits = useMemo(
-    () => [...units].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')),
-    [units]
-  );
-
-  const billingReportData: FaturamentoReportData = useMemo(() => {
-    const unitLabel =
-      billingReportUnitId === 'all'
-        ? 'Todas as Unidades'
-        : unitMap.get(billingReportUnitId)?.nome || 'Unidade';
-    const statementPeriodLabel =
-      billingReportStartDate || billingReportEndDate
-        ? `${billingReportStartDate ? formatDateBR(billingReportStartDate) : 'Início'} até ${
-            billingReportEndDate ? formatDateBR(billingReportEndDate) : 'Hoje'
-          }`
-        : 'Todas as datas';
-    const filterLabel = BILLING_REPORT_STATUS_LABELS[billingReportStatus];
-    const dateFilterLabel =
-      billingReportStartDate || billingReportEndDate
-        ? 'Por Data do Extrato'
-        : 'Todos os Períodos';
-
-    if (
-      !isBillingReportModalOpen ||
-      (billingReportStartDate &&
-        billingReportEndDate &&
-        billingReportStartDate > billingReportEndDate)
-    ) {
-      return {
-        unitLabel,
-        filterLabel,
-        dateFilterLabel,
-        statementPeriodLabel,
-        generatedAtLabel: new Date().toLocaleString('pt-BR'),
-        groups: [],
-        totalOrders: 0,
-        grandTotalValor: 0,
-        grandTotalRecebido: 0,
-        grandTotalSaldo: 0,
-        bonificadoRows: [],
-        totalBonificados: 0,
-        grandTotalBonificadoComercial: 0,
-      };
-    }
-
-    const sourceList = orders
-      .filter(isOrderEligibleForFinancial)
-      .map(order => ({
-        order,
-        record: recordsByOrderId.get(order.id),
-      }));
-
-    const rows: FaturamentoReportRow[] = [];
-    const bonificadoRows: FaturamentoBonificadoRow[] = [];
-
-    for (const { order, record } of sourceList) {
-      const billingUnit = getOrderBillingUnit(order);
-      if (billingReportUnitId !== 'all' && billingUnit.unidadeId !== billingReportUnitId) {
-        continue;
-      }
-
-      if (billingReportStatus === 'CONCILIADO') {
-        if (getEffectiveReconciliationStatus(order, record) !== 'CONCILIADO') continue;
-      } else if (billingReportStatus === 'NAO_CONCILIADO') {
-        if (getEffectiveReconciliationStatus(order, record) === 'CONCILIADO') continue;
-      } else if (billingReportStatus === 'NF_EMITIDA') {
-        if (getEffectiveInvoiceStatus(record) !== 'EMITIDA') continue;
-      } else if (billingReportStatus === 'NF_PENDENTE') {
-        if (getEffectiveInvoiceStatus(record) !== 'PENDENTE') continue;
-      }
-
-      const { entries, entriesTotal, saldoDevedor } = getOrderRowMetrics(order, record);
-
-      const rawStatementDates = entries
-        .map(ent => {
-          const isCash = isEntryCash(ent, financialChannels);
-          return toLocalDateInput(ent.dataExtrato || (isCash ? ent.dataPagamento : '') || '');
-        })
-        .filter(Boolean);
-
-      if (rawStatementDates.length === 0 && record?.dataExtrato) {
-        const fallbackIso = toLocalDateInput(record.dataExtrato);
-        if (fallbackIso) rawStatementDates.push(fallbackIso);
-      }
-
-      const uniqueSortedDates = Array.from(new Set(rawStatementDates)).sort((a, b) =>
-        a.localeCompare(b)
-      );
-      const dataExtratoIso =
-        uniqueSortedDates.length > 0 ? uniqueSortedDates[uniqueSortedDates.length - 1] : '';
-
-      const isPureBonifiedOrder = isOrderPureBonified(order, record, financialChannels);
-      if (isPureBonifiedOrder) {
-        const dataPedidoIso =
-          toLocalDateInput(order.dataPedido || '') ||
-          toLocalDateInput(record?.dataPagamento || '');
-        if (billingReportStartDate || billingReportEndDate) {
-          if (!dataPedidoIso) continue;
-          if (billingReportStartDate && dataPedidoIso < billingReportStartDate) continue;
-          if (billingReportEndDate && dataPedidoIso > billingReportEndDate) continue;
-        }
-        const nfStatus = getEffectiveInvoiceStatus(record);
-        const nfStatusLabel =
-          nfStatus === 'EMITIDA'
-            ? 'Emitida'
-            : nfStatus === 'DISPENSADA'
-            ? 'Dispensada'
-            : 'A emitir';
-        bonificadoRows.push({
-          unidadeId: billingUnit.unidadeId,
-          unidadeNome: billingUnit.unidadeNome,
-          dataPedidoIso,
-          dataPedidoLabel: dataPedidoIso ? formatDateBR(dataPedidoIso) : '—',
-          numeroPedido: order.numeroPedido,
-          clienteNome: order.clienteNome,
-          motivoLabel: order.bonificadoMotivo
-            ? getBonificadoMotivoLabel(order.bonificadoMotivo)
-            : order.bonificado
-            ? 'Cortesia / Bonificação'
-            : 'Bonificado (legado)',
-          valorComercial: getOrderBonifiedCommercialValue(order),
-          nfStatus,
-          nfStatusLabel,
-        });
-        continue;
-      }
-
-      if (billingReportStartDate || billingReportEndDate) {
-        if (!dataExtratoIso) continue;
-        if (billingReportStartDate && dataExtratoIso < billingReportStartDate) continue;
-        if (billingReportEndDate && dataExtratoIso > billingReportEndDate) continue;
-      }
-
-      const activeChannelNames = Array.from(
-        new Set(
-          entries
-            .filter(
-              ent =>
-                (Number(ent.valor) || 0) > 0 ||
-                Boolean((ent.dataExtrato || '').trim()) ||
-                Boolean((ent.dataPagamento || '').trim()) ||
-                isEntryBonificado(ent, financialChannels)
-            )
-            .map(ent => (ent.meioPagamentoNome || '').trim())
-            .filter(Boolean)
-        )
-      );
-
-      const formaPagamentoFinanceiro =
-        activeChannelNames.length > 0
-          ? activeChannelNames.join(' + ')
-          : (record?.meioPagamentoNome || '').trim() || '—';
-
-      const recStatus = getEffectiveReconciliationStatus(order, record);
-      const nfStatus = getEffectiveInvoiceStatus(record);
-      const formaPagamentoPedido =
-        ORDER_PAYMENT_METHOD_LABELS[order.formaPagamento] || order.formaPagamento || '';
-      const nfStatusLabel =
-        nfStatus === 'EMITIDA'
-          ? 'Emitida'
-          : nfStatus === 'DISPENSADA'
-          ? 'Dispensada'
-          : 'A emitir';
-
-      rows.push({
-        unidadeId: billingUnit.unidadeId,
-        unidadeNome: billingUnit.unidadeNome,
-        dataExtratoIso,
-        dataExtratoLabel:
-          uniqueSortedDates.length > 0
-            ? uniqueSortedDates.map(formatDateBR).join(', ')
-            : '—',
-        numeroPedido: order.numeroPedido,
-        formaPagamentoPedido,
-        dataPedidoIso: toLocalDateInput(order.dataPedido || ''),
-        clienteNome: order.clienteNome,
-        valor: Number(order.valorTotal || 0),
-        valorRecebido: entriesTotal,
-        saldoAReceber: saldoDevedor,
-        formaPagamentoFinanceiro,
-        conciliado: recStatus === 'CONCILIADO',
-        nfStatus,
-        nfStatusLabel,
-      });
-    }
-
-    const grouped = groupAndSortFaturamentoRows(rows);
-    bonificadoRows.sort((a, b) => {
-      const unitCmp = a.unidadeNome.localeCompare(b.unidadeNome, 'pt-BR', { sensitivity: 'base' });
-      if (unitCmp !== 0) return unitCmp;
-      const dateCmp = (a.dataPedidoIso || '9999-99-99').localeCompare(b.dataPedidoIso || '9999-99-99');
-      if (dateCmp !== 0) return dateCmp;
-      return a.numeroPedido.localeCompare(b.numeroPedido, 'pt-BR', { numeric: true, sensitivity: 'base' });
-    });
-    const grandTotalBonificadoComercial = Number(
-      bonificadoRows.reduce((sum, r) => sum + r.valorComercial, 0).toFixed(2)
-    );
-    return {
-      unitLabel,
-      filterLabel,
-      dateFilterLabel,
-      statementPeriodLabel,
-      generatedAtLabel: new Date().toLocaleString('pt-BR'),
-      ...grouped,
-      bonificadoRows,
-      totalBonificados: bonificadoRows.length,
-      grandTotalBonificadoComercial,
-    };
-  }, [
-    isBillingReportModalOpen,
-    billingReportUnitId,
-    billingReportStatus,
-    billingReportStartDate,
-    billingReportEndDate,
-    orders,
-    recordsByOrderId,
-    unitMap,
-    financialChannels,
-    inlineDraftsByOrderId,
-  ]);
-
-  const validateBillingDateRange = (): boolean => {
-    if (
-      billingReportStartDate &&
-      billingReportEndDate &&
-      billingReportStartDate > billingReportEndDate
-    ) {
-      alert('A data inicial do extrato não pode ser maior que a data final.');
-      return false;
-    }
-    return true;
-  };
-
-  const handleOpenBillingPreview = async () => {
-    if (!validateBillingDateRange() || preparingBillingPreview) return;
-    setPreparingBillingPreview(true);
-    clearBillingPreview();
-    try {
-      const { buildFaturamentoPdfBlob } = await import('../utils/faturamentoReportPdf');
-      const blob = buildFaturamentoPdfBlob(billingReportData);
-      billingPdfBlobRef.current = blob;
-      setBillingPdfPreviewUrl(URL.createObjectURL(blob));
-      setBillingPreviewTab('pdf');
-      setBillingReportStep('preview');
-    } finally {
-      setPreparingBillingPreview(false);
-    }
-  };
-
-  const handleExportBillingPdf = async () => {
-    if (!validateBillingDateRange()) return;
-    setExportingBillingFormat('PDF');
-    try {
-      if (billingReportStep === 'preview' && billingPdfBlobRef.current) {
-        const { downloadFaturamentoPdfBlob } = await import('../utils/faturamentoReportPdf');
-        downloadFaturamentoPdfBlob(billingPdfBlobRef.current);
-      } else {
-        const { exportFaturamentoPdf } = await import('../utils/faturamentoReportPdf');
-        exportFaturamentoPdf(billingReportData);
-      }
-    } finally {
-      setExportingBillingFormat(null);
-    }
-  };
-
-  const handleExportBillingExcel = async () => {
-    if (!validateBillingDateRange()) return;
-    setExportingBillingFormat('XLSX');
-    try {
-      const { exportFaturamentoStyledExcel } = await import('../utils/faturamentoReportExcel');
-      exportFaturamentoStyledExcel(billingReportData);
-    } finally {
-      setExportingBillingFormat(null);
-    }
   };
 
   const renderOrderNumberControl = (order: Order) => (
@@ -2655,25 +2512,9 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              clearBillingPreview();
-              setBillingReportStep('config');
-              setBillingPreviewTab('pdf');
-              setBillingReportUnitId(activeUnitId);
-              setIsBillingReportModalOpen(true);
-            }}
-            title="Gerar Relatório de Faturamento (PDF / XLSX)"
-            aria-label="Relatório de Faturamento"
-            className="flex items-center justify-center h-8 w-8 p-0 text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-colors shadow-xs cursor-pointer"
-          >
-            <FileSpreadsheet className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
             onClick={() => setIsFinanceiroReportModalOpen(true)}
-            title="Exportar Relatório Financeiro (PDF / XLSX)"
-            aria-label="Exportar Relatório Financeiro (PDF / XLSX)"
+            title="Relatório Financeiro (Lançamentos, Faturamento e Contas a Receber — PDF / XLSX)"
+            aria-label="Relatório Financeiro (Lançamentos, Faturamento e Contas a Receber — PDF / XLSX)"
             className="flex items-center justify-center h-8 w-8 p-0 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors shadow-xs cursor-pointer"
           >
             <Download className="w-4 h-4 text-slate-500" />
@@ -2910,7 +2751,6 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                             draftTotals,
                             entriesTotal,
                             saldoDevedor,
-                            displayConciliated,
                           } = getOrderRowMetrics(order, record);
                           const paymentChannelUnits = getPaymentChannelUnitsForEntries(entries);
 
@@ -3060,8 +2900,14 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                       );
                                     })()}
                                   </div>
-                                  {entries.some(e => e.valor > 0 || e.dataExtrato || e.dataPagamento) && (
-                                    <div className="space-y-0.5 pt-0.5">
+                                  {entries.some(
+                                    e =>
+                                      e.valor > 0 ||
+                                      e.dataExtrato ||
+                                      e.dataPagamento ||
+                                      isEntryBonificado(e, financialChannels)
+                                  ) && (
+                                    <div className="space-y-1 pt-0.5">
                                       {entries.map((ent, idx) => {
                                         const entChannel =
                                           (ent.meioPagamentoId
@@ -3074,10 +2920,15 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                           entChannel,
                                           ent.meioPagamentoNome
                                         );
+                                        const isEntryChecked = isEntryReconciled(
+                                          ent,
+                                          financialChannels
+                                        );
 
                                         return (
                                           <div
                                             key={ent.id || idx}
+                                            onClick={e => e.stopPropagation()}
                                             className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-600"
                                           >
                                             <span className="truncate">
@@ -3086,25 +2937,38 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                               </span>{' '}
                                               • {formatDateBR(ent.dataExtrato || ent.dataPagamento)}
                                             </span>
-                                            <span className="font-semibold text-slate-800 shrink-0">
-                                              R$ {formatCurrencyBR(ent.valor || 0)}
-                                            </span>
+                                            <div className="flex items-center gap-1.5 shrink-0">
+                                              <span className="font-semibold text-slate-800">
+                                                R$ {formatCurrencyBR(ent.valor || 0)}
+                                              </span>
+                                              {renderEntryConciliationToggle(
+                                                order,
+                                                record,
+                                                ent,
+                                                idx,
+                                                isEntryChecked,
+                                                isSaving,
+                                                isConciliated,
+                                                nfStatus === 'EMITIDA'
+                                              )}
+                                            </div>
                                           </div>
                                         );
                                       })}
                                     </div>
                                   )}
                                   <div className="flex items-center justify-between gap-2 pt-0.5 border-t border-slate-200/60">
-                                    <span className="text-slate-500">Soma Extrato:</span>
+                                    <span className="text-slate-500">Conciliado (Extrato):</span>
                                     <span
                                       className={`font-mono font-semibold ${
-                                        entriesTotal > 0 &&
-                                        Math.abs(entriesTotal - order.valorTotal) <= 0.01
+                                        draftTotals.valorValidadoExtrato > 0 && saldoDevedor <= 0.009
                                           ? 'text-emerald-700'
+                                          : draftTotals.valorValidadoExtrato > 0
+                                          ? 'text-sky-700'
                                           : 'text-slate-800'
                                       }`}
                                     >
-                                      R$ {formatCurrencyBR(entriesTotal)}
+                                      R$ {formatCurrencyBR(draftTotals.valorValidadoExtrato)}
                                     </span>
                                   </div>
                                   <div className="flex items-center justify-between gap-2">
@@ -3125,12 +2989,17 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                       R$ {formatCurrencyBR(saldoDevedor)}
                                     </span>
                                   </div>
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="text-slate-500">Validado Extrato:</span>
-                                    <span className="font-mono font-bold text-slate-900">
-                                      R$ {formatCurrencyBR(displayConciliated)}
-                                    </span>
-                                  </div>
+                                  {entriesTotal > draftTotals.valorValidadoExtrato + 0.009 && (
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-slate-500">Digitado (não conc.):</span>
+                                      <span className="font-mono font-semibold text-amber-700">
+                                        R${' '}
+                                        {formatCurrencyBR(
+                                          Math.max(0, entriesTotal - draftTotals.valorValidadoExtrato)
+                                        )}
+                                      </span>
+                                    </div>
+                                  )}
                                 </div>
 
                                 <div
@@ -3168,7 +3037,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                               >
                                 <div className="flex items-center gap-1.5">
                                   <span className="text-[10px] font-mono font-bold uppercase text-slate-500">
-                                    Conciliado
+                                    Pago Total
                                   </span>
                                   {renderConciliationToggle(
                                     order,
@@ -3216,6 +3085,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
 
         {/* Visualização Tabela (Desktop + Impressão) */}
         <div
+          ref={tableScrollContainerRef}
           id="print-report-area"
           className={
             viewMode === 'TABLE'
@@ -3230,13 +3100,14 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
           />
           <table className="w-full text-left border-collapse">
             <colgroup>
-              <col className="w-[126px]" />
-              <col className="min-w-[120px]" />
-              <col className="w-[108px]" />
-              <col className="w-[112px]" />
-              <col className="w-[208px]" />
-              <col className="w-[88px]" />
-              <col className="w-[86px]" />
+              <col className="w-[122px]" />
+              <col className="min-w-[116px]" />
+              <col className="w-[104px]" />
+              <col className="w-[110px]" />
+              <col className="w-[204px]" />
+              <col className="w-[68px]" />
+              <col className="w-[74px]" />
+              <col className="w-[84px]" />
             </colgroup>
             <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10px] font-mono uppercase tracking-tight text-slate-500">
               <tr>
@@ -3336,14 +3207,20 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                     ]}
                   />
                 </th>
+                <th
+                  className="py-2 px-1 font-semibold text-center leading-tight"
+                  title="Conciliação individual de cada pagamento com o extrato"
+                >
+                  Concil. Pagto
+                </th>
                 <th className="py-2 px-1 font-semibold text-center whitespace-nowrap">
                   <ColumnFilterSortHeader
-                    label="Conciliado"
+                    label="Pago Total"
                     align="center"
                     sortValue={sortBy}
                     onSortChange={v => setSortBy(v as FinancialSortBy)}
                     sortOptions={[
-                      { value: 'CONCILIADO_ASC', label: 'Conciliados primeiro', direction: 'asc' },
+                      { value: 'CONCILIADO_ASC', label: 'Pago Total primeiro', direction: 'asc' },
                       { value: 'CONCILIADO_DESC', label: 'Pendentes primeiro', direction: 'desc' },
                     ]}
                     filterTitle="Situação"
@@ -3439,7 +3316,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                               R$ {formatCurrencyBR(totalExtrato)}
                             </div>
                           </td>
-                          <td colSpan={2} className="py-2 px-1" />
+                          <td colSpan={3} className="py-2 px-1" />
                         </tr>
                       )}
                       {expanded &&
@@ -3467,7 +3344,6 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                           const {
                             entries,
                             draftTotals,
-                            entriesTotal,
                             saldoDevedor,
                           } = getOrderRowMetrics(order, record);
                           const paymentChannelUnits = getPaymentChannelUnitsForEntries(entries);
@@ -3506,6 +3382,8 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                   entry,
                                   financialChannels
                                 );
+                                const isEntryChecked = isEntryReconciled(entry, financialChannels);
+                                const isEntryLocked = isConciliated || isEntryChecked;
 
                                 return (
                                   <tr
@@ -3648,13 +3526,15 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                           </div>
                                           <div
                                             className={`text-[10px] font-semibold mt-0.5 ${
-                                              entriesTotal > 0 &&
-                                              Math.abs(entriesTotal - order.valorTotal) <= 0.01
+                                              saldoDevedor <= 0.009 &&
+                                              draftTotals.valorValidadoExtrato > 0
                                                 ? 'text-emerald-700'
+                                                : draftTotals.valorValidadoExtrato > 0
+                                                ? 'text-sky-700'
                                                 : 'text-slate-600'
                                             }`}
                                           >
-                                            Pago: R$ {formatCurrencyBR(entriesTotal)}
+                                            Pago: R$ {formatCurrencyBR(draftTotals.valorValidadoExtrato)}
                                           </div>
                                           <div
                                             className={`flex items-center justify-end gap-1 text-[10px] font-semibold mt-0.5 ${
@@ -3683,7 +3563,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                         <div className="flex items-center gap-1">
                                           <CurrencyInput
                                             fixedDecimals
-                                            disabled={isConciliated}
+                                            disabled={isEntryLocked}
                                             value={entry.valor}
                                             ariaLabel={`Valor do extrato ${entryIdx + 1} do pedido ${order.numeroPedido}`}
                                             placeholder="0,00"
@@ -3703,7 +3583,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                               }
                                             }}
                                             type="date"
-                                            disabled={isConciliated || (Number(entry.valor) || 0) <= 0}
+                                            disabled={isEntryLocked || (Number(entry.valor) || 0) <= 0}
                                             max={todayLocalDate}
                                             aria-label={`Data do extrato ${entryIdx + 1} do pedido ${order.numeroPedido}`}
                                             value={entryDateVal}
@@ -3717,7 +3597,9 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                             }
                                             title={
                                               isConciliated
-                                                ? 'Pedido conciliado — desmarque Conciliado para editar a data'
+                                                ? 'Pedido marcado como Pago Total — desmarque Pago Total para editar a data'
+                                                : isEntryChecked
+                                                ? 'Pagamento conciliado — desmarque o check azul do pagamento para editar a data'
                                                 : (Number(entry.valor) || 0) <= 0
                                                 ? 'Informe o Valor do Extrato (> 0) para habilitar a Data do Extrato'
                                                 : missingDateWarning ||
@@ -3738,7 +3620,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                               onClick={() => handleInlineAddEntry(order, record)}
                                               title={
                                                 isConciliated
-                                                  ? 'Pedido conciliado — desmarque Conciliado para adicionar lançamentos'
+                                                  ? 'Pedido marcado como Pago Total — desmarque Pago Total para adicionar lançamentos'
                                                   : 'Adicionar outro pagamento do extrato neste pedido'
                                               }
                                               aria-label={`Adicionar pagamento no pedido ${order.numeroPedido}`}
@@ -3750,11 +3632,13 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                         </div>
                                         <div className="flex items-center gap-1">
                                           <select
-                                            disabled={isConciliated}
+                                            disabled={isEntryLocked}
                                             aria-label={`Meio de pagamento ${entryIdx + 1} do pedido ${order.numeroPedido}`}
                                             title={
                                               isConciliated
-                                                ? 'Pedido conciliado — desmarque Conciliado para alterar o meio de pagamento'
+                                                ? 'Pedido marcado como Pago Total — desmarque Pago Total para alterar o meio de pagamento'
+                                                : isEntryChecked
+                                                ? 'Pagamento conciliado — desmarque o check azul do pagamento para alterar o meio'
                                                 : undefined
                                             }
                                             value={channelSelectVal}
@@ -3779,13 +3663,15 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                           {entries.length > 1 && (
                                             <button
                                               type="button"
-                                              disabled={isConciliated}
+                                              disabled={isEntryLocked}
                                               onClick={() =>
                                                 handleInlineRemoveEntry(order, record, entryIdx)
                                               }
                                               title={
                                                 isConciliated
-                                                  ? 'Pedido conciliado — desmarque Conciliado para remover lançamentos'
+                                                  ? 'Pedido marcado como Pago Total — desmarque Pago Total para remover lançamentos'
+                                                  : isEntryChecked
+                                                  ? 'Pagamento conciliado — desmarque o check azul para remover'
                                                   : 'Remover este lançamento'
                                               }
                                               aria-label={`Remover lançamento ${entryIdx + 1} do pedido ${order.numeroPedido}`}
@@ -3811,6 +3697,27 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                           ''
                                         )}
                                         {entryDateVal ? ` • ${formatDateBR(entryDateVal)}` : ''}
+                                      </span>
+                                    </td>
+
+                                    <td
+                                      className={`py-2 px-1 align-middle text-center text-[11px] whitespace-nowrap ${
+                                        entryIdx > 0 ? 'border-t border-dashed border-slate-200/80' : ''
+                                      }`}
+                                      onClick={e => e.stopPropagation()}
+                                    >
+                                      {renderEntryConciliationToggle(
+                                        order,
+                                        record,
+                                        entry,
+                                        entryIdx,
+                                        isEntryChecked,
+                                        isSaving,
+                                        isConciliated,
+                                        nfStatus === 'EMITIDA'
+                                      )}
+                                      <span className="hidden print:inline font-semibold text-xs">
+                                        {isEntryChecked ? 'Sim' : 'Não'}
                                       </span>
                                     </td>
 
@@ -3882,9 +3789,18 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                                 >
                                   <td
                                     colSpan={visibleColumnCount}
-                                    className={`px-3 py-2.5 ${accentBorderClass}`}
+                                    className={`p-2.5 align-top ${accentBorderClass}`}
                                   >
-                                    {renderOrderItemsSummary(order)}
+                                    <div
+                                      className="sticky left-2.5 max-w-full min-w-0 print:static print:w-full"
+                                      style={
+                                        tableViewportWidth > 0
+                                          ? { width: `${Math.max(280, tableViewportWidth - 20)}px` }
+                                          : undefined
+                                      }
+                                    >
+                                      {renderOrderItemsSummary(order)}
+                                    </div>
                                   </td>
                                 </tr>
                               )}
@@ -3967,7 +3883,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                       1. Conciliação com Extrato Bancário
                     </span>
                     <span className="text-[10px] text-slate-500">
-                      Preencha o valor e a data do extrato bancário e confirme a conciliação manualmente.
+                      Concilie cada pagamento individual no extrato e, com saldo devedor zero, marque Pago Total.
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -3976,23 +3892,26 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                     >
                       {RECONCILIATION_STATUS_LABELS[draftReconciliation.conciliacaoStatus]}
                     </span>
+                    <span className="text-[10px] font-mono font-bold uppercase text-slate-600">
+                      Pago Total:
+                    </span>
                     <div
                       className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5"
                       role="group"
-                      aria-label="Confirmar conciliação manual"
+                      aria-label="Confirmar pedido totalmente pago (Pago Total)"
                     >
                       <button
                         type="button"
                         disabled={draftNfStatus === 'EMITIDA'}
                         title={
                           draftNfStatus === 'EMITIDA'
-                            ? 'Volte a Nota Fiscal para "A emitir" para alterar Conciliado'
+                            ? 'Volte a Nota Fiscal para "A emitir" para alterar Pago Total'
                             : undefined
                         }
                         onClick={() => {
                           if (!draftConciliated) return;
                           const confirmed = window.confirm(
-                            `Deseja realmente desmarcar a conciliação do pedido #${editingOrder.numeroPedido}?\n\nOs campos de Valor / Data do Extrato serão reabilitados e a Nota Fiscal ficará bloqueada até conciliar novamente.`
+                            `Deseja realmente desmarcar "Pago Total" do pedido #${editingOrder.numeroPedido}?\n\nOs lançamentos individuais permanecem conciliados e podem ser editados/desmarcados separadamente, enquanto a Nota Fiscal ficará bloqueada até marcar "Pago Total" novamente.`
                           );
                           if (!confirmed) return;
                           setDraftConciliated(false);
@@ -4010,7 +3929,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                         disabled={draftNfStatus === 'EMITIDA'}
                         title={
                           draftNfStatus === 'EMITIDA'
-                            ? 'Volte a Nota Fiscal para "A emitir" para alterar Conciliado'
+                            ? 'Volte a Nota Fiscal para "A emitir" para alterar Pago Total'
                             : undefined
                         }
                         onClick={() => {
@@ -4044,6 +3963,9 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                       entry,
                       financialChannels
                     );
+                    const isEntryChecked = isEntryReconciled(entry, financialChannels);
+                    const isEntryLocked = draftConciliated || isEntryChecked;
+                    const entryBlockReason = getSingleEntryConciliationBlockReason(entry);
                     const modalResolvedCh =
                       (entry.meioPagamentoId
                         ? channelById.get(entry.meioPagamentoId)
@@ -4054,27 +3976,80 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                     return (
                     <div
                       key={entry.id}
-                      className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-2"
+                      className={`rounded-lg p-2.5 space-y-2 border ${
+                        isEntryChecked
+                          ? 'bg-sky-50/30 border-sky-300'
+                          : 'bg-white border-slate-200'
+                      }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[10px] font-mono font-bold uppercase text-slate-500">
                           Lançamento #{idx + 1}
                         </span>
-                        {draftEntries.length > 1 && (
-                          <button
-                            type="button"
-                            disabled={draftConciliated}
-                            onClick={() =>
-                              applyDraftEntriesWithNfSync(
-                                draftEntries.filter((_, i) => i !== idx)
-                              )
+                        <div className="flex items-center gap-3">
+                          <label
+                            className={`inline-flex items-center gap-1.5 text-[10px] font-bold select-none ${
+                              draftConciliated
+                                ? 'text-slate-400 cursor-not-allowed'
+                                : 'text-sky-800 cursor-pointer'
+                            }`}
+                            title={
+                              draftConciliated
+                                ? 'Desmarque Pago Total para alterar este pagamento'
+                                : isEntryChecked
+                                ? 'Pagamento conciliado com o extrato'
+                                : entryBlockReason || 'Confirmar conciliação deste pagamento no extrato'
                             }
-                            className="text-rose-500 hover:text-rose-700 inline-flex items-center gap-1 text-[10px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-rose-500"
                           >
-                            <Trash2 className="w-3 h-3" />
-                            <span>Remover</span>
-                          </button>
-                        )}
+                            <button
+                              type="button"
+                              role="checkbox"
+                              aria-checked={isEntryChecked}
+                              aria-label={`Conciliado no extrato do lançamento ${idx + 1}`}
+                              disabled={draftConciliated}
+                              onClick={() => {
+                                if (draftConciliated) return;
+                                if (!isEntryChecked) {
+                                  const reason = getSingleEntryConciliationBlockReason(entry);
+                                  if (reason) {
+                                    alert(reason);
+                                    return;
+                                  }
+                                }
+                                setDraftEntries(prev =>
+                                  prev.map((ent, i) =>
+                                    i === idx ? { ...ent, conciliado: !isEntryChecked } : ent
+                                  )
+                                );
+                              }}
+                              className={`inline-flex items-center justify-center w-4 h-4 rounded border-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                                isEntryChecked
+                                  ? 'bg-sky-600 border-sky-600 text-white'
+                                  : !entryBlockReason
+                                  ? 'bg-white border-sky-400 text-transparent hover:border-sky-600'
+                                  : 'bg-slate-100 border-slate-300 text-transparent'
+                              }`}
+                            >
+                              <Check className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />
+                            </button>
+                            <span>Conciliado no Extrato</span>
+                          </label>
+                          {draftEntries.length > 1 && (
+                            <button
+                              type="button"
+                              disabled={isEntryLocked}
+                              onClick={() =>
+                                applyDraftEntriesWithNfSync(
+                                  draftEntries.filter((_, i) => i !== idx)
+                                )
+                              }
+                              className="text-rose-500 hover:text-rose-700 inline-flex items-center gap-1 text-[10px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-rose-500"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Remover</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -4085,7 +4060,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                             </label>
                             <button
                               type="button"
-                              disabled={draftConciliated}
+                              disabled={isEntryLocked}
                               onClick={() => {
                                 setInlineChannelTargetIdx(idx);
                                 setInlineChannelUnitId(
@@ -4101,7 +4076,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                             </button>
                           </div>
                           <select
-                            disabled={draftConciliated}
+                            disabled={isEntryLocked}
                             value={entry.meioPagamentoId || entry.meioPagamentoNome || ''}
                             onChange={e => handleSelectChannelForEntry(idx, e.target.value)}
                             className={`w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 text-xs font-semibold disabled:bg-slate-100 disabled:opacity-75 disabled:border-slate-200 disabled:cursor-not-allowed ${getStatementChannelTextColorClass(
@@ -4123,7 +4098,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                             </label>
                             <button
                               type="button"
-                              disabled={draftConciliated}
+                              disabled={isEntryLocked}
                               onClick={() => {
                                 const othersSum = draftEntries.reduce(
                                   (sum, other, oIdx) =>
@@ -4159,7 +4134,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                           </div>
                           <CurrencyInput
                             fixedDecimals
-                            disabled={draftConciliated}
+                            disabled={isEntryLocked}
                             value={entry.valor}
                             onChangeValue={val => handleUpdateEntry(idx, { valor: val })}
                             className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2 font-mono font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-500 disabled:border-slate-200 disabled:cursor-not-allowed"
@@ -4251,7 +4226,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                           </label>
                           <input
                             type="date"
-                            disabled={draftConciliated}
+                            disabled={isEntryLocked}
                             value={entry.dataPagamento || ''}
                             onChange={e =>
                               handleUpdateEntry(idx, { dataPagamento: e.target.value })
@@ -4272,7 +4247,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                               }
                             }}
                             type="date"
-                            disabled={draftConciliated || (Number(entry.valor) || 0) <= 0}
+                            disabled={isEntryLocked || (Number(entry.valor) || 0) <= 0}
                             max={todayLocalDate}
                             value={entry.dataExtrato || ''}
                             onChange={e =>
@@ -4280,7 +4255,9 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                             }
                             title={
                               draftConciliated
-                                ? 'Pedido conciliado — desmarque Conciliado para editar a data'
+                                ? 'Pedido marcado como Pago Total — desmarque Pago Total para editar a data'
+                                : isEntryChecked
+                                ? 'Pagamento conciliado — desmarque "Conciliado no Extrato" para editar a data'
                                 : (Number(entry.valor) || 0) <= 0
                                 ? 'Informe o Valor Recebido (> 0) para habilitar a Data no Extrato'
                                 : undefined
@@ -4294,7 +4271,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                           </label>
                           <input
                             type="text"
-                            disabled={draftConciliated}
+                            disabled={isEntryLocked}
                             value={entry.referenciaExtrato || ''}
                             onChange={e =>
                               handleUpdateEntry(idx, { referenciaExtrato: e.target.value })
@@ -4335,21 +4312,28 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                       </strong>
                     </span>
                     <span className="text-slate-600">
-                      Diferença:{' '}
+                      Saldo Devedor:{' '}
                       <strong
                         className={
-                          editingOrder.valorTotal - draftReconciliation.valorConciliado > 0.01 &&
-                          !hasBonificadoInDraft
+                          !hasBonificadoInDraft &&
+                          editingOrder.valorTotal - draftReconciliation.valorConciliado > 0.009
                             ? 'text-amber-700'
                             : 'text-emerald-700'
                         }
                       >
                         R${' '}
                         {formatCurrencyBR(
-                          Math.max(0, editingOrder.valorTotal - draftReconciliation.valorConciliado)
+                          hasBonificadoInDraft
+                            ? 0
+                            : Math.max(0, editingOrder.valorTotal - draftReconciliation.valorConciliado)
                         )}
                       </strong>
                     </span>
+                    {draftReconciliation.canMarkConciliated && !draftConciliated && (
+                      <span className="text-[10px] font-sans font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                        Saldo zerado — pronto para marcar Pago Total
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -4387,21 +4371,15 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
 
                 <div className="grid grid-cols-3 gap-1.5">
                   {(() => {
-                    const modalEntriesTotal = Number(
-                      draftEntries
-                        .reduce((sum, ent) => sum + Math.max(0, Number(ent.valor) || 0), 0)
-                        .toFixed(2)
+                    const { saldoDevedor: modalSaldoDevedor } = computeConciliatedTotals(
+                      editingOrder,
+                      draftEntries,
+                      financialChannels
                     );
-                    const modalSaldoDevedor = hasBonificadoInDraft
-                      ? 0
-                      : Math.max(
-                          0,
-                          Number((editingOrder.valorTotal - modalEntriesTotal).toFixed(2))
-                        );
                     const canSwitchModalNf =
                       draftConciliated && modalSaldoDevedor <= 0.009;
                     const modalNfBlockedMsg = !draftConciliated
-                      ? 'Só é possível alterar a situação da Nota Fiscal quando o pedido estiver Conciliado.'
+                      ? 'Só é possível alterar a situação da Nota Fiscal quando o pedido estiver com Pago Total marcado.'
                       : 'Só é possível alterar a situação da Nota Fiscal quando o saldo devedor for igual a zero (R$ 0,00).';
 
                     return (['PENDENTE', 'EMITIDA', 'DISPENSADA'] as InvoiceStatus[]).map(st => {
@@ -4599,6 +4577,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                 type="button"
                 onClick={closeChannelsModal}
                 className="text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded-lg p-1.5 cursor-pointer transition-colors"
+                title="Fechar"
                 aria-label="Fechar meios de pagamento"
               >
                 <X className="w-4 h-4" />
@@ -5109,921 +5088,13 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         </div>
       )}
 
-      {/* Modal: Relatório de Faturamento (PDF / XLSX) */}
-      {isBillingReportModalOpen && (
-        <div
-          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-[70] flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:hidden"
-          onClick={closeBillingReportModal}
-        >
-          <div
-            className={`bg-white rounded-2xl shadow-xl border border-slate-200 w-full min-w-0 max-w-full ${
-              billingReportStep === 'preview' ? 'sm:max-w-6xl' : 'max-w-2xl'
-            } overflow-hidden flex flex-col max-h-[92vh] transition-all`}
-            onClick={e => e.stopPropagation()}
-          >
-            <div className="px-3.5 py-3 sm:px-6 sm:py-4 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50 shrink-0">
-              <div className="min-w-0">
-                <h2 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
-                  {billingReportStep === 'preview' ? (
-                    <Eye className="w-4 h-4 text-brand-600 shrink-0" />
-                  ) : (
-                    <FileSpreadsheet className="w-4 h-4 text-brand-600 shrink-0" />
-                  )}
-                  <span>
-                    {billingReportStep === 'preview'
-                      ? 'Prévia — Relatório de Faturamento'
-                      : 'Relatório de Faturamento'}
-                  </span>
-                </h2>
-                <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                  {billingReportStep === 'preview'
-                    ? 'Confira o relatório completo (PDF e abas do Excel) antes de baixar'
-                    : 'Agrupado por Unidade e Conciliação • Classificado por Data do Extrato • PDF ou Excel (.xlsx)'}
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {billingReportStep === 'preview' && (
-                  <button
-                    type="button"
-                    disabled={exportingBillingFormat !== null}
-                    onClick={() => {
-                      clearBillingPreview();
-                      setBillingReportStep('config');
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg cursor-pointer"
-                  >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Ajustar Filtros</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={closeBillingReportModal}
-                  aria-label="Fechar modal"
-                  className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 rounded-lg cursor-pointer shrink-0"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="p-3 sm:p-5 overflow-y-auto space-y-3 sm:space-y-4 text-xs flex-1">
-              {billingReportStep === 'preview' ? (
-                (() => {
-                  const renderFaturamentoTablePreview = () => (
-                    <div className="bg-white border border-slate-300 rounded-xl shadow-sm overflow-hidden">
-                      <div className="px-4 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <div className="text-sm font-extrabold tracking-tight">
-                            BEJU CARAMELOS — RELATÓRIO DE FATURAMENTO
-                          </div>
-                          <div className="text-[11px] text-slate-300">
-                            Agrupado por Unidade e Conciliação • Classificado por Data do Extrato
-                          </div>
-                        </div>
-                        <span className="text-[10px] font-mono text-slate-300">
-                          {billingReportData.totalOrders} ped. • Emitido em {billingReportData.generatedAtLabel}
-                        </span>
-                      </div>
-
-                      <div className="px-3 py-1.5 bg-blue-50 border-b border-blue-200 text-[10px] text-blue-900 font-semibold">
-                        Unidade: <strong>{billingReportData.unitLabel}</strong> • Situação:{' '}
-                        <strong>{billingReportData.filterLabel}</strong> • Período:{' '}
-                        <strong>{billingReportData.dateFilterLabel}</strong> • Extrato:{' '}
-                        <strong>{billingReportData.statementPeriodLabel}</strong>
-                      </div>
-
-                      <div className="overflow-x-auto max-w-full max-h-[54vh]">
-                        <table className="w-full min-w-[780px] text-left border-collapse text-[11px]">
-                          <thead className="sticky top-0 z-10 bg-emerald-700 text-white text-[10px] font-bold">
-                            <tr>
-                              <th className="py-2 px-2 text-center border border-emerald-800">Data Extrato</th>
-                              <th className="py-2 px-2 text-center border border-emerald-800">Pedido</th>
-                              <th className="py-2 px-2 text-left border border-emerald-800">Cliente</th>
-                              <th className="py-2 px-2 text-right border border-emerald-800">Valor</th>
-                              <th className="py-2 px-2 text-right border border-emerald-800">Valor Recebido</th>
-                              <th className="py-2 px-2 text-right border border-emerald-800">Saldo a Receber</th>
-                              <th className="py-2 px-2 text-center border border-emerald-800">Forma de Pagamento</th>
-                              <th className="py-2 px-2 text-center border border-emerald-800">Nota Fiscal</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {billingReportData.groups.length === 0 ? (
-                              <tr>
-                                <td colSpan={8} className="py-8 text-center text-slate-500 italic">
-                                  Nenhum pedido encontrado para os filtros do Relatório de Faturamento.
-                                </td>
-                              </tr>
-                            ) : (
-                              billingReportData.groups.map(group => (
-                                <React.Fragment key={`prev-${group.unidadeId}-${group.unidadeNome}`}>
-                                  <tr className="bg-emerald-100 text-emerald-950 font-bold text-[11px]">
-                                    <td colSpan={8} className="py-1.5 px-2.5 border border-emerald-200">
-                                      UNIDADE: {group.unidadeNome.toUpperCase()} ({group.rows.length} pedido(s))
-                                    </td>
-                                  </tr>
-                                  {group.subgroups.map(sg => {
-                                    const isSubConc = sg.key === 'CONCILIADO';
-                                    return (
-                                      <React.Fragment key={`prev-${group.unidadeId}-${group.unidadeNome}-${sg.key}`}>
-                                        <tr
-                                          className={
-                                            isSubConc
-                                              ? 'bg-emerald-50 text-emerald-800 font-bold text-[10.5px]'
-                                              : 'bg-amber-50 text-amber-800 font-bold text-[10.5px]'
-                                          }
-                                        >
-                                          <td colSpan={8} className="py-1 px-3 border border-slate-200">
-                                            {sg.label.toUpperCase()} ({sg.rows.length} pedido(s))
-                                          </td>
-                                        </tr>
-                                        {sg.rows.map((row, rIdx) => {
-                                          const hasOpen = Number(row.saldoAReceber) > 0.009;
-                                          const recVal = Number(row.valorRecebido) || 0;
-                                          const nfLabel =
-                                            row.nfStatusLabel ||
-                                            (row.nfStatus === 'EMITIDA'
-                                              ? 'Emitida'
-                                              : row.nfStatus === 'DISPENSADA'
-                                              ? 'Dispensada'
-                                              : 'A emitir');
-                                          return (
-                                            <tr
-                                              key={`${row.numeroPedido}-${rIdx}`}
-                                              className={rIdx % 2 === 0 ? 'bg-white' : 'bg-slate-50'}
-                                            >
-                                              <td className="py-1.5 px-2 text-center font-mono text-slate-700 border border-slate-200 whitespace-nowrap">
-                                                {row.dataExtratoLabel || '—'}
-                                              </td>
-                                              <td className="py-1.5 px-2 text-center font-mono font-bold text-slate-900 border border-slate-200 whitespace-nowrap">
-                                                {formatPedidoWithPaymentMethod(
-                                                  row.numeroPedido,
-                                                  row.formaPagamentoPedido
-                                                )}
-                                              </td>
-                                              <td className="py-1.5 px-2 text-slate-900 border border-slate-200">
-                                                {row.clienteNome}
-                                              </td>
-                                              <td className="py-1.5 px-2 text-right font-mono font-bold text-slate-900 border border-slate-200 whitespace-nowrap">
-                                                R$ {formatCurrencyBR(row.valor)}
-                                              </td>
-                                              <td
-                                                className={`py-1.5 px-2 text-right font-mono border border-slate-200 whitespace-nowrap ${
-                                                  recVal > 0 ? 'font-bold text-emerald-700' : 'text-slate-500'
-                                                }`}
-                                              >
-                                                R$ {formatCurrencyBR(recVal)}
-                                              </td>
-                                              <td
-                                                className={`py-1.5 px-2 text-right font-mono border border-slate-200 whitespace-nowrap ${
-                                                  hasOpen
-                                                    ? 'bg-rose-50 font-bold text-rose-700'
-                                                    : 'text-emerald-700'
-                                                }`}
-                                              >
-                                                R$ {formatCurrencyBR(row.saldoAReceber)}
-                                              </td>
-                                              <td className="py-1.5 px-2 text-center font-semibold text-slate-700 border border-slate-200 whitespace-nowrap">
-                                                {row.formaPagamentoFinanceiro || '—'}
-                                              </td>
-                                              <td className="py-1.5 px-2 text-center border border-slate-200 whitespace-nowrap">
-                                                <span
-                                                  className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                                    INVOICE_STATUS_BADGES[row.nfStatus]
-                                                  }`}
-                                                >
-                                                  {nfLabel}
-                                                </span>
-                                              </td>
-                                            </tr>
-                                          );
-                                        })}
-                                        <tr
-                                          className={
-                                            isSubConc
-                                              ? 'bg-emerald-50/70 text-emerald-950 font-bold text-[10.5px]'
-                                              : 'bg-amber-100/70 text-amber-900 font-bold text-[10.5px]'
-                                          }
-                                        >
-                                          <td colSpan={3} className="py-1.5 px-2.5 border border-slate-200">
-                                            Subtotal {sg.label} ({sg.rows.length} pedido(s))
-                                          </td>
-                                          <td className="py-1.5 px-2 text-right font-mono border border-slate-200 whitespace-nowrap">
-                                            R$ {formatCurrencyBR(sg.totalValor)}
-                                          </td>
-                                          <td className="py-1.5 px-2 text-right font-mono border border-slate-200 whitespace-nowrap">
-                                            R$ {formatCurrencyBR(sg.totalRecebido)}
-                                          </td>
-                                          <td
-                                            className={`py-1.5 px-2 text-right font-mono border border-slate-200 whitespace-nowrap ${
-                                              sg.totalSaldo > 0.009 ? 'text-rose-700' : ''
-                                            }`}
-                                          >
-                                            R$ {formatCurrencyBR(sg.totalSaldo)}
-                                          </td>
-                                          <td colSpan={2} className="py-1.5 px-2 border border-slate-200" />
-                                        </tr>
-                                      </React.Fragment>
-                                    );
-                                  })}
-                                  <tr className="bg-emerald-100 text-emerald-950 font-bold text-[11px]">
-                                    <td colSpan={3} className="py-1.5 px-2.5 border border-emerald-200">
-                                      Subtotal Unidade — {group.unidadeNome} ({group.rows.length} pedido(s))
-                                    </td>
-                                    <td className="py-1.5 px-2 text-right font-mono border border-emerald-200 whitespace-nowrap">
-                                      R$ {formatCurrencyBR(group.totalValor)}
-                                    </td>
-                                    <td className="py-1.5 px-2 text-right font-mono border border-emerald-200 whitespace-nowrap">
-                                      R$ {formatCurrencyBR(group.totalRecebido)}
-                                    </td>
-                                    <td
-                                      className={`py-1.5 px-2 text-right font-mono border border-emerald-200 whitespace-nowrap ${
-                                        group.totalSaldo > 0.009 ? 'text-rose-700' : ''
-                                      }`}
-                                    >
-                                      R$ {formatCurrencyBR(group.totalSaldo)}
-                                    </td>
-                                    <td colSpan={2} className="py-1.5 px-2 border border-emerald-200" />
-                                  </tr>
-                                </React.Fragment>
-                              ))
-                            )}
-                          </tbody>
-                          <tfoot>
-                            <tr className="bg-emerald-800 text-white font-bold text-[11px]">
-                              <td colSpan={3} className="py-2 px-2.5 border border-emerald-900">
-                                TOTAL GERAL ({billingReportData.totalOrders} ped. • {billingReportData.groups.length} unid.)
-                              </td>
-                              <td className="py-2 px-2 text-right font-mono border border-emerald-900 whitespace-nowrap">
-                                R$ {formatCurrencyBR(billingReportData.grandTotalValor)}
-                              </td>
-                              <td className="py-2 px-2 text-right font-mono border border-emerald-900 whitespace-nowrap">
-                                R$ {formatCurrencyBR(billingReportData.grandTotalRecebido)}
-                              </td>
-                              <td className="py-2 px-2 text-right font-mono border border-emerald-900 whitespace-nowrap">
-                                R$ {formatCurrencyBR(billingReportData.grandTotalSaldo)}
-                              </td>
-                              <td colSpan={2} className="py-2 px-2 border border-emerald-900" />
-                            </tr>
-                          </tfoot>
-                        </table>
-                      </div>
-                      {billingReportData.bonificadoRows.length > 0 && (
-                        <div className="border border-purple-200 rounded-xl overflow-hidden bg-white">
-                          <div className="px-3 py-2 bg-purple-800 text-white flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono font-bold uppercase tracking-wider">
-                            <span className="inline-flex items-center gap-1.5 min-w-0">
-                              <Gift className="w-3.5 h-3.5 shrink-0" />
-                              Pedidos Bonificados (Cortesias — fora do faturamento)
-                            </span>
-                            <span className="shrink-0">
-                              {billingReportData.totalBonificados} ped. • R$ {formatCurrencyBR(billingReportData.grandTotalBonificadoComercial)}
-                            </span>
-                          </div>
-                          <div className="overflow-x-auto max-w-full">
-                            <table className="w-full text-left border-collapse text-[11px]">
-                              <thead className="bg-purple-100 text-purple-900 font-bold text-[10px] uppercase">
-                                <tr>
-                                  <th className="py-1.5 px-2 border border-purple-200 text-center">Data Pedido</th>
-                                  <th className="py-1.5 px-2 border border-purple-200">Unidade</th>
-                                  <th className="py-1.5 px-2 border border-purple-200 text-center">Pedido</th>
-                                  <th className="py-1.5 px-2 border border-purple-200">Cliente</th>
-                                  <th className="py-1.5 px-2 border border-purple-200">Motivo</th>
-                                  <th className="py-1.5 px-2 border border-purple-200 text-right">Valor Comercial</th>
-                                  <th className="py-1.5 px-2 border border-purple-200 text-center">Nota Fiscal</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {billingReportData.bonificadoRows.map((bRow, bIdx) => (
-                                  <tr
-                                    key={`prev-bonif-${bRow.unidadeId}-${bRow.numeroPedido}-${bIdx}`}
-                                    className={bIdx % 2 === 0 ? 'bg-white' : 'bg-purple-50/50'}
-                                  >
-                                    <td className="py-1.5 px-2 border border-purple-200 text-center font-mono whitespace-nowrap">
-                                      {bRow.dataPedidoLabel || '—'}
-                                    </td>
-                                    <td className="py-1.5 px-2 border border-purple-200 font-semibold text-slate-800">
-                                      {bRow.unidadeNome}
-                                    </td>
-                                    <td className="py-1.5 px-2 border border-purple-200 text-center font-mono font-bold text-slate-900 whitespace-nowrap">
-                                      {bRow.numeroPedido}
-                                    </td>
-                                    <td className="py-1.5 px-2 border border-purple-200 text-slate-700">
-                                      {bRow.clienteNome}
-                                    </td>
-                                    <td className="py-1.5 px-2 border border-purple-200 text-purple-800 font-medium">
-                                      {bRow.motivoLabel}
-                                    </td>
-                                    <td className="py-1.5 px-2 border border-purple-200 text-right font-mono font-bold text-purple-900 whitespace-nowrap">
-                                      R$ {formatCurrencyBR(bRow.valorComercial)}
-                                    </td>
-                                    <td className="py-1.5 px-2 border border-purple-200 text-center whitespace-nowrap">
-                                      {bRow.nfStatusLabel}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                              <tfoot>
-                                <tr className="bg-purple-100 text-purple-900 font-bold text-[11px]">
-                                  <td colSpan={5} className="py-1.5 px-2.5 border border-purple-200">
-                                    TOTAL DE BONIFICAÇÕES ({billingReportData.totalBonificados} pedido(s) — fora do faturamento)
-                                  </td>
-                                  <td className="py-1.5 px-2 border border-purple-200 text-right font-mono whitespace-nowrap">
-                                    R$ {formatCurrencyBR(billingReportData.grandTotalBonificadoComercial)}
-                                  </td>
-                                  <td className="py-1.5 px-2 border border-purple-200 text-center text-[10px]">
-                                    R$ 0,00 faturado
-                                  </td>
-                                </tr>
-                              </tfoot>
-                            </table>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-
-                  const totalConcCount = billingReportData.groups.reduce(
-                    (s, g) => s + (g.subgroups.find(sg => sg.key === 'CONCILIADO')?.rows.length || 0),
-                    0
-                  );
-                  const totalNonConcCount = billingReportData.groups.reduce(
-                    (s, g) =>
-                      s + (g.subgroups.find(sg => sg.key === 'NAO_CONCILIADO')?.rows.length || 0),
-                    0
-                  );
-
-                  return (
-                    <div className="space-y-3">
-                      <div className="inline-flex flex-wrap rounded-lg border border-slate-300 bg-slate-100 p-0.5 gap-0.5">
-                        <button
-                          type="button"
-                          onClick={() => setBillingPreviewTab('pdf')}
-                          className={`px-3 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
-                            billingPreviewTab === 'pdf'
-                              ? 'bg-white text-rose-700 shadow-2xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          PDF (A4 Paisagem)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setBillingPreviewTab('faturamento')}
-                          className={`px-3 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
-                            billingPreviewTab === 'faturamento'
-                              ? 'bg-white text-emerald-800 shadow-2xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          Tabela / Aba 1: Relatorio_Faturamento
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setBillingPreviewTab('resumo')}
-                          className={`px-3 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
-                            billingPreviewTab === 'resumo'
-                              ? 'bg-white text-emerald-800 shadow-2xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          Aba 2: Resumo_Unidades
-                        </button>
-                      </div>
-
-                      {billingPreviewTab === 'pdf' && billingPdfPreviewUrl ? (
-                        <div className="space-y-3">
-                          <div className="hidden sm:block">
-                            <iframe
-                              src={billingPdfPreviewUrl}
-                              title="Prévia do Relatório de Faturamento PDF"
-                              className="w-full h-[64vh] rounded-xl border border-slate-300 bg-slate-100"
-                            />
-                          </div>
-                          <div className="sm:hidden space-y-2.5">
-                            <div className="flex items-center justify-between gap-2 bg-blue-50 border border-blue-200 rounded-xl p-2.5">
-                              <span className="text-[11px] font-semibold text-blue-900">
-                                Prévia do PDF pronta
-                              </span>
-                              <a
-                                href={billingPdfPreviewUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-blue-300 rounded-lg text-[11px] font-bold text-blue-800"
-                              >
-                                <ExternalLink className="w-3 h-3" />
-                                <span>Abrir PDF</span>
-                              </a>
-                            </div>
-                            {renderFaturamentoTablePreview()}
-                          </div>
-                        </div>
-                      ) : billingPreviewTab === 'resumo' ? (
-                        <div className="bg-white border border-slate-300 rounded-xl shadow-sm overflow-hidden">
-                          <div className="px-4 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
-                            <div>
-                              <div className="text-sm font-extrabold tracking-tight">
-                                BEJU CARAMELOS — RESUMO POR UNIDADE
-                              </div>
-                              <div className="text-[11px] text-slate-300">
-                                Consolidado de Faturamento, Conciliação e Saldo a Receber
-                              </div>
-                            </div>
-                            <span className="text-[10px] font-mono text-slate-300">
-                              {billingReportData.groups.length} unidade(s) • Emitido em {billingReportData.generatedAtLabel}
-                            </span>
-                          </div>
-                          <div className="overflow-x-auto max-w-full max-h-[54vh]">
-                            <table className="w-full min-w-[620px] text-left border-collapse text-[11px]">
-                              <thead className="sticky top-0 z-10 bg-emerald-700 text-white text-[10px] font-bold">
-                                <tr>
-                                  <th className="py-2 px-2.5 text-left border border-emerald-800">Unidade</th>
-                                  <th className="py-2 px-2 text-center border border-emerald-800">Pedidos</th>
-                                  <th className="py-2 px-2 text-center border border-emerald-800">Conciliados</th>
-                                  <th className="py-2 px-2 text-center border border-emerald-800">Não Conciliados</th>
-                                  <th className="py-2 px-2 text-right border border-emerald-800">Valor Total</th>
-                                  <th className="py-2 px-2 text-right border border-emerald-800">Valor Recebido</th>
-                                  <th className="py-2 px-2.5 text-right border border-emerald-800">Saldo a Receber</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {billingReportData.groups.length === 0 ? (
-                                  <tr>
-                                    <td colSpan={7} className="py-8 text-center text-slate-500 italic">
-                                      Nenhuma unidade encontrada nos filtros selecionados.
-                                    </td>
-                                  </tr>
-                                ) : (
-                                  billingReportData.groups.map((group, idx) => {
-                                    const cCount =
-                                      group.subgroups.find(sg => sg.key === 'CONCILIADO')?.rows
-                                        .length || 0;
-                                    const ncCount =
-                                      group.subgroups.find(sg => sg.key === 'NAO_CONCILIADO')?.rows
-                                        .length || 0;
-                                    return (
-                                      <tr
-                                        key={`sum-${group.unidadeId}-${group.unidadeNome}`}
-                                        className={idx % 2 === 0 ? 'bg-white' : 'bg-slate-50'}
-                                      >
-                                        <td className="py-1.5 px-2.5 font-bold text-slate-900 border border-slate-200">
-                                          {group.unidadeNome}
-                                        </td>
-                                        <td className="py-1.5 px-2 text-center font-mono text-slate-700 border border-slate-200">
-                                          {group.rows.length}
-                                        </td>
-                                        <td className="py-1.5 px-2 text-center font-mono font-bold text-emerald-700 border border-slate-200">
-                                          {cCount}
-                                        </td>
-                                        <td className="py-1.5 px-2 text-center font-mono font-bold text-amber-700 border border-slate-200">
-                                          {ncCount}
-                                        </td>
-                                        <td className="py-1.5 px-2 text-right font-mono font-bold text-slate-900 border border-slate-200 whitespace-nowrap">
-                                          R$ {formatCurrencyBR(group.totalValor)}
-                                        </td>
-                                        <td className="py-1.5 px-2 text-right font-mono font-bold text-emerald-700 border border-slate-200 whitespace-nowrap">
-                                          R$ {formatCurrencyBR(group.totalRecebido)}
-                                        </td>
-                                        <td
-                                          className={`py-1.5 px-2.5 text-right font-mono font-bold border border-slate-200 whitespace-nowrap ${
-                                            group.totalSaldo > 0.009
-                                              ? 'text-rose-700 bg-rose-50'
-                                              : 'text-emerald-700'
-                                          }`}
-                                        >
-                                          R$ {formatCurrencyBR(group.totalSaldo)}
-                                        </td>
-                                      </tr>
-                                    );
-                                  })
-                                )}
-                              </tbody>
-                              <tfoot>
-                                <tr className="bg-emerald-800 text-white font-bold text-[11px]">
-                                  <td className="py-2 px-2.5 border border-emerald-900">
-                                    TOTAL GERAL ({billingReportData.groups.length} unid.)
-                                  </td>
-                                  <td className="py-2 px-2 text-center font-mono border border-emerald-900">
-                                    {billingReportData.totalOrders}
-                                  </td>
-                                  <td className="py-2 px-2 text-center font-mono border border-emerald-900">
-                                    {totalConcCount}
-                                  </td>
-                                  <td className="py-2 px-2 text-center font-mono border border-emerald-900">
-                                    {totalNonConcCount}
-                                  </td>
-                                  <td className="py-2 px-2 text-right font-mono border border-emerald-900 whitespace-nowrap">
-                                    R$ {formatCurrencyBR(billingReportData.grandTotalValor)}
-                                  </td>
-                                  <td className="py-2 px-2 text-right font-mono border border-emerald-900 whitespace-nowrap">
-                                    R$ {formatCurrencyBR(billingReportData.grandTotalRecebido)}
-                                  </td>
-                                  <td className="py-2 px-2.5 text-right font-mono border border-emerald-900 whitespace-nowrap">
-                                    R$ {formatCurrencyBR(billingReportData.grandTotalSaldo)}
-                                  </td>
-                                </tr>
-                              </tfoot>
-                            </table>
-                          </div>
-                        </div>
-                      ) : (
-                        renderFaturamentoTablePreview()
-                      )}
-                    </div>
-                  );
-                })()
-              ) : (
-                <>
-              {/* Unidade/Situação + Período do Extrato */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500">
-                      Unidade e Situação
-                    </label>
-                    {(billingReportUnitId !== 'all' || billingReportStatus !== 'TODOS') && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setBillingReportUnitId('all');
-                          setBillingReportStatus('TODOS');
-                        }}
-                        className="text-[10px] font-bold text-brand-700 hover:underline cursor-pointer"
-                      >
-                        Limpar
-                      </button>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <div>
-                      <span className="block text-[9px] font-semibold text-slate-500 mb-0.5">
-                        Unidade
-                      </span>
-                      <div className="relative">
-                        <select
-                          aria-label="Filtrar relatório por unidade"
-                          value={billingReportUnitId}
-                          onChange={e => setBillingReportUnitId(e.target.value)}
-                          className="w-full h-8 appearance-none bg-white border border-slate-300 rounded-lg pl-2 pr-6 text-[11px] font-semibold text-slate-800 outline-none focus:border-brand-500 cursor-pointer"
-                        >
-                          <option value="all">Todas as Unidades</option>
-                          {sortedBillingUnits.map(unit => (
-                            <option key={unit.id} value={unit.id}>
-                              {unit.nome}
-                            </option>
-                          ))}
-                        </select>
-                        <ChevronDown
-                          className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2"
-                          aria-hidden="true"
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <span className="block text-[9px] font-semibold text-slate-500 mb-0.5">
-                        Situação
-                      </span>
-                      <div className="relative">
-                        <select
-                          aria-label="Filtrar relatório por situação"
-                          value={billingReportStatus}
-                          onChange={e =>
-                            setBillingReportStatus(e.target.value as BillingReportStatusFilter)
-                          }
-                          className="w-full h-8 appearance-none bg-white border border-slate-300 rounded-lg pl-2 pr-6 text-[11px] font-semibold text-slate-800 outline-none focus:border-brand-500 cursor-pointer"
-                        >
-                          {Object.entries(BILLING_REPORT_STATUS_LABELS).map(([k, label]) => (
-                            <option key={k} value={k}>
-                              {label}
-                            </option>
-                          ))}
-                        </select>
-                        <ChevronDown
-                          className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2"
-                          aria-hidden="true"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500">
-                      Data do Extrato (opcional)
-                    </label>
-                    {(billingReportStartDate || billingReportEndDate) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setBillingReportStartDate('');
-                          setBillingReportEndDate('');
-                        }}
-                        className="text-[10px] font-bold text-brand-700 hover:underline cursor-pointer"
-                      >
-                        Limpar
-                      </button>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <div>
-                      <span className="block text-[9px] font-semibold text-slate-500 mb-0.5">
-                        De
-                      </span>
-                      <input
-                        type="date"
-                        max={todayLocalDate}
-                        value={billingReportStartDate}
-                        onChange={e => setBillingReportStartDate(e.target.value)}
-                        aria-label="Data inicial do extrato"
-                        className="w-full h-8 bg-white border border-slate-300 rounded-lg px-2 font-mono text-[11px] text-slate-800"
-                      />
-                    </div>
-                    <div>
-                      <span className="block text-[9px] font-semibold text-slate-500 mb-0.5">
-                        Até
-                      </span>
-                      <input
-                        type="date"
-                        max={todayLocalDate}
-                        value={billingReportEndDate}
-                        onChange={e => setBillingReportEndDate(e.target.value)}
-                        aria-label="Data final do extrato"
-                        className="w-full h-8 bg-white border border-slate-300 rounded-lg px-2 font-mono text-[11px] text-slate-800"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* KPIs de prévia */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
-                  <span className="text-[10px] font-mono uppercase text-slate-500 block">
-                    Pedidos
-                  </span>
-                  <span className="text-sm font-mono font-bold text-slate-900">
-                    {billingReportData.totalOrders}
-                  </span>
-                  <span className="text-[10px] text-slate-500 block">
-                    {billingReportData.groups.length} unidade(s)
-                  </span>
-                </div>
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
-                  <span className="text-[10px] font-mono uppercase text-slate-500 block">
-                    Valor
-                  </span>
-                  <span className="text-sm font-mono font-bold text-slate-900">
-                    R$ {formatCurrencyBR(billingReportData.grandTotalValor)}
-                  </span>
-                </div>
-                <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
-                  <span className="text-[10px] font-mono uppercase text-emerald-800 block">
-                    Valor Recebido
-                  </span>
-                  <span className="text-sm font-mono font-bold text-emerald-700">
-                    R$ {formatCurrencyBR(billingReportData.grandTotalRecebido)}
-                  </span>
-                </div>
-                <div
-                  className={`border rounded-xl p-2.5 ${
-                    billingReportData.grandTotalSaldo > 0.009
-                      ? 'bg-rose-50 border-rose-200'
-                      : 'bg-emerald-50 border-emerald-200'
-                  }`}
-                >
-                  <span
-                    className={`text-[10px] font-mono uppercase block ${
-                      billingReportData.grandTotalSaldo > 0.009
-                        ? 'text-rose-800'
-                        : 'text-emerald-800'
-                    }`}
-                  >
-                    Saldo a Receber
-                  </span>
-                  <span
-                    className={`text-sm font-mono font-bold ${
-                      billingReportData.grandTotalSaldo > 0.009
-                        ? 'text-rose-700'
-                        : 'text-emerald-700'
-                    }`}
-                  >
-                    R$ {formatCurrencyBR(billingReportData.grandTotalSaldo)}
-                  </span>
-                </div>
-              </div>
-
-              {/* Prévia agrupada por Unidade */}
-              <div className="border border-slate-200 rounded-xl overflow-hidden">
-                <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                  <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-600">
-                    Prévia por Unidade
-                  </span>
-                  <span className="text-[10px] font-mono text-slate-500">
-                    Ordem: Data do Extrato ↑
-                  </span>
-                </div>
-                {billingReportData.groups.length === 0 ? (
-                  <div className="py-6 text-center text-xs text-slate-400">
-                    Nenhum pedido encontrado com os filtros selecionados.
-                  </div>
-                ) : (
-                  <div className="max-h-44 overflow-y-auto overflow-x-auto max-w-full">
-                    <table className="w-full text-left border-collapse text-[11px]">
-                      <thead className="sticky top-0 bg-emerald-50 border-b border-emerald-200 text-[10px] font-mono uppercase text-emerald-900">
-                        <tr>
-                          <th className="py-1.5 px-2.5 font-bold">Unidade</th>
-                          <th className="py-1.5 px-2 text-center font-bold">Ped.</th>
-                          <th className="py-1.5 px-2 text-right font-bold">Valor</th>
-                          <th className="py-1.5 px-2 text-right font-bold">Recebido</th>
-                          <th className="py-1.5 px-2.5 text-right font-bold">Saldo</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {billingReportData.groups.map(group => (
-                          <React.Fragment key={`${group.unidadeId}-${group.unidadeNome}`}>
-                            <tr className="bg-emerald-50/40">
-                              <td className="py-1.5 px-2.5 font-bold text-slate-900">
-                                {group.unidadeNome}
-                              </td>
-                              <td className="py-1.5 px-2 text-center font-mono font-bold text-slate-700">
-                                {group.rows.length}
-                              </td>
-                              <td className="py-1.5 px-2 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
-                                R$ {formatCurrencyBR(group.totalValor)}
-                              </td>
-                              <td className="py-1.5 px-2 text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
-                                R$ {formatCurrencyBR(group.totalRecebido)}
-                              </td>
-                              <td
-                                className={`py-1.5 px-2.5 text-right font-mono font-bold whitespace-nowrap ${
-                                  group.totalSaldo > 0.009
-                                    ? 'text-rose-600'
-                                    : 'text-emerald-700'
-                                }`}
-                              >
-                                R$ {formatCurrencyBR(group.totalSaldo)}
-                              </td>
-                            </tr>
-                            {group.subgroups.map(sg => (
-                              <tr
-                                key={`${group.unidadeId}-${group.unidadeNome}-${sg.key}`}
-                                className="bg-white"
-                              >
-                                <td className="py-1 pl-5 pr-2 text-[10px] font-semibold">
-                                  <span
-                                    className={
-                                      sg.key === 'CONCILIADO'
-                                        ? 'text-emerald-700'
-                                        : 'text-amber-700'
-                                    }
-                                  >
-                                    ↳ {sg.label}
-                                  </span>
-                                </td>
-                                <td className="py-1 px-2 text-center font-mono text-[10px] text-slate-600">
-                                  {sg.rows.length}
-                                </td>
-                                <td className="py-1 px-2 text-right font-mono text-[10px] text-slate-700 whitespace-nowrap">
-                                  R$ {formatCurrencyBR(sg.totalValor)}
-                                </td>
-                                <td className="py-1 px-2 text-right font-mono text-[10px] text-emerald-700 whitespace-nowrap">
-                                  R$ {formatCurrencyBR(sg.totalRecebido)}
-                                </td>
-                                <td
-                                  className={`py-1 px-2.5 text-right font-mono text-[10px] font-semibold whitespace-nowrap ${
-                                    sg.totalSaldo > 0.009
-                                      ? 'text-rose-600'
-                                      : 'text-emerald-700'
-                                  }`}
-                                >
-                                  R$ {formatCurrencyBR(sg.totalSaldo)}
-                                </td>
-                              </tr>
-                            ))}
-                          </React.Fragment>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-
-              {billingReportData.bonificadoRows.length > 0 && (
-                <div className="border border-purple-200 rounded-xl overflow-hidden">
-                  <div className="px-3 py-2 bg-purple-50 border-b border-purple-200 flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 min-w-0 text-[10px] font-mono font-bold uppercase tracking-wider text-purple-900">
-                      <Gift className="w-3.5 h-3.5 text-purple-700 shrink-0" />
-                      Pedidos Bonificados (Cortesias — fora do faturamento)
-                    </span>
-                    <span className="text-[10px] font-mono font-bold text-purple-800 shrink-0">
-                      {billingReportData.totalBonificados} ped. • R$ {formatCurrencyBR(billingReportData.grandTotalBonificadoComercial)}
-                    </span>
-                  </div>
-                  <div className="max-h-36 overflow-y-auto overflow-x-auto max-w-full">
-                    <table className="w-full text-left border-collapse text-[11px]">
-                      <thead className="sticky top-0 bg-purple-50/90 border-b border-purple-200 text-[10px] font-mono uppercase text-purple-900">
-                        <tr>
-                          <th className="py-1.5 px-2 font-bold">Unidade</th>
-                          <th className="py-1.5 px-2 font-bold">Pedido</th>
-                          <th className="py-1.5 px-2 font-bold">Cliente</th>
-                          <th className="py-1.5 px-2 font-bold">Motivo</th>
-                          <th className="py-1.5 px-2 text-right font-bold">Val. Comercial</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-purple-100">
-                        {billingReportData.bonificadoRows.map(bRow => (
-                          <tr key={`${bRow.unidadeId}-${bRow.numeroPedido}`} className="bg-white">
-                            <td className="py-1 px-2 font-semibold text-slate-800 truncate max-w-[110px]">
-                              {bRow.unidadeNome}
-                            </td>
-                            <td className="py-1 px-2 font-mono font-bold text-slate-900 whitespace-nowrap">
-                              {bRow.numeroPedido}
-                            </td>
-                            <td className="py-1 px-2 text-slate-700 truncate max-w-[120px]">
-                              {bRow.clienteNome}
-                            </td>
-                            <td className="py-1 px-2 text-purple-800 font-medium truncate max-w-[130px]">
-                              {bRow.motivoLabel}
-                            </td>
-                            <td className="py-1 px-2 text-right font-mono font-bold text-purple-900 whitespace-nowrap">
-                              R$ {formatCurrencyBR(bRow.valorComercial)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-                </>
-              )}
-            </div>
-
-            <div className="px-3.5 py-2.5 sm:px-6 sm:py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2 shrink-0">
-              {billingReportStep === 'preview' ? (
-                <button
-                  type="button"
-                  disabled={exportingBillingFormat !== null}
-                  onClick={() => {
-                    clearBillingPreview();
-                    setBillingReportStep('config');
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold rounded-lg cursor-pointer disabled:opacity-60"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Voltar</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={preparingBillingPreview || exportingBillingFormat !== null}
-                  onClick={() => void handleOpenBillingPreview()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>{preparingBillingPreview ? 'Preparando prévia...' : 'Pré-visualizar'}</span>
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={preparingBillingPreview || exportingBillingFormat !== null}
-                onClick={closeBillingReportModal}
-                className="px-3.5 py-1.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold rounded-lg cursor-pointer disabled:opacity-60"
-              >
-                Fechar
-              </button>
-              <button
-                type="button"
-                disabled={preparingBillingPreview || exportingBillingFormat !== null}
-                onClick={() => void handleExportBillingPdf()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>{exportingBillingFormat === 'PDF' ? 'Gerando PDF...' : 'Baixar PDF'}</span>
-              </button>
-              <button
-                type="button"
-                disabled={preparingBillingPreview || exportingBillingFormat !== null}
-                onClick={() => void handleExportBillingExcel()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>
-                  {exportingBillingFormat === 'XLSX'
-                    ? 'Gerando Excel...'
-                    : 'Baixar Excel (.xlsx)'}
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       <FinanceiroReportModal
         isOpen={isFinanceiroReportModalOpen}
         onClose={() => setIsFinanceiroReportModalOpen(false)}
         allRows={allEligibleFinancialRows}
         filteredRows={filteredRows}
+        orders={orders}
+        financialRecords={financialRecords}
         units={units}
         channels={financialChannels}
         activeUnitId={activeUnitId}

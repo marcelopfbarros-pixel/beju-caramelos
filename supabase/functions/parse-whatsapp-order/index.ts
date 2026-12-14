@@ -30,13 +30,14 @@ interface CatalogItem {
   id: string;
   sku: string;
   descricao: string;
+  descricaoComercial?: string;
   precoUnitario: number;
   unidade: string;
 }
 
 const GEMINI_MODELS = [
+  'gemini-2.5-flash',
   'gemini-flash-latest',
-  'gemini-flash-lite-latest',
   'gemini-2.5-flash-lite'
 ];
 
@@ -79,9 +80,9 @@ Deno.serve(async (req: Request) => {
     const catalogText = boundedCatalog
       .map(
         p =>
-          `- ID: "${p.id}" | SKU: ${p.sku} | Nome: "${p.descricao}" | Preço: R$ ${Number(p.precoUnitario || 0).toFixed(
-            2
-          )} | Unid: ${p.unidade}`
+          `- ID: "${p.id}" | SKU: ${p.sku} | Nome: "${p.descricao}"${
+            p.descricaoComercial ? ` | Desc. Comercial: "${p.descricaoComercial}"` : ''
+          } | Preço: R$ ${Number(p.precoUnitario || 0).toFixed(2)} | Unid: ${p.unidade}`
       )
       .join('\n');
 
@@ -106,7 +107,7 @@ ${rawText}
 """
 
 REGRAS DE EXTRAÇÃO:
-1. Casamento de Produtos: Compare os itens pedidos no texto com o CATÁLOGO OFICIAL. Inclua APENAS os produtos que o cliente realmente pediu — se houver vários sabores ou tamanhos parecidos no catálogo, escolha SOMENTE o produto mais específico correspondente (1 item por solicitação), nunca adicione variações extras e nunca confunda o nome da loja/marca (ex: "Beju Caramelos") ou endereços com itens do pedido. Preencha o "produtoId" exato e a "quantidade".
+1. Casamento de Produtos: Compare os itens pedidos no texto com o CATÁLOGO OFICIAL. Inclua APENAS os produtos que o cliente realmente pediu — se houver vários sabores ou tamanhos parecidos no catálogo, escolha SOMENTE o produto mais específico correspondente (1 item por solicitação), nunca adicione variações extras e nunca confunda o nome da loja/marca (ex: "Beju Caramelos") ou endereços com itens do pedido. Reconheça plurais e singulares em português (ex: "caramelos salgados" -> "Caramelo Salgado 200g") e quantidades por extenso ("dois", "duas", "três", "meia dúzia", "dúzia"). Quando o cliente omitir peso/embalagem (ex: "200g") e houver produto correspondente único ou principal no catálogo, case com esse produto em vez de descartá-lo. Preencha sempre o "produtoId" UUID exato listado no catálogo e a "quantidade".
 2. Itens não encontrados ou ambíguos: Liste-os em "unmatchedItems" para que o atendente revise manualmente, e também inclua um resumo em "observacoes".
 3. Modalidade: Use "RETIRADA" se o cliente disser que vai buscar/retirar na loja; caso contrário use "DELIVERY".
 4. Pagamento: Mapeie para 'pix', 'debito', 'credito' ou 'dinheiro'. Se mencionar troco (ex: "troco para 200"), preencha "trocoPara" com o valor numérico.
@@ -167,7 +168,7 @@ REGRAS DE EXTRAÇÃO:
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: requestBody,
-            signal: AbortSignal.timeout(6000)
+            signal: AbortSignal.timeout(8000)
           }
         );
 

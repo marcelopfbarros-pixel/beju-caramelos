@@ -253,6 +253,96 @@ export function extractDiscountInfo(
   return { discount: 0 };
 }
 
+function isSizeOrWeightToken(token: string): boolean {
+  const t = token.trim().toLowerCase();
+  return (
+    /^\d+(?:[.,]\d+)?(?:g|gr|kg|ml|l|un|und|cm|mm|pct)$/.test(t) ||
+    /^\d+$/.test(t)
+  );
+}
+
+function stemPtWord(word: string): string {
+  const w = word.trim().toLowerCase();
+  if (w.length < 4) return w;
+  if (w.endsWith('oes') || w.endsWith('aes') || w.endsWith('aos')) {
+    return `${w.slice(0, -3)}ao`;
+  }
+  if (w.endsWith('eis') && w.length >= 5) {
+    return `${w.slice(0, -3)}el`;
+  }
+  if (w.endsWith('ais') && w.length >= 5) {
+    return `${w.slice(0, -3)}al`;
+  }
+  if (w.endsWith('ois') && w.length >= 5) {
+    return `${w.slice(0, -3)}ol`;
+  }
+  if (w.endsWith('ns') && w.length >= 4) {
+    return `${w.slice(0, -2)}m`;
+  }
+  if ((w.endsWith('res') || w.endsWith('zes') || w.endsWith('ses')) && w.length >= 5) {
+    return w.slice(0, -2);
+  }
+  if (w.endsWith('s') && !w.endsWith('ss') && !w.endsWith('us') && w.length >= 4) {
+    return w.slice(0, -1);
+  }
+  return w;
+}
+
+function tokensEquivalent(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (stemPtWord(a) === stemPtWord(b)) return true;
+  if (
+    a.length >= 5 &&
+    b.length >= 5 &&
+    a.slice(0, -1) === b.slice(0, -1) &&
+    ((a.endsWith('a') && b.endsWith('o')) || (a.endsWith('o') && b.endsWith('a')))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function extractClauseQuantity(clauseNorm: string): number {
+  const numMatch = clauseNorm.match(
+    /(?:^|\s)(\d{1,3})\s*(?:x|un|und|unidades?|cx|caixas?|centos?|pct|pacotes?|potes?)?(?!\s*(?:g|gr|kg|ml|l|cm|mm|h|hs|hrs|%|reais)\b|[:/,]\d)\b/
+  );
+  if (numMatch) {
+    const parsedQ = parseInt(numMatch[1], 10);
+    if (parsedQ >= 1 && parsedQ <= 500 && !/^\d{4,}$/.test(numMatch[1])) {
+      return parsedQ;
+    }
+  }
+
+  const wordQtyPatterns: Array<[RegExp, number]> = [
+    [/\bmeia\s+duzia\b/, 6],
+    [/\b(?:uma\s+)?duzia\b/, 12],
+    [/\bmeio\s+cento\b/, 50],
+    [/\bcinquenta\b/, 50],
+    [/\btrinta\b/, 30],
+    [/\bvinte\b/, 20],
+    [/\bquinze\b/, 15],
+    [/\bdoze\b/, 12],
+    [/\bonze\b/, 11],
+    [/\bdez\b/, 10],
+    [/\bnove\b/, 9],
+    [/\boito\b/, 8],
+    [/\bsete\b/, 7],
+    [/\bseis\b/, 6],
+    [/\bcinco\b/, 5],
+    [/\bquatro\b/, 4],
+    [/\btres\b/, 3],
+    [/\b(?:dois|duas)\b/, 2],
+    [/\b(?:um|uma)\b/, 1],
+  ];
+  for (const [re, qty] of wordQtyPatterns) {
+    if (re.test(clauseNorm)) {
+      return qty;
+    }
+  }
+
+  return 1;
+}
+
 function localFallbackParse(
   rawText: string,
   catalog: Product[],
@@ -319,26 +409,53 @@ function localFallbackParse(
 
   const STOP_WORDS = new Set([
     'para', 'com', 'sem', 'tradicional', 'artesanal', 'caixa', 'cento',
-    'unidade', 'unidades', 'pacote', 'pote', 'mini', 'grande', 'pequeno', 'medio'
+    'unidade', 'unidades', 'pacote', 'pote', 'mini', 'grande', 'pequeno', 'medio',
+    'quero', 'queria', 'gostaria', 'manda', 'mandar', 'pedir', 'preciso', 'encomendar', 'reservar'
   ]);
 
-  const extractKeywords = (text: string): string[] =>
+  const tokenizeClean = (text: string): string[] =>
     normalizeText(text)
-      .replace(/[().,/\\\-+]/g, ' ')
+      .replace(/[().,/\\\-+!?]/g, ' ')
       .split(/\s+/)
-      .filter(w => w.length >= 3 && !STOP_WORDS.has(w) && !/^\d+$/.test(w));
+      .filter(Boolean);
+
+  const extractCoreKeywords = (text: string): string[] =>
+    Array.from(
+      new Set(
+        tokenizeClean(text)
+          .filter(w => w.length >= 3 && !STOP_WORDS.has(w) && !isSizeOrWeightToken(w))
+          .map(stemPtWord)
+      )
+    );
+
+  const extractSizeTokens = (text: string): string[] =>
+    Array.from(
+      new Set(
+        tokenizeClean(text).filter(w => /^\d+(?:[.,]\d+)?(?:g|gr|kg|ml|l|cm|mm)$/.test(w))
+      )
+    );
 
   const activeCatalog = catalog.filter(p => p.ativo);
   const catalogEntries = activeCatalog.map(prod => {
     const descNorm = normalizeText(prod.descricao);
-    const keywords = Array.from(new Set(extractKeywords(prod.descricao)));
-    return { prod, descNorm, keywords };
+    const stemmedDesc = tokenizeClean(prod.descricao).map(stemPtWord).join(' ');
+    const coreKeywords = extractCoreKeywords(prod.descricao);
+    const sizeTokens = extractSizeTokens(prod.descricao);
+    const skuNorm = normalizeText(prod.sku || '').trim();
+    return {
+      prod,
+      descNorm,
+      stemmedDesc,
+      coreKeywords,
+      sizeTokens,
+      skuNorm,
+    };
   });
 
   // Frequência de cada palavra no catálogo (palavras comuns como "caramelo" pesam menos)
   const docFreq = new Map<string, number>();
   for (const entry of catalogEntries) {
-    for (const kw of entry.keywords) {
+    for (const kw of entry.coreKeywords) {
       docFreq.set(kw, (docFreq.get(kw) || 0) + 1);
     }
   }
@@ -347,56 +464,83 @@ function localFallbackParse(
   const isMetadataLine = (line: string): boolean => {
     const n = cleanTextForMoneyParsing(line).trim();
     return (
-      /^(?:endereco|entregar\s+em|rua|av\.?|avenida|alameda|travessa|cep|bairro|nome|cliente|whatsapp|telefone|fone|pagamento|forma\s+de\s+pagamento|pix|chave\s+pix|troco|valor\s+total|total(?:\s+a\s+pagar)?|subtotal|desconto|taxa(?:\s+de)?\s+entrega|taxa\s+delivery|frete|modalidade|itens\s+(?:solicitados|do\s+pedido)|obs\.?|pedido(?:\s+para)?|retirada|delivery|data|horario|hora)\b/.test(
+      /^(?:endereco|entregar\s+(?:em|na|no)|rua|av\.?|avenida|alameda|travessa|cep|bairro|nome|cliente|whatsapp|telefone|fone|pagamento|forma\s+de\s+pagamento|vou\s+pagar|pago\s+(?:no|com|via)|pix|chave\s+pix|troco|valor\s+total|total(?:\s+a\s+pagar)?|subtotal|desconto|taxa(?:\s+de)?\s+entrega|taxa\s+delivery|frete|modalidade|itens\s+(?:solicitados|do\s+pedido)|obs\.?|pedido(?:\s+para)?|retirada|retirar\s+na|buscar\s+na|delivery|data|horario|hora)\b/.test(
         n
       ) || /\bbeju\s+caramelos\b/.test(n)
     );
   };
 
-  // Divide a mensagem em segmentos/itens (por quebra de linha, vírgula, ponto-e-vírgula ou " e ")
+  // Divide a mensagem em segmentos/itens (por quebra de linha, ponto final não-decimal, vírgula não-decimal, ponto-e-vírgula ou " e ")
   const clauses = rawText
     .split(/\r?\n/)
     .filter(line => !isMetadataLine(line))
-    .flatMap(line => line.split(/[,;]+|\s+\be\b\s+/i))
+    .flatMap(line => line.split(/(?<!\d)[.!?]+(?:\s+|$)|(?<!\d),(?!\d)|;+|\s+\be\b\s+/i))
     .map(c => c.trim())
-    .filter(c => c.length >= 3);
+    .filter(c => c.length >= 3 && !isMetadataLine(c));
 
   const qtyByProductId = new Map<string, number>();
+  const unmatchedSet = new Set<string>();
 
   for (const clause of clauses) {
     const clauseNorm = normalizeText(clause);
-    const clauseWords = new Set(extractKeywords(clause));
-    if (clauseWords.size === 0) continue;
+    const clauseTokens = tokenizeClean(clause);
+    const clauseCoreWords = Array.from(
+      new Set(
+        clauseTokens
+          .filter(w => w.length >= 3 && !STOP_WORDS.has(w) && !isSizeOrWeightToken(w))
+          .map(stemPtWord)
+      )
+    );
+    const clauseStemmedStr = clauseTokens.map(stemPtWord).join(' ');
+    const clauseSizeSet = new Set(extractSizeTokens(clause));
+    if (clauseCoreWords.length === 0) continue;
 
     let bestEntry: (typeof catalogEntries)[number] | null = null;
     let bestScore = 0;
 
     for (const entry of catalogEntries) {
-      if (entry.keywords.length === 0) continue;
+      if (entry.skuNorm && entry.skuNorm.length >= 3 && clauseNorm.includes(entry.skuNorm)) {
+        bestEntry = entry;
+        bestScore = 2000 + entry.skuNorm.length;
+        break;
+      }
 
-      if (clauseNorm.includes(entry.descNorm) && entry.descNorm.length >= 5) {
+      if (
+        (entry.descNorm.length >= 5 && clauseNorm.includes(entry.descNorm)) ||
+        (entry.stemmedDesc.length >= 5 && clauseStemmedStr.includes(entry.stemmedDesc))
+      ) {
         bestEntry = entry;
         bestScore = 1000 + entry.descNorm.length;
         break;
       }
 
-      const matched = entry.keywords.filter(kw => clauseWords.has(kw));
-      if (matched.length === 0) continue;
+      if (entry.coreKeywords.length === 0) continue;
 
-      const coverage = matched.length / entry.keywords.length;
-      const hasUniqueKeyword = matched.some(kw => (docFreq.get(kw) || 0) === 1 && kw.length >= 5);
-      const allNonGenericMatched = matched.some(kw => (docFreq.get(kw) || 0) <= 2);
+      const matchedCore = entry.coreKeywords.filter(kw =>
+        clauseCoreWords.some(cw => tokensEquivalent(kw, cw))
+      );
+      if (matchedCore.length === 0) continue;
 
-      // Exige cobertura forte (>= 50% das palavras do produto ou >= 2 palavras) ou palavra única no catálogo
-      if (matched.length < 2 && coverage < 0.5 && !hasUniqueKeyword) continue;
-      if (!allNonGenericMatched && matched.length < 2) continue;
+      const coverage = matchedCore.length / entry.coreKeywords.length;
+      const hasUniqueKeyword = matchedCore.some(kw => (docFreq.get(kw) || 0) === 1 && kw.length >= 5);
+      const hasSpecificKeyword = matchedCore.some(kw => (docFreq.get(kw) || 0) <= 2);
+
+      // Exige cobertura forte (>= 50% das palavras-núcleo do produto ou >= 2 palavras) ou palavra única no catálogo
+      if (matchedCore.length < 2 && coverage < 0.5 && !hasUniqueKeyword) continue;
+      if (!hasSpecificKeyword && matchedCore.length < 2 && coverage < 0.5) continue;
 
       let score = 0;
-      for (const kw of matched) {
+      for (const kw of matchedCore) {
         const freq = docFreq.get(kw) || 1;
         score += 10 / freq;
       }
       score += coverage * 15;
+
+      for (const st of entry.sizeTokens) {
+        if (clauseSizeSet.has(st)) {
+          score += 8;
+        }
+      }
 
       if (score > bestScore) {
         bestScore = score;
@@ -405,17 +549,37 @@ function localFallbackParse(
     }
 
     if (bestEntry) {
-      const qMatch = clauseNorm.match(/(?:^|\s)(\d+)\s*(?:x|un|und|cx|caixas?|centos?|pct|pacotes?|potes?)?\b/);
-      let qtd = 1;
-      if (qMatch) {
-        const parsedQ = parseInt(qMatch[1], 10);
-        // Evita confundir CEP/telefone/número de endereço com quantidade
-        if (parsedQ >= 1 && parsedQ <= 500 && !/^\d{4,}$/.test(qMatch[1])) {
-          qtd = parsedQ;
+      const qtd = extractClauseQuantity(clauseNorm);
+      qtyByProductId.set(bestEntry.prod.id, (qtyByProductId.get(bestEntry.prod.id) || 0) + qtd);
+    } else {
+      const looksLikeOrderRequest =
+        /\b(?:quero|queria|gostaria|manda|mandar|pedir|preciso|encomendar|reservar|vou\s+querer)\b/.test(
+          clauseNorm
+        ) ||
+        /^(?:\d{1,3}|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|meia\s+duzia)\s+[a-z]/.test(
+          clauseNorm
+        );
+      if (looksLikeOrderRequest) {
+        const cleanedClause = clause
+          .replace(
+            /^(?:ol[áa]|oi|bom\s+dia|boa\s+tarde|boa\s+noite)[!,.\s]*/i,
+            ''
+          )
+          .replace(
+            /^(?:eu\s+)?(?:quero|queria|gostaria\s+de|vou\s+querer|me\s+v[êe]|manda|mandar|preciso\s+de)\s+/i,
+            ''
+          )
+          .replace(/\s+(?:para\s+o\s+dia|para\s+dia|dia|amanh[ãa]|hoje)\b.*$/i, '')
+          .trim();
+        if (cleanedClause.length >= 3 && !isMetadataLine(cleanedClause)) {
+          unmatchedSet.add(cleanedClause);
         }
       }
-      qtyByProductId.set(bestEntry.prod.id, (qtyByProductId.get(bestEntry.prod.id) || 0) + qtd);
     }
+  }
+
+  for (const unmatched of unmatchedSet) {
+    unmatchedItems.push(unmatched);
   }
 
   for (const [prodId, qtd] of qtyByProductId.entries()) {
@@ -442,6 +606,12 @@ function localFallbackParse(
     else turnoEntrega = inferDeliveryShiftFromDateTime(dataHoraEntrega);
   }
 
+  const baseObservacoes = `Importado via WhatsApp:\n${rawText.slice(0, 220)}${rawText.length > 220 ? '...' : ''}`;
+  const observacoes =
+    unmatchedItems.length > 0
+      ? `⚠️ Itens não encontrados no catálogo: ${unmatchedItems.join(', ')}\n${baseObservacoes}`
+      : baseObservacoes;
+
   return {
     clienteNome: clienteNome || 'Cliente WhatsApp',
     clienteTelefone,
@@ -455,7 +625,7 @@ function localFallbackParse(
     trocoPara,
     taxaEntrega,
     desconto,
-    observacoes: `Importado via WhatsApp:\n${rawText.slice(0, 220)}${rawText.length > 220 ? '...' : ''}`,
+    observacoes,
     itens,
     unmatchedItems,
     source: 'local_fallback',
@@ -474,7 +644,7 @@ export class WhatsAppParserService {
     }
 
     try {
-      const EDGE_TIMEOUT_MS = 10000;
+      const EDGE_TIMEOUT_MS = 15000;
           const localNow = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
           const invokePromise = supabase.functions.invoke('parse-whatsapp-order', {
         body: {
@@ -496,7 +666,7 @@ export class WhatsAppParserService {
       });
 
       const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Tempo limite excedido na IA (10s), usando parser local.')), EDGE_TIMEOUT_MS)
+        setTimeout(() => reject(new Error('Tempo limite excedido na IA (15s), usando parser local.')), EDGE_TIMEOUT_MS)
       );
 
       const { data, error } = await Promise.race([invokePromise, timeoutPromise]);
@@ -515,23 +685,54 @@ export class WhatsAppParserService {
 
       const parsed = data.data;
       const prodMap = new Map(catalog.map(p => [p.id, p]));
+      const prodBySku = new Map(
+        catalog
+          .filter(p => p.sku)
+          .map(p => [normalizeText(p.sku).trim(), p] as const)
+      );
+      const prodByDesc = new Map(
+        catalog.map(p => [normalizeText(p.descricao).trim(), p] as const)
+      );
 
-      const itens: OrderItem[] = (parsed.itens || [])
-        .filter((i: any) => prodMap.has(i.produtoId) && i.quantidade > 0)
-        .map((i: any) => {
-          const prod = prodMap.get(i.produtoId)!;
-          const qtd = Number(i.quantidade) || 1;
-          return {
-            id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            produtoId: prod.id,
-            quantidade: qtd,
-            precoUnitario: prod.precoUnitario,
-            subtotal: qtd * prod.precoUnitario,
-            observacoes: i.observacoes || undefined
-          };
+      const resolveCatalogProduct = (rawIdOrName: unknown): Product | undefined => {
+        const key = String(rawIdOrName || '').trim();
+        if (!key) return undefined;
+        if (prodMap.has(key)) return prodMap.get(key);
+        const normKey = normalizeText(key);
+        if (prodBySku.has(normKey)) return prodBySku.get(normKey);
+        if (prodByDesc.has(normKey)) return prodByDesc.get(normKey);
+        const stemmedKey = normKey.split(/\s+/).map(stemPtWord).join(' ');
+        return catalog.find(p => {
+          const pNorm = normalizeText(p.descricao);
+          return pNorm.includes(normKey) || pNorm.split(/\s+/).map(stemPtWord).join(' ').includes(stemmedKey);
         });
+      };
 
-      const unmatched: string[] = Array.isArray(parsed.unmatchedItems) ? parsed.unmatchedItems : [];
+      const itens: OrderItem[] = [];
+      for (const i of parsed.itens || []) {
+        const prod = resolveCatalogProduct(i?.produtoId);
+        const qtd = Number(i?.quantidade) || 0;
+        if (!prod || qtd <= 0) continue;
+        itens.push({
+          id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          produtoId: prod.id,
+          quantidade: qtd,
+          precoUnitario: prod.precoUnitario,
+          subtotal: qtd * prod.precoUnitario,
+          observacoes: i.observacoes || undefined
+        });
+      }
+
+      const unmatched: string[] = Array.isArray(parsed.unmatchedItems) ? [...parsed.unmatchedItems] : [];
+      if (itens.length === 0 && unmatched.length === 0) {
+        const localRes = localFallbackParse(rawText, catalog, units);
+        if (localRes.itens.length > 0) {
+          itens.push(...localRes.itens);
+        }
+        if (localRes.unmatchedItems.length > 0) {
+          unmatched.push(...localRes.unmatchedItems);
+        }
+      }
       let obs = parsed.observacoes || '';
       if (unmatched.length > 0) {
         const aviso = `⚠️ Itens não encontrados no catálogo: ${unmatched.join(', ')}`;

@@ -14,13 +14,22 @@ import {
   OrderFinancialRecord,
   FinancialPaymentChannel,
   OrderFinancialPaymentEntry,
+  CrmLead,
+  CrmProspect,
+  CrmProspectQueueItem,
+  CrmWhatsAppCloudConfig,
+  WhatsAppChannelMetrics,
+  WhatsAppConversation,
 } from '../types';
+import { FIXED_STAGE_LOST, FIXED_STAGE_WON } from '../utils/crmEngine';
 import { filterProductsForCardapio } from '../utils/cardapioVisibility';
 import { getMonthGoalForUnit, getYearGoalForUnit } from '../utils/revenueGoals';
 import { canEditRevenueGoals, canViewFinancials, UserRole } from '../utils/permissions';
 import { ScreenId } from './Sidebar';
 import { ProgramacaoProducaoModal, toLocalDateKey } from './ProgramacaoProducaoModal';
 import { TutorialOverlay } from './TutorialOverlay';
+import { ContasReceberReportModal } from './ContasReceberReportModal';
+import { buildOpenReceivables, ReceivableFilterCriterion } from '../utils/receivables';
 import { CurrencyInput, formatCurrencyBR } from './CurrencyInput';
 import { IndicadoresCharts } from './IndicadoresCharts';
 import { isReplenishmentOrder } from '../utils/orderStatusStyles';
@@ -54,13 +63,16 @@ import {
   ChevronRight,
   Target,
   Settings,
-  Gift
+  Gift,
+  Flame,
+  MessageCircle,
+  Sparkles,
 } from 'lucide-react';
 
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Customer } from '../types';
-import { MapPin, Navigation, Share2, FileDown, ExternalLink, X, ChevronDown, ChevronUp, Wrench, Search, Loader2, UserCheck, Send, ChefHat, HelpCircle, Store, ShoppingBag, Wallet, Printer, Landmark } from 'lucide-react';
+import { MapPin, Navigation, Share2, FileDown, FileSpreadsheet, ExternalLink, X, ChevronDown, ChevronUp, Wrench, Search, Loader2, UserCheck, Send, ChefHat, HelpCircle, Store, ShoppingBag, Wallet, Landmark } from 'lucide-react';
 import {
   DEFAULT_FINANCIAL_PAYMENT_CHANNELS,
   computeConciliatedTotals,
@@ -135,6 +147,14 @@ interface RightBarProps {
   onCloseMobileDrawer?: () => void;
   focusRoteiroSignal?: number;
   onOpenTutorial?: () => void;
+  crmEnabled?: boolean;
+  crmLeads?: CrmLead[];
+  crmProspects?: CrmProspect[];
+  crmProspectQueue?: CrmProspectQueueItem[];
+  whatsappConversations?: WhatsAppConversation[];
+  crmWhatsAppConfig?: CrmWhatsAppCloudConfig;
+  whatsappChannelMetrics?: WhatsAppChannelMetrics;
+  onNavigateToCrmTab?: (tab: 'BASE' | 'PROSPECCAO' | 'KANBAN' | 'REGUAS' | 'CHAT' | 'ROI') => void;
 }
 
 export const RightBar: React.FC<RightBarProps> = ({
@@ -165,7 +185,15 @@ export const RightBar: React.FC<RightBarProps> = ({
   isMobileScreen = false,
   onCloseMobileDrawer,
   focusRoteiroSignal = 0,
-  onOpenTutorial
+  onOpenTutorial,
+  crmEnabled = true,
+  crmLeads = [],
+  crmProspects = [],
+  crmProspectQueue = [],
+  whatsappConversations = [],
+  crmWhatsAppConfig,
+  whatsappChannelMetrics,
+  onNavigateToCrmTab,
 }) => {
   const [copied, setCopied] = useState(false);
   const [trackingCopied, setTrackingCopied] = useState(false);
@@ -191,11 +219,13 @@ export const RightBar: React.FC<RightBarProps> = ({
     focusRoteiroSignal > 0 ? 'ROTEIRIZADOR' : null
   );
   const [expandedIndicator, setExpandedIndicator] = useState<
-    'METAS' | 'KPIS' | 'BONIFICACOES' | 'REGIAO' | 'PRODUTO' | 'UNIDADE' | null
+    'METAS' | 'KPIS' | 'CRM' | 'BONIFICACOES' | 'REGIAO' | 'PRODUTO' | 'UNIDADE' | null
   >('METAS');
-  const toggleIndicator = (id: 'METAS' | 'KPIS' | 'BONIFICACOES' | 'REGIAO' | 'PRODUTO' | 'UNIDADE') =>
+  const toggleIndicator = (id: 'METAS' | 'KPIS' | 'CRM' | 'BONIFICACOES' | 'REGIAO' | 'PRODUTO' | 'UNIDADE') =>
     setExpandedIndicator(prev => (prev === id ? null : id));
+  const [paymentCriterion, setPaymentCriterion] = useState<ReceivableFilterCriterion>('FINANCEIRO_SALDO');
   const [paymentFilter, setPaymentFilter] = useState<'TODOS' | 'PENDENTE' | 'SINAL'>('TODOS');
+  const [isReceivablesReportOpen, setIsReceivablesReportOpen] = useState(false);
   const [editingDepositOrderId, setEditingDepositOrderId] = useState<string | null>(null);
   const [depositDraftValue, setDepositDraftValue] = useState<number>(0);
   const [isProgramacaoModalOpen, setIsProgramacaoModalOpen] = useState(false);
@@ -380,9 +410,7 @@ export const RightBar: React.FC<RightBarProps> = ({
       }
 
       const draftTotals = computeConciliatedTotals(order, entries, channels);
-      const entriesTotal = Number(
-        entries.reduce((sum, e) => sum + Math.max(0, Number(e.valor) || 0), 0).toFixed(2)
-      );
+      const entriesTotal = draftTotals.valorValidadoExtrato;
       const saldoDevedor = draftTotals.hasBonificado
         ? 0
         : Math.max(0, Number((order.valorTotal - entriesTotal).toFixed(2)));
@@ -1114,6 +1142,314 @@ export const RightBar: React.FC<RightBarProps> = ({
               )}
             </div>
 
+            {/* 2A-CRM. Card de Monitoramento do CRM */}
+            {userRole !== 'CONFEITEIRO' &&
+              crmEnabled !== false &&
+              (!allowedScreens || allowedScreens.includes('clientes')) &&
+              (() => {
+                const nowDate = new Date();
+                const nowTs = nowDate.getTime();
+                const curMonth = nowDate.getMonth();
+                const curYear = nowDate.getFullYear();
+                const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+
+                const scopedConvs =
+                  activeUnitId === 'all'
+                    ? whatsappConversations
+                    : whatsappConversations.filter(c => c.unidadeId === activeUnitId);
+                const scopedLeads =
+                  activeUnitId === 'all'
+                    ? crmLeads
+                    : crmLeads.filter(l => l.unidadeId === activeUnitId);
+
+                const unreadMessages = scopedConvs.reduce(
+                  (sum, c) => sum + Math.max(0, Number(c.naoLidasCount) || 0),
+                  0
+                );
+                const unassignedConvs = scopedConvs.filter(
+                  c => !c.atribuidoParaEmail && !c.atribuidoParaNome
+                ).length;
+                const activeWindows24h = scopedConvs.filter(c => {
+                  if (!c.janela24hExpiraEm) return false;
+                  const exp = new Date(c.janela24hExpiraEm).getTime();
+                  return !Number.isNaN(exp) && exp > nowTs;
+                }).length;
+
+                const openLeads = scopedLeads.filter(
+                  l => l.etapa !== FIXED_STAGE_WON && l.etapa !== FIXED_STAGE_LOST
+                );
+                const openPipelineValue = openLeads.reduce(
+                  (sum, l) => sum + (Number(l.valorEstimado) || 0),
+                  0
+                );
+                const hotLeadsCount = openLeads.filter(l => l.temperatura === 'QUENTE').length;
+                const staleLeadsCount = openLeads.filter(l => {
+                  const ref = l.ultimoContatoEm || l.updatedAt || l.createdAt;
+                  if (!ref) return false;
+                  const ts = new Date(ref).getTime();
+                  return !Number.isNaN(ts) && nowTs - ts > sevenDaysMs;
+                }).length;
+
+                const wonLeads = scopedLeads.filter(l => l.etapa === FIXED_STAGE_WON);
+                const lostLeadsCount = scopedLeads.filter(l => l.etapa === FIXED_STAGE_LOST).length;
+                const closedTotal = wonLeads.length + lostLeadsCount;
+                const conversionRate =
+                  closedTotal > 0 ? Math.round((wonLeads.length / closedTotal) * 100) : 0;
+                const wonThisMonth = wonLeads.filter(l => {
+                  const ref = l.updatedAt || l.createdAt;
+                  if (!ref) return false;
+                  const d = new Date(ref);
+                  return !Number.isNaN(d.getTime()) && d.getMonth() === curMonth && d.getFullYear() === curYear;
+                });
+
+                const pendingProspects = crmProspects.filter(
+                  p => p.status === 'NAO_CONTATADO'
+                ).length;
+                const queuedDispatches = crmProspectQueue.filter(
+                  q => q.status === 'PENDENTE'
+                ).length;
+
+                const isCloudApi = crmWhatsAppConfig?.transportMode === 'CLOUD_API';
+                const marketingUsed = whatsappChannelMetrics?.monthlyMarketingUsed ?? 0;
+                const marketingLimit = Math.max(1, crmWhatsAppConfig?.monthlyMarketingLimit ?? 200);
+                const marketingPct = Math.min(100, Math.round((marketingUsed / marketingLimit) * 100));
+
+                const navigateCrm = (
+                  tab: 'BASE' | 'PROSPECCAO' | 'KANBAN' | 'REGUAS' | 'CHAT' | 'ROI'
+                ) => {
+                  if (onNavigateToCrmTab) {
+                    onNavigateToCrmTab(tab);
+                  } else {
+                    onNavigate?.('clientes');
+                  }
+                  if (isMobileDrawer) onCloseMobileDrawer?.();
+                };
+
+                return (
+                  <div className="rounded-xl border border-indigo-200 bg-gradient-to-br from-indigo-50/80 via-white to-sky-50/70 shadow-2xs overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => toggleIndicator('CRM')}
+                      aria-expanded={expandedIndicator === 'CRM'}
+                      className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-indigo-100/50 transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                        <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-indigo-950 truncate">
+                          Monitoramento CRM
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {expandedIndicator !== 'CRM' && (
+                          <span
+                            className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-full border whitespace-nowrap ${
+                              unreadMessages > 0
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : 'bg-white/90 text-indigo-800 border-indigo-200'
+                            }`}
+                          >
+                            {unreadMessages > 0
+                              ? `${unreadMessages} msg`
+                              : `${openLeads.length} leads`}
+                          </span>
+                        )}
+                        {expandedIndicator === 'CRM' ? (
+                          <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                        )}
+                      </div>
+                    </button>
+
+                    {expandedIndicator === 'CRM' && (
+                      <div className="p-3 border-t border-indigo-200/70 space-y-2.5">
+                        {/* Canal Status */}
+                        <div className="flex items-center justify-between gap-1.5 text-[10px]">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold border ${
+                              isCloudApi
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                : 'bg-slate-100 text-slate-700 border-slate-300'
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                isCloudApi ? 'bg-emerald-500' : 'bg-slate-400'
+                              }`}
+                            />
+                            {isCloudApi ? 'API Oficial Meta' : 'Modo Manual'}
+                          </span>
+                          <span className="font-mono text-slate-600 font-semibold">
+                            {activeWindows24h} jan. 24h ativa(s)
+                          </span>
+                        </div>
+
+                        {/* 4 Mini-cards */}
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => navigateCrm('CHAT')}
+                            className={`text-left rounded-lg p-2 border transition-colors cursor-pointer ${
+                              unreadMessages > 0
+                                ? 'bg-rose-50/80 hover:bg-rose-100/80 border-rose-200'
+                                : 'bg-emerald-50/70 hover:bg-emerald-100/70 border-emerald-200/80'
+                            }`}
+                            title="Abrir Chat WhatsApp"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span
+                                className={`text-[9px] font-medium uppercase leading-tight ${
+                                  unreadMessages > 0 ? 'text-rose-800' : 'text-emerald-800'
+                                }`}
+                              >
+                                Chat WhatsApp
+                              </span>
+                              <MessageCircle
+                                className={`w-2.5 h-2.5 shrink-0 ${
+                                  unreadMessages > 0 ? 'text-rose-600' : 'text-emerald-600'
+                                }`}
+                              />
+                            </div>
+                            <div
+                              className={`text-xs font-bold font-mono mt-0.5 leading-tight ${
+                                unreadMessages > 0 ? 'text-rose-900' : 'text-emerald-950'
+                              }`}
+                            >
+                              {unreadMessages} não lida(s)
+                            </div>
+                            <span
+                              className={`text-[9px] font-medium block leading-tight mt-0.5 ${
+                                unreadMessages > 0 ? 'text-rose-700' : 'text-emerald-700'
+                              }`}
+                            >
+                              {unassignedConvs} sem resp.
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => navigateCrm('KANBAN')}
+                            className="text-left bg-indigo-50/70 hover:bg-indigo-100/70 border border-indigo-200/80 rounded-lg p-2 transition-colors cursor-pointer"
+                            title="Abrir Funil de Vendas"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] font-medium text-indigo-800 uppercase leading-tight">
+                                Funil Aberto
+                              </span>
+                              <Flame className="w-2.5 h-2.5 text-amber-600 shrink-0" />
+                            </div>
+                            <div className="text-xs font-bold font-mono text-indigo-950 mt-0.5 leading-tight">
+                              {openLeads.length} leads
+                            </div>
+                            <span className="text-[9px] text-indigo-700 font-semibold block leading-tight mt-0.5 truncate">
+                              R$ {formatCurrencyBR(openPipelineValue)} • {hotLeadsCount} quente(s)
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => navigateCrm('PROSPECCAO')}
+                            className="text-left bg-sky-50/70 hover:bg-sky-100/70 border border-sky-200/80 rounded-lg p-2 transition-colors cursor-pointer"
+                            title="Abrir Prospecção"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] font-medium text-sky-800 uppercase leading-tight">
+                                Prospecção
+                              </span>
+                              <Send className="w-2.5 h-2.5 text-sky-600 shrink-0" />
+                            </div>
+                            <div className="text-xs font-bold font-mono text-sky-950 mt-0.5 leading-tight">
+                              {pendingProspects} novo(s)
+                            </div>
+                            <span className="text-[9px] text-sky-700 font-medium block leading-tight mt-0.5">
+                              {queuedDispatches} na fila
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => navigateCrm('ROI')}
+                            className="text-left bg-violet-50/70 hover:bg-violet-100/70 border border-violet-200/80 rounded-lg p-2 transition-colors cursor-pointer"
+                            title="Abrir ROI & Conversão"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[9px] font-medium text-violet-800 uppercase leading-tight">
+                                Conversão
+                              </span>
+                              <TrendingUp className="w-2.5 h-2.5 text-violet-600 shrink-0" />
+                            </div>
+                            <div className="text-xs font-bold font-mono text-violet-950 mt-0.5 leading-tight">
+                              {conversionRate}%
+                            </div>
+                            <span className="text-[9px] text-violet-700 font-medium block leading-tight mt-0.5">
+                              {wonThisMonth.length} ganho(s) no mês
+                            </span>
+                          </button>
+                        </div>
+
+                        {staleLeadsCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => navigateCrm('KANBAN')}
+                            className="w-full text-left px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100/80 border border-amber-300 text-[10px] font-semibold text-amber-900 flex items-center gap-1.5 cursor-pointer transition-colors"
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                            <span>
+                              {staleLeadsCount} oportunidade(s) sem contato há +7 dias
+                            </span>
+                          </button>
+                        )}
+
+                        {isCloudApi && (
+                          <div className="bg-white/90 border border-indigo-200/70 rounded-lg px-2.5 py-1.5 space-y-1">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="font-semibold text-slate-600">
+                                Cota Marketing Meta (mês)
+                              </span>
+                              <span className="font-mono font-bold text-indigo-900">
+                                {marketingUsed}/{marketingLimit}
+                              </span>
+                            </div>
+                            <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all ${
+                                  marketingPct >= 90
+                                    ? 'bg-rose-500'
+                                    : marketingPct >= 70
+                                    ? 'bg-amber-500'
+                                    : 'bg-indigo-600'
+                                }`}
+                                style={{ width: `${marketingPct}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-4 gap-1 pt-0.5">
+                          {(
+                            [
+                              { tab: 'CHAT', label: 'Chat' },
+                              { tab: 'KANBAN', label: 'Funil' },
+                              { tab: 'REGUAS', label: 'Réguas' },
+                              { tab: 'ROI', label: 'ROI' },
+                            ] as const
+                          ).map(item => (
+                            <button
+                              key={item.tab}
+                              type="button"
+                              onClick={() => navigateCrm(item.tab)}
+                              className="py-1 px-1.5 rounded-md bg-white hover:bg-indigo-50 border border-indigo-200 text-[10px] font-bold text-indigo-800 cursor-pointer transition-colors text-center"
+                            >
+                              {item.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
             {/* 2B. Card de Bonificações (ADMIN e GERENTE) */}
             {canViewFinancials(userRole, allowedScreens) && (
               <div className="rounded-xl border border-purple-200 bg-gradient-to-br from-purple-50 to-fuchsia-50/70 shadow-2xs overflow-hidden">
@@ -1395,191 +1731,25 @@ export const RightBar: React.FC<RightBarProps> = ({
 
             {/* Card 2: Pagamentos Pendentes */}
             {(() => {
-              const allPendingPayments = scopedOrders
-                .filter(
-                  o =>
-                    o.status !== 'CANCELADO' &&
-                    !isReplenishmentOrder(o) &&
-                    !isOrderPureBonified(
-                      o,
-                      financialRecordsByOrderId.get(o.id),
-                      activeFinancialChannels
-                    ) &&
-                    getEffectivePaymentStatus(o) !== 'PAGO'
-                )
-                .sort((a, b) =>
-                  (a.dataHoraEntrega || a.dataPedido).localeCompare(b.dataHoraEntrega || b.dataPedido)
-                );
-
-              const filteredPendingPayments = allPendingPayments.filter(o => {
-                if (paymentFilter === 'TODOS') return true;
-                return getEffectivePaymentStatus(o) === paymentFilter;
+              const allPendingItems = buildOpenReceivables({
+                orders: scopedOrders,
+                units,
+                financialRecords,
+                financialChannels: activeFinancialChannels,
+                criterion: paymentCriterion,
               });
 
-              const totalToReceive = allPendingPayments.reduce(
-                (sum, o) => sum + getOrderRemainingAmount(o),
-                0
+              const filteredPendingItems = allPendingItems.filter(item => {
+                if (paymentFilter === 'TODOS') return true;
+                return item.subStatus === paymentFilter;
+              });
+
+              const filteredTotalToReceive = Number(
+                filteredPendingItems.reduce((sum, item) => sum + item.saldoReceber, 0).toFixed(2)
               );
-
-              const handlePrintPendingPaymentsByUnit = () => {
-                if (filteredPendingPayments.length === 0) return;
-
-                const escapeHtml = (val: string) =>
-                  val
-                    .replace(/&/g, '&amp;')
-                    .replace(/</g, '&lt;')
-                    .replace(/>/g, '&gt;')
-                    .replace(/"/g, '&quot;');
-
-                const unitMap = new Map(units.map(u => [u.id, u]));
-                const grouped = new Map<string, { unitName: string; orders: Order[]; totalRemaining: number }>();
-
-                for (const order of filteredPendingPayments) {
-                  const u = unitMap.get(order.unidadeOrigemId);
-                  const unitKey = order.unidadeOrigemId || 'sem-unidade';
-                  const unitName = u?.nome || 'Unidade não informada';
-                  const existing = grouped.get(unitKey) || { unitName, orders: [], totalRemaining: 0 };
-                  existing.orders.push(order);
-                  existing.totalRemaining += getOrderRemainingAmount(order);
-                  grouped.set(unitKey, existing);
-                }
-
-                const sortedGroups = Array.from(grouped.values()).sort((a, b) =>
-                  a.unitName.localeCompare(b.unitName, 'pt-BR')
-                );
-
-                const filterLabel =
-                  paymentFilter === 'TODOS'
-                    ? 'Todos (Pendente + Sinal)'
-                    : paymentFilter === 'PENDENTE'
-                    ? 'Apenas Pendentes'
-                    : 'Apenas com Sinal';
-
-                const grandTotal = filteredPendingPayments.reduce(
-                  (sum, o) => sum + getOrderRemainingAmount(o),
-                  0
-                );
-
-                const sectionsHtml = sortedGroups
-                  .map(group => {
-                    const rowsHtml = group.orders
-                      .map(order => {
-                        const payStatus = getEffectivePaymentStatus(order);
-                        const paid = getOrderPaidAmount(order);
-                        const remaining = getOrderRemainingAmount(order);
-                        const deliveryDate = order.dataHoraEntrega
-                          ? new Date(order.dataHoraEntrega).toLocaleString('pt-BR', {
-                              dateStyle: 'short',
-                              timeStyle: 'short',
-                            })
-                          : '-';
-                        return `
-                          <tr>
-                            <td class="mono bold">${escapeHtml(order.numeroPedido)}</td>
-                            <td>${escapeHtml(order.clienteNome)}<div class="sub">${escapeHtml(order.clienteTelefone || '')}</div></td>
-                            <td class="mono">${escapeHtml(deliveryDate)}</td>
-                            <td class="mono upper">${escapeHtml(order.formaPagamento)}</td>
-                            <td>${escapeHtml(PAYMENT_STATUS_LABELS[payStatus])}</td>
-                            <td class="mono right">R$ ${formatCurrencyBR(order.valorTotal)}</td>
-                            <td class="mono right">R$ ${formatCurrencyBR(paid)}</td>
-                            <td class="mono bold right">R$ ${formatCurrencyBR(remaining)}</td>
-                          </tr>
-                        `;
-                      })
-                      .join('');
-
-                    return `
-                      <section class="unit-block">
-                        <div class="unit-header">
-                          <span>${escapeHtml(group.unitName)} (${group.orders.length} pedido(s))</span>
-                          <span class="mono">Subtotal a receber: R$ ${formatCurrencyBR(group.totalRemaining)}</span>
-                        </div>
-                        <table>
-                          <thead>
-                            <tr>
-                              <th>Pedido</th>
-                              <th>Cliente</th>
-                              <th>Entrega</th>
-                              <th>Forma</th>
-                              <th>Situação</th>
-                              <th class="right">Total</th>
-                              <th class="right">Pago</th>
-                              <th class="right">A Receber</th>
-                            </tr>
-                          </thead>
-                          <tbody>${rowsHtml}</tbody>
-                        </table>
-                      </section>
-                    `;
-                  })
-                  .join('');
-
-                const html = `<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-  <meta charset="utf-8" />
-  <title>Pagamentos Pendentes por Unidade — Beju Caramelos</title>
-  <style>
-    * { box-sizing: border-box; }
-    body { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; margin: 20px; font-size: 11px; }
-    header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 14px; }
-    h1 { font-size: 16px; margin: 0 0 2px 0; }
-    .meta { color: #475569; font-size: 10px; }
-    .unit-block { margin-bottom: 16px; break-inside: avoid; }
-    .unit-header { display: flex; justify-content: space-between; align-items: center; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 6px 10px; font-weight: 700; font-size: 11px; border-radius: 6px 6px 0 0; }
-    table { width: 100%; border-collapse: collapse; border: 1px solid #cbd5e1; border-top: none; }
-    th, td { border-bottom: 1px solid #e2e8f0; padding: 5px 7px; text-align: left; vertical-align: top; }
-    th { background: #f8fafc; font-size: 10px; text-transform: uppercase; color: #475569; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    .bold { font-weight: 700; }
-    .upper { text-transform: uppercase; }
-    .right { text-align: right; white-space: nowrap; }
-    .sub { font-size: 9px; color: #64748b; }
-    footer { margin-top: 12px; padding-top: 8px; border-top: 2px solid #0f172a; display: flex; justify-content: space-between; font-weight: 700; font-size: 12px; }
-    @media print { body { margin: 10mm; } }
-  </style>
-</head>
-<body>
-  <header>
-    <div>
-      <h1>Beju Caramelos — Pagamentos Pendentes por Unidade</h1>
-      <div class="meta">Filtro: ${escapeHtml(filterLabel)} • Emitido em ${escapeHtml(new Date().toLocaleString('pt-BR'))}</div>
-    </div>
-    <div class="meta mono">${filteredPendingPayments.length} pedido(s)</div>
-  </header>
-  ${sectionsHtml}
-  <footer>
-    <span>TOTAL GERAL A RECEBER</span>
-    <span class="mono">R$ ${formatCurrencyBR(grandTotal)}</span>
-  </footer>
-</body>
-</html>`;
-
-                const iframe = document.createElement('iframe');
-                iframe.style.position = 'fixed';
-                iframe.style.right = '0';
-                iframe.style.bottom = '0';
-                iframe.style.width = '0';
-                iframe.style.height = '0';
-                iframe.style.border = '0';
-                document.body.appendChild(iframe);
-
-                const doc = iframe.contentDocument || iframe.contentWindow?.document;
-                if (doc && iframe.contentWindow) {
-                  doc.open();
-                  doc.write(html);
-                  doc.close();
-                  iframe.contentWindow.focus();
-                  setTimeout(() => {
-                    iframe.contentWindow?.print();
-                    setTimeout(() => {
-                      iframe.remove();
-                    }, 1000);
-                  }, 150);
-                } else {
-                  iframe.remove();
-                }
-              };
+              const filteredOverdueCount = filteredPendingItems.filter(
+                item => item.daysOverdue !== null && item.daysOverdue > 0
+              ).length;
 
               return (
                 <div className="rounded-xl border-2 border-emerald-500 bg-emerald-50/60 shadow-2xs overflow-hidden">
@@ -1600,7 +1770,7 @@ export const RightBar: React.FC<RightBarProps> = ({
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
-                        {allPendingPayments.length}
+                        {allPendingItems.length}
                       </span>
                       {expandedTool === 'PAGAMENTOS_PENDENTES' ? (
                         <ChevronUp className="w-4 h-4 text-slate-500" />
@@ -1612,30 +1782,76 @@ export const RightBar: React.FC<RightBarProps> = ({
 
                   {expandedTool === 'PAGAMENTOS_PENDENTES' && (
                     <div className="p-3 border-t border-[#e2e8f0] space-y-2.5 text-xs">
-                      <div className="flex items-center gap-1.5">
-                        <div className="flex-1 min-w-0 flex items-center justify-between bg-white border border-slate-200 rounded-lg px-2.5 py-2">
-                          <span className="text-[11px] font-semibold text-slate-600 truncate">Total a receber</span>
+                      <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-slate-600 truncate">
+                            Total a receber
+                          </span>
                           <span className="text-xs font-mono font-bold text-amber-800 shrink-0">
-                            R$ {formatCurrencyBR(totalToReceive)}
+                            R$ {formatCurrencyBR(filteredTotalToReceive)}
                           </span>
                         </div>
+                        {filteredOverdueCount > 0 && (
+                          <div className="text-[10px] font-semibold text-rose-700 mt-0.5">
+                            {filteredOverdueCount} vencido(s) em atraso
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setIsReceivablesReportOpen(true)}
+                        title="Abrir Relatório Completo de Contas a Receber Abertas (PDF / Excel)"
+                        aria-label="Abrir Relatório Completo de Contas a Receber Abertas (PDF / Excel)"
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                        <span>Abrir Relatório Completo (PDF / Excel)</span>
+                      </button>
+
+                      {/* Criterion Selector: Financeiro vs Editar Pedido */}
+                      <div
+                        className="grid grid-cols-2 bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[10px]"
+                        role="group"
+                        aria-label="Critério de filtro de contas a receber"
+                      >
                         <button
                           type="button"
-                          disabled={filteredPendingPayments.length === 0}
-                          onClick={handlePrintPendingPaymentsByUnit}
-                          title="Imprimir lista de pagamentos pendentes por Unidade"
-                          aria-label="Imprimir lista de pagamentos pendentes por Unidade"
-                          className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-lg bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white transition-colors shadow-xs cursor-pointer"
+                          onClick={() => setPaymentCriterion('FINANCEIRO_SALDO')}
+                          title="Filtrar pelos pedidos com Saldo a Pagar em aberto no Financeiro"
+                          className={`py-1 px-1.5 rounded-md font-bold transition-all cursor-pointer truncate ${
+                            paymentCriterion === 'FINANCEIRO_SALDO'
+                              ? 'bg-emerald-600 text-white shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
                         >
-                          <Printer className="w-4 h-4" />
+                          Saldo Financeiro
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPaymentCriterion('PEDIDO_STATUS')}
+                          title="Filtrar pela Situação do Pagamento na tela Editar Pedido (Pendente ou Sinal)"
+                          className={`py-1 px-1.5 rounded-md font-bold transition-all cursor-pointer truncate ${
+                            paymentCriterion === 'PEDIDO_STATUS'
+                              ? 'bg-emerald-600 text-white shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Situação Pedido
                         </button>
                       </div>
 
                       <div className="grid grid-cols-3 bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[10px]">
                         {([
-                          { id: 'TODOS', label: `Todos (${allPendingPayments.length})` },
-                          { id: 'PENDENTE', label: 'Pendente' },
-                          { id: 'SINAL', label: 'Sinal' },
+                          { id: 'TODOS', label: `Todos (${allPendingItems.length})` },
+                          {
+                            id: 'PENDENTE',
+                            label: paymentCriterion === 'FINANCEIRO_SALDO' ? 'Sem extrato' : 'Pendente',
+                          },
+                          {
+                            id: 'SINAL',
+                            label: paymentCriterion === 'FINANCEIRO_SALDO' ? 'Parcial' : 'Sinal',
+                          },
                         ] as const).map(tab => (
                           <button
                             key={tab.id}
@@ -1653,14 +1869,14 @@ export const RightBar: React.FC<RightBarProps> = ({
                       </div>
 
                       <div className="max-h-72 overflow-y-auto space-y-2 pr-0.5">
-                        {filteredPendingPayments.length === 0 ? (
+                        {filteredPendingItems.length === 0 ? (
                           <div className="py-5 text-center text-[11px] text-slate-400">
-                            Nenhum pagamento pendente neste filtro.
+                            Nenhuma conta em aberto neste filtro.
                           </div>
                         ) : (
-                          filteredPendingPayments.map(order => {
+                          filteredPendingItems.map(item => {
+                            const { order } = item;
                             const payStatus = getEffectivePaymentStatus(order);
-                            const remaining = getOrderRemainingAmount(order);
                             const paid = getOrderPaidAmount(order);
                             const isEditingDeposit = editingDepositOrderId === order.id;
 
@@ -1676,25 +1892,63 @@ export const RightBar: React.FC<RightBarProps> = ({
                                     className="text-left min-w-0 cursor-pointer"
                                     title="Selecionar pedido"
                                   >
-                                    <div className="flex items-center gap-1.5">
+                                    <div className="flex flex-wrap items-center gap-1">
                                       <span className="font-mono font-bold text-[11px] text-slate-900">
                                         {order.numeroPedido}
                                       </span>
-                                      <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full border ${PAYMENT_STATUS_BADGE_CLASSES[payStatus]}`}>
-                                        {PAYMENT_STATUS_LABELS[payStatus]}
+                                      <span
+                                        className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full border ${
+                                          item.subStatus === 'SINAL'
+                                            ? PAYMENT_STATUS_BADGE_CLASSES.SINAL
+                                            : PAYMENT_STATUS_BADGE_CLASSES.PENDENTE
+                                        }`}
+                                      >
+                                        {paymentCriterion === 'FINANCEIRO_SALDO'
+                                          ? item.subStatus === 'SINAL'
+                                            ? 'Parcial'
+                                            : 'Sem extrato'
+                                          : PAYMENT_STATUS_LABELS[item.subStatus]}
                                       </span>
+                                      {item.agingTone === 'rose' && (
+                                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+                                          {item.agingLabel}
+                                        </span>
+                                      )}
+                                      {item.agingTone === 'amber' && (
+                                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                                          Hoje
+                                        </span>
+                                      )}
+                                      {item.hasDiscrepancy && (
+                                        <span
+                                          title={
+                                            paymentCriterion === 'FINANCEIRO_SALDO'
+                                              ? 'Situação no pedido está como Pago, mas falta lançamento/conciliação no Financeiro'
+                                              : 'Financeiro já está Conciliado, mas a Situação do Pedido ainda está em aberto'
+                                          }
+                                          className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-purple-50 text-purple-800 border border-purple-200"
+                                        >
+                                          {paymentCriterion === 'FINANCEIRO_SALDO'
+                                            ? 'Ped: Pago'
+                                            : 'Fin: Conciliado'}
+                                        </span>
+                                      )}
                                     </div>
-                                    <div className="text-[11px] font-semibold text-slate-700 truncate">
+                                    <div className="text-[11px] font-semibold text-slate-700 truncate mt-0.5">
                                       {order.clienteNome}
                                     </div>
                                   </button>
                                   <div className="text-right shrink-0">
                                     <div className="text-[11px] font-mono font-bold text-slate-900">
-                                      R$ {formatCurrencyBR(remaining)}
+                                      R$ {formatCurrencyBR(item.saldoReceber)}
                                     </div>
                                     <div className="text-[9px] font-mono text-slate-400 uppercase">
                                       {order.formaPagamento}
-                                      {payStatus === 'SINAL' ? ` • Pago R$ ${formatCurrencyBR(paid)}` : ''}
+                                      {item.valorRecebido > 0
+                                        ? ` • ${
+                                            paymentCriterion === 'FINANCEIRO_SALDO' ? 'Ext' : 'Pago'
+                                          } R$ ${formatCurrencyBR(item.valorRecebido)}`
+                                        : ''}
                                     </div>
                                   </div>
                                 </div>
@@ -2293,6 +2547,18 @@ export const RightBar: React.FC<RightBarProps> = ({
           </div>
         )}
       </div>
+
+      <ContasReceberReportModal
+        isOpen={isReceivablesReportOpen}
+        onClose={() => setIsReceivablesReportOpen(false)}
+        orders={orders}
+        units={units}
+        financialRecords={financialRecords}
+        financialChannels={activeFinancialChannels}
+        activeUnitId={activeUnitId}
+        initialCriterion={paymentCriterion}
+        initialSubFilter={paymentFilter}
+      />
 
       <ProgramacaoProducaoModal
         isOpen={isProgramacaoModalOpen}

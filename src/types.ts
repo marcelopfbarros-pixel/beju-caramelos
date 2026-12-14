@@ -262,6 +262,7 @@ export interface OrderFinancialPaymentEntry {
   meioPagamentoNome: string;
   valor: number;
   referenciaExtrato?: string;
+  conciliado?: boolean;
 }
 
 export interface OrderFinancialRecord {
@@ -712,4 +713,10 @@ export interface MetaSyncedTemplate {
   status: string;
   category: string;
   language: string;
+  bodyText?: string;
+  headerFormat?: 'TEXT' | 'IMAGE' | 'DOCUMENT' | 'VIDEO' | null;
+  headerText?: string | null;
+  footerText?: string | null;
+  paramCount?: number;
+  exampleParams?: string[];
 }

@@ -260,6 +260,14 @@ export const Header: React.FC<HeaderProps> = ({
                 </>
               )}
             </button>
+            {/* STAGING STAMP — remover ao fazer merge com a branch main */}
+            <span
+              title="Ambiente de Staging (branch feat/crm-phase-b-cloud-api — remover no merge com main)"
+              aria-label="Ambiente Staging"
+              className="inline-flex items-center justify-center px-1.5 sm:px-2 py-0.5 ml-0.5 sm:ml-1.5 rounded-sm border-2 border-red-600/90 outline-1 outline-offset-1 outline-red-600/50 bg-red-50/85 text-red-700 font-mono text-[9px] sm:text-[11px] font-black uppercase tracking-[0.16em] leading-none -rotate-6 shadow-2xs select-none shrink-0"
+            >
+              Staging
+            </span>
           </div>
         </div>
       </div>

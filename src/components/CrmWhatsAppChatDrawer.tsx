@@ -3,6 +3,8 @@ import {
   CrmLead,
   CrmWhatsAppCloudConfig,
   Customer,
+  MetaSyncedTemplate,
+  MetaTemplateCategory,
   MetaTemplateMapping,
   Product,
   StoreUnit,
@@ -12,13 +14,16 @@ import {
 } from '../types';
 import { SupabaseService } from '../services/supabaseService';
 import {
-  buildMetaTemplateBodyParams,
   buildTrackedCardapioUrl,
   dispatchCrmMessageAsync,
-  renderCrmTemplate,
 } from '../services/crmWhatsAppAdapter';
 import { ParsedWhatsAppOrder, WhatsAppParserService } from '../services/whatsappParserService';
-import { FIXED_STAGE_NEW, normalizePhoneKey } from '../utils/crmEngine';
+import {
+  FIXED_STAGE_LOST,
+  FIXED_STAGE_NEW,
+  FIXED_STAGE_WON,
+  normalizePhoneKey,
+} from '../utils/crmEngine';
 import { formatPhoneBR } from '../utils/phoneFormat';
 import { SearchInput } from './SearchInput';
 import { useCompactToolbar } from '../hooks/useCompactToolbar';
@@ -45,6 +50,8 @@ import {
   Sparkles,
   Store,
   UserCheck,
+  UserMinus,
+  UserPlus,
   X,
 } from 'lucide-react';
 
@@ -65,6 +72,12 @@ interface CrmWhatsAppChatDrawerProps {
   onConversationUpdated?: (updated: WhatsAppConversation) => void;
   onRefreshConversations?: () => Promise<void> | void;
   onCreateLeadFromChat?: (lead: CrmLead) => Promise<CrmLead | void> | CrmLead | void;
+  onOpenLeadInFunnel?: (lead: CrmLead) => void;
+  onRegisterCustomerFromChat?: (prefill: {
+    nome?: string;
+    telefone?: string;
+    observacoes?: string;
+  }) => void;
   onImportParsedOrder?: (parsed: ParsedWhatsAppOrder) => void;
 }
 
@@ -126,9 +139,12 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   onConversationUpdated,
   onRefreshConversations,
   onCreateLeadFromChat,
+  onOpenLeadInFunnel,
+  onRegisterCustomerFromChat,
   onImportParsedOrder,
 }) => {
   const [unitFilter, setUnitFilter] = useState<string>('ALL');
+  const [assigneeFilter, setAssigneeFilter] = useState<'ALL' | 'MINE' | 'UNASSIGNED'>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedConvId, setSelectedConvId] = useState<string>('');
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
@@ -169,16 +185,60 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
     previewUrl?: string | null;
   } | null>(null);
   const [claiming, setClaiming] = useState(false);
+  const [refreshingConversations, setRefreshingConversations] = useState(false);
   const [creatingLead, setCreatingLead] = useState(false);
   const [parsingOrder, setParsingOrder] = useState(false);
+  const [isSelectingOrderMsgs, setIsSelectingOrderMsgs] = useState(false);
+  const [selectedOrderMsgIds, setSelectedOrderMsgIds] = useState<string[]>([]);
+  const [syncedMetaTemplates, setSyncedMetaTemplates] = useState<MetaSyncedTemplate[]>([]);
+  const [loadingMetaTemplates, setLoadingMetaTemplates] = useState(false);
+  const [metaTemplatesLoadedOnce, setMetaTemplatesLoadedOnce] = useState(false);
+  const [metaTemplatesSyncError, setMetaTemplatesSyncError] = useState<string | null>(null);
+  const [showTemplateComposerOverride, setShowTemplateComposerOverride] = useState(false);
+  const [templateParamValues, setTemplateParamValues] = useState<string[]>([]);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const sendLockRef = useRef(false);
+  const lastMarkedReadKeyRef = useRef<string>('');
+  const ackedMetaReadIdsRef = useRef<Set<string>>(new Set());
   const pendingPreviewUrlRef = useRef<string | null>(null);
   pendingPreviewUrlRef.current = pendingAttachment?.previewUrl || null;
+
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+  const [isPageVisible, setIsPageVisible] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? !document.hidden : true
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const updateViewport = () => setIsDesktopViewport(mq.matches);
+    updateViewport();
+    mq.addEventListener('change', updateViewport);
+    return () => mq.removeEventListener('change', updateViewport);
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const syncVisibility = () => {
+      setIsPageVisible(!document.hidden && document.hasFocus());
+    };
+    const onShow = () => setIsPageVisible(!document.hidden);
+    const onBlur = () => setIsPageVisible(false);
+    document.addEventListener('visibilitychange', syncVisibility);
+    window.addEventListener('focus', onShow);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility);
+      window.removeEventListener('focus', onShow);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
 
   const clearPendingAttachment = useCallback(() => {
     setPendingAttachment(prev => {
@@ -313,11 +373,23 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
     [customerById, customerByPhoneKey]
   );
 
-  const hasOpenLeadForConv = useCallback(
-    (conv: WhatsAppConversation, cust?: Customer): boolean => {
+  const isConversationMine = useCallback(
+    (conv: WhatsAppConversation): boolean => {
+      const myEmail = (userProfile.email || '').trim().toLowerCase();
+      const convEmail = (conv.atribuidoParaEmail || '').trim().toLowerCase();
+      if (myEmail && convEmail) return myEmail === convEmail;
+      const myName = (userProfile.nome || '').trim().toLowerCase();
+      const convName = (conv.atribuidoParaNome || '').trim().toLowerCase();
+      return !convEmail && Boolean(myName && convName && myName === convName);
+    },
+    [userProfile.email, userProfile.nome]
+  );
+
+  const findOpenLeadForConv = useCallback(
+    (conv: WhatsAppConversation, cust?: Customer): CrmLead | undefined => {
       const key = normalizePhoneKey(conv.telefoneNormalizado || conv.clienteTelefone || '');
-      return crmLeads.some(l => {
-        if (l.etapa === 'PERDIDO') return false;
+      return crmLeads.find(l => {
+        if (l.etapa === FIXED_STAGE_LOST || l.etapa === FIXED_STAGE_WON) return false;
         if (cust && l.clienteId === cust.id) return true;
         return Boolean(key && normalizePhoneKey(l.clienteTelefone || '') === key);
       });
@@ -325,16 +397,34 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
     [crmLeads]
   );
 
+  const unitScopedConversations = useMemo(() => {
+    if (unitFilter === 'ALL') return conversations;
+    return conversations.filter(c => c.unidadeId === unitFilter);
+  }, [conversations, unitFilter]);
+
+  const assigneeCounts = useMemo(() => {
+    let mine = 0;
+    let unassigned = 0;
+    for (const c of unitScopedConversations) {
+      if (isConversationMine(c)) mine += 1;
+      else if (!c.atribuidoParaEmail && !c.atribuidoParaNome) unassigned += 1;
+    }
+    return { total: unitScopedConversations.length, mine, unassigned };
+  }, [unitScopedConversations, isConversationMine]);
+
   const filteredConversations = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return conversations.filter(c => {
-      if (unitFilter !== 'ALL' && c.unidadeId !== unitFilter) return false;
+    return unitScopedConversations.filter(c => {
+      if (assigneeFilter === 'MINE' && !isConversationMine(c)) return false;
+      if (assigneeFilter === 'UNASSIGNED' && (c.atribuidoParaEmail || c.atribuidoParaNome)) {
+        return false;
+      }
       if (!q) return true;
       const cust = resolveCustomer(c);
       const hay = `${cust?.nome || ''} ${c.contatoNome || ''} ${c.clienteTelefone} ${c.atribuidoParaNome || ''}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [conversations, unitFilter, searchTerm, resolveCustomer]);
+  }, [unitScopedConversations, assigneeFilter, isConversationMine, searchTerm, resolveCustomer]);
 
   useEffect(() => {
     if (!selectedConvId && filteredConversations.length > 0) {
@@ -353,27 +443,96 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
     [filteredConversations, conversations, selectedConvId]
   );
 
-  const loadMessagesForConversation = useCallback(async (conversaId: string) => {
+  const loadMessagesForConversation = useCallback(async (conversaId: string, silent = false) => {
     if (!conversaId) {
       setMessages([]);
       return;
     }
-    setLoadingMessages(true);
+    if (!silent) {
+      setLoadingMessages(true);
+    }
     try {
       const list = await SupabaseService.getWhatsAppMessages(conversaId, 150);
       setMessages(list);
     } finally {
-      setLoadingMessages(false);
+      if (!silent) {
+        setLoadingMessages(false);
+      }
     }
   }, []);
 
   useEffect(() => {
+    setIsSelectingOrderMsgs(false);
+    setSelectedOrderMsgIds([]);
+    setShowTemplateComposerOverride(false);
     if (!selectedConv?.id) {
       setMessages([]);
       return;
     }
-    void loadMessagesForConversation(selectedConv.id);
+    void loadMessagesForConversation(selectedConv.id, false);
+  }, [selectedConv?.id, loadMessagesForConversation]);
+
+  useEffect(() => {
+    if (!selectedConv?.id || messageRefreshNonce <= 0) return;
+    void loadMessagesForConversation(selectedConv.id, true);
   }, [selectedConv?.id, messageRefreshNonce, loadMessagesForConversation]);
+
+  const isViewingSelectedThread =
+    isOpen && Boolean(selectedConv?.id) && (isDesktopViewport || mobileShowDetail) && isPageVisible;
+
+  useEffect(() => {
+    if (!isViewingSelectedThread || !selectedConv?.id) return;
+
+    if (selectedConv.naoLidasCount > 0) {
+      const readKey = `${selectedConv.id}::${selectedConv.ultimaMensagemEm || ''}::${selectedConv.naoLidasCount}`;
+      if (lastMarkedReadKeyRef.current !== readKey) {
+        lastMarkedReadKeyRef.current = readKey;
+        onConversationUpdated?.({
+          ...selectedConv,
+          naoLidasCount: 0,
+          ultimaLeituraOperadorEm: new Date().toISOString(),
+        });
+        void SupabaseService.markWhatsAppConversationRead(selectedConv.id);
+      }
+    }
+
+    if (whatsappConfig.transportMode === 'CLOUD_API') {
+      const inboundWithWamid = [...messages]
+        .reverse()
+        .find(
+          m =>
+            m.conversaId === selectedConv.id &&
+            m.direcao === 'INBOUND' &&
+            Boolean(m.whatsappMessageId && m.whatsappMessageId.startsWith('wamid.'))
+        );
+      const latestWamid = inboundWithWamid?.whatsappMessageId;
+      if (latestWamid && !ackedMetaReadIdsRef.current.has(latestWamid)) {
+        ackedMetaReadIdsRef.current.add(latestWamid);
+        void SupabaseService.markWhatsAppMessageReadOnMeta({
+          conversaId: selectedConv.id,
+          messageId: latestWamid,
+          unidadeId: selectedConv.unidadeId,
+        });
+      }
+    }
+  }, [
+    isViewingSelectedThread,
+    selectedConv,
+    messages,
+    whatsappConfig.transportMode,
+    onConversationUpdated,
+  ]);
+
+  useEffect(() => {
+    if (!isOpen || !isPageVisible) return;
+    const intervalId = window.setInterval(() => {
+      if (selectedConv?.id) {
+        void loadMessagesForConversation(selectedConv.id, true);
+      }
+      void onRefreshConversations?.();
+    }, 10000);
+    return () => window.clearInterval(intervalId);
+  }, [isOpen, isPageVisible, selectedConv?.id, loadMessagesForConversation, onRefreshConversations]);
 
   // Resolve signed URLs for media paths in whatsapp-midias
   useEffect(() => {
@@ -416,20 +575,67 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
     }
   };
 
-  const handleClaimConversation = async () => {
-    if (!selectedConv || claiming) return;
-    setClaiming(true);
+  const handleRefreshAll = async () => {
+    if (refreshingConversations) return;
+    setRefreshingConversations(true);
     try {
-      const updated = await SupabaseService.claimWhatsAppConversation(selectedConv.id, {
+      await Promise.all([
+        onRefreshConversations ? onRefreshConversations() : Promise.resolve(),
+        selectedConv?.id ? loadMessagesForConversation(selectedConv.id) : Promise.resolve(),
+      ]);
+      setFeedback({ type: 'ok', text: 'Conversas e mensagens atualizadas!' });
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Falha ao atualizar conversas.' });
+    } finally {
+      setRefreshingConversations(false);
+    }
+  };
+
+  const autoClaimIfUnassigned = async (conv: WhatsAppConversation) => {
+    if (conv.atribuidoParaEmail || conv.atribuidoParaNome) return;
+    try {
+      const updated = await SupabaseService.claimWhatsAppConversation(conv.id, {
         email: userProfile.email || '',
         nome: userProfile.nome || 'Operador',
       });
+      if (updated) onConversationUpdated?.(updated);
+    } catch {
+      // ignore silent auto-claim errors
+    }
+  };
+
+  const handleToggleClaimConversation = async () => {
+    if (!selectedConv || claiming) return;
+    const mine = isConversationMine(selectedConv);
+    if (!mine && (selectedConv.atribuidoParaNome || selectedConv.atribuidoParaEmail)) {
+      const currentOwner = selectedConv.atribuidoParaNome || selectedConv.atribuidoParaEmail;
+      const confirmed = window.confirm(
+        `Conversa em atendimento por ${currentOwner}. Deseja assumir mesmo assim?`
+      );
+      if (!confirmed) return;
+    }
+    setClaiming(true);
+    try {
+      const updated = mine
+        ? await SupabaseService.releaseWhatsAppConversation(selectedConv.id)
+        : await SupabaseService.claimWhatsAppConversation(selectedConv.id, {
+            email: userProfile.email || '',
+            nome: userProfile.nome || 'Operador',
+          });
       if (updated) {
         onConversationUpdated?.(updated);
-        setFeedback({ type: 'ok', text: `Atendimento assumido por ${updated.atribuidoParaNome || userProfile.nome}!` });
+        setFeedback({
+          type: 'ok',
+          text: mine
+            ? 'Atendimento liberado!'
+            : `Atendimento assumido por ${updated.atribuidoParaNome || userProfile.nome}!`,
+        });
       }
     } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Falha ao assumir atendimento.' });
+      setFeedback({
+        type: 'err',
+        text: err?.message || (mine ? 'Falha ao liberar atendimento.' : 'Falha ao assumir atendimento.'),
+      });
     } finally {
       setClaiming(false);
     }
@@ -477,15 +683,84 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
     }
   };
 
+  const handleOpenRegisterCustomer = (conv: WhatsAppConversation) => {
+    onRegisterCustomerFromChat?.({
+      nome: conv.contatoNome || '',
+      telefone: conv.clienteTelefone,
+      observacoes: 'Cadastrado a partir do Chat WhatsApp',
+    });
+  };
+
+  const getDefaultRecentOrderMsgIds = useCallback((): string[] => {
+    const allInboundTextMsgs = messages.filter(
+      m => m.direcao === 'INBOUND' && m.tipo === 'text' && Boolean(m.conteudo?.trim())
+    );
+    const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
+    const recent24h = allInboundTextMsgs.filter(m => {
+      const ts = new Date(m.createdAt).getTime();
+      return !Number.isNaN(ts) && ts >= cutoff24h;
+    });
+    const chosen = recent24h.length > 0 ? recent24h.slice(-8) : allInboundTextMsgs.slice(-5);
+    return chosen.map(m => m.id);
+  }, [messages]);
+
+  const handleStartOrderSelection = () => {
+    if (!selectedConv || !onImportParsedOrder || parsingOrder) return;
+    const selectableTextMsgs = messages.filter(
+      m => m.tipo === 'text' && Boolean(m.conteudo?.trim())
+    );
+    if (selectableTextMsgs.length === 0) {
+      setFeedback({
+        type: 'err',
+        text: 'Nenhuma mensagem de texto nesta conversa para importar pedido.',
+      });
+      return;
+    }
+    setSelectedOrderMsgIds(getDefaultRecentOrderMsgIds());
+    setIsSelectingOrderMsgs(true);
+  };
+
+  const toggleOrderMsgSelection = (msgId: string) => {
+    setSelectedOrderMsgIds(prev =>
+      prev.includes(msgId) ? prev.filter(id => id !== msgId) : [...prev, msgId]
+    );
+  };
+
+  const handleConfirmImportSelectedMessages = async () => {
+    if (selectedOrderMsgIds.length === 0 || parsingOrder) return;
+    const selectedSet = new Set(selectedOrderMsgIds);
+    const combinedText = messages
+      .filter(m => selectedSet.has(m.id) && m.tipo === 'text' && Boolean(m.conteudo?.trim()))
+      .map(m => m.conteudo!.trim())
+      .join('\n')
+      .trim();
+    if (!combinedText) {
+      setFeedback({ type: 'err', text: 'Selecione ao menos uma mensagem com texto.' });
+      return;
+    }
+    await handleImportOrder(combinedText);
+    setIsSelectingOrderMsgs(false);
+    setSelectedOrderMsgIds([]);
+  };
+
   const handleImportOrder = async (singleMessageText?: string) => {
     if (!selectedConv || !onImportParsedOrder || parsingOrder) return;
     const cust = resolveCustomer(selectedConv);
-    const inboundTexts = singleMessageText
-      ? [singleMessageText]
-      : messages
-          .filter(m => m.direcao === 'INBOUND' && m.tipo === 'text' && Boolean(m.conteudo?.trim()))
-          .slice(-8)
-          .map(m => m.conteudo!.trim());
+    let inboundTexts: string[];
+    if (singleMessageText) {
+      inboundTexts = [singleMessageText];
+    } else {
+      const allInboundTextMsgs = messages.filter(
+        m => m.direcao === 'INBOUND' && m.tipo === 'text' && Boolean(m.conteudo?.trim())
+      );
+      const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
+      const recent24h = allInboundTextMsgs.filter(m => {
+        const ts = new Date(m.createdAt).getTime();
+        return !Number.isNaN(ts) && ts >= cutoff24h;
+      });
+      const chosen = recent24h.length > 0 ? recent24h.slice(-8) : allInboundTextMsgs.slice(-5);
+      inboundTexts = chosen.map(m => m.conteudo!.trim());
+    }
 
     const rawText = inboundTexts.join('\n').trim();
     if (!rawText) {
@@ -503,6 +778,7 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
             ? parsed.clienteNome
             : cust?.nome || selectedConv.contatoNome || 'Cliente WhatsApp',
         clienteTelefone: parsed.clienteTelefone || selectedConv.clienteTelefone,
+        enderecoEntrega: parsed.enderecoEntrega?.trim() || cust?.endereco?.trim() || '',
         unidadeSugeridaId: parsed.unidadeSugeridaId || selectedConv.unidadeId || whatsappConfig.defaultUnitId || undefined,
       };
       onImportParsedOrder(enriched);
@@ -551,8 +827,17 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
         }
         clearPendingAttachment();
         setDraftText('');
-        await loadMessagesForConversation(selectedConv.id);
+        if (selectedConv.naoLidasCount > 0) {
+          onConversationUpdated?.({
+            ...selectedConv,
+            naoLidasCount: 0,
+            ultimaLeituraOperadorEm: new Date().toISOString(),
+          });
+          void SupabaseService.markWhatsAppConversationRead(selectedConv.id);
+        }
+        await loadMessagesForConversation(selectedConv.id, true);
         await onRefreshConversations?.();
+        void autoClaimIfUnassigned(selectedConv);
         setFeedback({ type: 'ok', text: 'Mídia enviada via WhatsApp Cloud API!' });
         return;
       }
@@ -582,8 +867,17 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
       if (res.mode === 'MANUAL_WA_ME') {
         setFeedback({ type: 'ok', text: 'WhatsApp aberto em Modo Manual (wa.me).' });
       } else {
-        await loadMessagesForConversation(selectedConv.id);
+        if (selectedConv.naoLidasCount > 0) {
+          onConversationUpdated?.({
+            ...selectedConv,
+            naoLidasCount: 0,
+            ultimaLeituraOperadorEm: new Date().toISOString(),
+          });
+          void SupabaseService.markWhatsAppConversationRead(selectedConv.id);
+        }
+        await loadMessagesForConversation(selectedConv.id, true);
         await onRefreshConversations?.();
+        void autoClaimIfUnassigned(selectedConv);
       }
     } catch (err: any) {
       setFeedback({ type: 'err', text: err?.message || 'Erro ao enviar mensagem.' });
@@ -628,66 +922,218 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
     }
   };
 
-  const templateEntries = useMemo(
-    () => Object.entries(whatsappConfig.metaTemplates || {}) as Array<[string, MetaTemplateMapping]>,
-    [whatsappConfig.metaTemplates]
-  );
+  const loadApprovedMetaTemplates = useCallback(async () => {
+    if (whatsappConfig.transportMode !== 'CLOUD_API') return;
+    setLoadingMetaTemplates(true);
+    setMetaTemplatesSyncError(null);
+    try {
+      const res = await SupabaseService.syncMetaTemplates();
+      if (!res.ok) {
+        setMetaTemplatesSyncError(res.message || 'Falha ao consultar modelos aprovados da Meta.');
+        return;
+      }
+      const approved = (res.templates || [])
+        .filter(t => String(t.status || '').toUpperCase() === 'APPROVED')
+        .sort((a, b) => {
+          const catA = a.category === 'UTILITY' ? 0 : a.category === 'MARKETING' ? 1 : 2;
+          const catB = b.category === 'UTILITY' ? 0 : b.category === 'MARKETING' ? 1 : 2;
+          if (catA !== catB) return catA - catB;
+          return a.name.localeCompare(b.name, 'pt-BR');
+        });
+      setSyncedMetaTemplates(approved);
+      setMetaTemplatesLoadedOnce(true);
+    } catch (err: any) {
+      setMetaTemplatesSyncError(err?.message || 'Erro ao sincronizar modelos Meta.');
+    } finally {
+      setLoadingMetaTemplates(false);
+    }
+  }, [whatsappConfig.transportMode]);
 
-  const selectedTemplateMapping = useMemo(
-    () =>
-      whatsappConfig.metaTemplates?.[selectedTemplateKey] ||
-      templateEntries[0]?.[1],
-    [whatsappConfig.metaTemplates, selectedTemplateKey, templateEntries]
-  );
+  useEffect(() => {
+    if (
+      isOpen &&
+      whatsappConfig.transportMode === 'CLOUD_API' &&
+      !metaTemplatesLoadedOnce &&
+      !loadingMetaTemplates
+    ) {
+      void loadApprovedMetaTemplates();
+    }
+  }, [
+    isOpen,
+    whatsappConfig.transportMode,
+    metaTemplatesLoadedOnce,
+    loadingMetaTemplates,
+    loadApprovedMetaTemplates,
+  ]);
 
-  const buildTemplatePreviewForSelected = useCallback(
-    (conv: WhatsAppConversation, mapping?: MetaTemplateMapping): { preview: string; params: string[] } => {
-      if (!mapping) return { preview: '', params: [] };
-      const cust = resolveCustomer(conv);
-      const unitObj = (conv.unidadeId && unitById.get(conv.unidadeId)) || units[0];
-      const linkCardapio = buildTrackedCardapioUrl(mapping.name.toUpperCase(), unitObj?.codigo);
-      const vars = {
-        cliente: cust?.nome || conv.contatoNome || 'Cliente',
-        unidade: unitObj?.nome || 'Beju Caramelos',
-        dataEntrega: 'a combinar',
-        ultimoProduto: 'Caramelos Beju',
-        linkCardapio,
+  const TRIGGER_FRIENDLY_LABELS: Record<string, string> = {
+    pre_entrega: 'Pré-entrega',
+    pos_entrega: 'Pós-entrega',
+    aniversario: 'Aniversário',
+    reativacao: 'Reativação',
+    prospeccao_inicial: 'Prospecção',
+  };
+
+  const TOKEN_PARAM_LABELS: Record<string, string> = {
+    primeiro_nome: 'Primeiro nome',
+    cliente: 'Nome do cliente',
+    ultimo_produto: 'Último produto',
+    data_entrega: 'Data de entrega',
+    unidade: 'Unidade',
+    endereco_unidade: 'Endereço da unidade',
+    link_cardapio: 'Link do cardápio',
+    data_especial: 'Data especial',
+    qtd_pedidos: 'Qtd. pedidos',
+    total_gasto: 'Total gasto',
+  };
+
+  const availableApprovedTemplates = useMemo(() => {
+    const configByName = new Map<string, { triggerKey: string; mapping: MetaTemplateMapping }>();
+    for (const [k, m] of Object.entries(whatsappConfig.metaTemplates || {})) {
+      if (m?.name) configByName.set(m.name, { triggerKey: k, mapping: m });
+    }
+    return syncedMetaTemplates.map(tpl => {
+      const matched = configByName.get(tpl.name);
+      const triggerLabel = matched ? TRIGGER_FRIENDLY_LABELS[matched.triggerKey] : undefined;
+      return {
+        key: `${tpl.name}::${tpl.language}`,
+        name: tpl.name,
+        language: tpl.language || 'pt_BR',
+        category: (tpl.category || 'UTILITY').toUpperCase() as MetaTemplateCategory,
+        bodyText: tpl.bodyText || '',
+        headerFormat: tpl.headerFormat || null,
+        headerText: tpl.headerText || null,
+        footerText: tpl.footerText || null,
+        paramCount: tpl.paramCount ?? 0,
+        exampleParams: tpl.exampleParams || [],
+        friendlyLabel: triggerLabel ? `${triggerLabel} (${tpl.name})` : tpl.name,
+        paramTokens: matched?.mapping.params || [],
       };
-      const params = buildMetaTemplateBodyParams(mapping, vars);
-      const sampleText = mapping.params.map(p => `{${p}}`).join(' • ');
-      const preview = `[Modelo ${mapping.name}] ${renderCrmTemplate(sampleText, vars)}`;
-      return { preview, params };
-    },
-    [resolveCustomer, unitById, units]
+    });
+  }, [syncedMetaTemplates, whatsappConfig.metaTemplates]);
+
+  const activeApprovedTemplate = useMemo(
+    () =>
+      availableApprovedTemplates.find(t => t.key === selectedTemplateKey) ||
+      availableApprovedTemplates[0] ||
+      null,
+    [availableApprovedTemplates, selectedTemplateKey]
   );
+
+  useEffect(() => {
+    if (
+      activeApprovedTemplate &&
+      activeApprovedTemplate.key !== selectedTemplateKey &&
+      availableApprovedTemplates.length > 0
+    ) {
+      setSelectedTemplateKey(activeApprovedTemplate.key);
+    }
+  }, [activeApprovedTemplate, selectedTemplateKey, availableApprovedTemplates.length]);
+
+  useEffect(() => {
+    if (!activeApprovedTemplate || !selectedConv) {
+      setTemplateParamValues([]);
+      return;
+    }
+    const count = activeApprovedTemplate.paramCount || 0;
+    if (count === 0) {
+      setTemplateParamValues([]);
+      return;
+    }
+    const cust = resolveCustomer(selectedConv);
+    const fullName = (cust?.nome || selectedConv.contatoNome || 'Cliente').trim();
+    const firstName = fullName.split(/\s+/)[0] || 'Cliente';
+    const unitObj = (selectedConv.unidadeId && unitById.get(selectedConv.unidadeId)) || units[0];
+    const linkCardapio = buildTrackedCardapioUrl(
+      activeApprovedTemplate.name.toUpperCase(),
+      unitObj?.codigo
+    );
+    const tokenValues: Record<string, string> = {
+      primeiro_nome: firstName,
+      cliente: fullName,
+      ultimo_produto: 'Caramelos Beju',
+      data_entrega: 'a combinar',
+      unidade: unitObj?.nome || 'Beju Caramelos',
+      endereco_unidade: unitObj?.endereco || '',
+      link_cardapio: linkCardapio,
+      data_especial: 'Sua data especial',
+      qtd_pedidos: '1',
+      total_gasto: 'R$ 0,00',
+    };
+
+    const nextVals: string[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const token = activeApprovedTemplate.paramTokens[i];
+      if (token && tokenValues[token] !== undefined) {
+        nextVals.push(tokenValues[token]);
+      } else if (i === 0) {
+        nextVals.push(firstName);
+      } else {
+        nextVals.push(activeApprovedTemplate.exampleParams[i] || '');
+      }
+    }
+    setTemplateParamValues(nextVals);
+  }, [activeApprovedTemplate?.key, selectedConv?.id, resolveCustomer, unitById, units]);
+
+  const renderedMetaPreview = useMemo(() => {
+    if (!activeApprovedTemplate) {
+      return { header: null as string | null, body: '', footer: null as string | null, fullText: '' };
+    }
+    const rawBody = activeApprovedTemplate.bodyText || '';
+    const filledBody = rawBody
+      ? rawBody.replace(/\{\{(\d+)\}\}/g, (_m, numStr) => {
+          const idx = Number(numStr) - 1;
+          const val = idx >= 0 ? (templateParamValues[idx] || '').trim() : '';
+          return val || `{{${numStr}}}`;
+        })
+      : `[Modelo ${activeApprovedTemplate.name}]`;
+
+    const parts = [
+      activeApprovedTemplate.headerText?.trim() || '',
+      filledBody.trim(),
+      activeApprovedTemplate.footerText?.trim() || '',
+    ].filter(Boolean);
+
+    return {
+      header: activeApprovedTemplate.headerText?.trim() || null,
+      body: filledBody.trim(),
+      footer: activeApprovedTemplate.footerText?.trim() || null,
+      fullText: parts.join('\n\n') || `[Modelo ${activeApprovedTemplate.name}]`,
+    };
+  }, [activeApprovedTemplate, templateParamValues]);
 
   const handleSendTemplate = async () => {
-    if (!selectedConv || !selectedTemplateMapping || sending || sendLockRef.current) return;
+    if (!selectedConv || !activeApprovedTemplate || sending || sendLockRef.current) return;
     if (whatsappConfig.transportMode !== 'CLOUD_API') {
       setFeedback({ type: 'err', text: 'Envio de Modelos Meta exige o modo API Oficial Meta ativo.' });
       return;
     }
     const cust = resolveCustomer(selectedConv);
     const isOptOut = Boolean(cust && cust.aceitaCampanhasWhatsapp === false);
-    if (isOptOut && selectedTemplateMapping.category === 'MARKETING') {
+    if (isOptOut && activeApprovedTemplate.category === 'MARKETING') {
       setFeedback({ type: 'err', text: 'Cliente com Opt-out LGPD: modelos MARKETING estão bloqueados.' });
       return;
     }
-    const { preview, params } = buildTemplatePreviewForSelected(selectedConv, selectedTemplateMapping);
+    const requiredParams = templateParamValues.slice(0, activeApprovedTemplate.paramCount);
+    if (activeApprovedTemplate.paramCount > 0 && requiredParams.some(v => !v.trim())) {
+      setFeedback({ type: 'err', text: 'Preencha todas as variáveis ({{1}}, {{2}}...) do modelo antes de enviar.' });
+      return;
+    }
+
     sendLockRef.current = true;
     setSending(true);
     try {
       const res = await dispatchCrmMessageAsync({
         phone: selectedConv.clienteTelefone,
-        message: preview,
+        message: renderedMetaPreview.fullText,
         mode: 'CLOUD_API',
         unidadeId: selectedConv.unidadeId || whatsappConfig.defaultUnitId || null,
         clienteId: cust?.id || null,
         conversaId: selectedConv.id,
-        templateName: selectedTemplateMapping.name,
-        templateLanguage: selectedTemplateMapping.language || 'pt_BR',
-        templateCategory: selectedTemplateMapping.category,
-        templateParams: params,
+        templateName: activeApprovedTemplate.name,
+        templateLanguage: activeApprovedTemplate.language || 'pt_BR',
+        templateCategory: activeApprovedTemplate.category,
+        templateParams: requiredParams,
       });
       if (!res.ok) {
         if (res.code === 'MARKETING_LIMIT_REACHED') {
@@ -702,9 +1148,19 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
         }
         return;
       }
-      await loadMessagesForConversation(selectedConv.id);
+      if (selectedConv.naoLidasCount > 0) {
+        onConversationUpdated?.({
+          ...selectedConv,
+          naoLidasCount: 0,
+          ultimaLeituraOperadorEm: new Date().toISOString(),
+        });
+        void SupabaseService.markWhatsAppConversationRead(selectedConv.id);
+      }
+      await loadMessagesForConversation(selectedConv.id, true);
       await onRefreshConversations?.();
-      setFeedback({ type: 'ok', text: `Modelo ${selectedTemplateMapping.name} enviado!` });
+      void autoClaimIfUnassigned(selectedConv);
+      setShowTemplateComposerOverride(false);
+      setFeedback({ type: 'ok', text: `Modelo "${activeApprovedTemplate.name}" enviado com sucesso!` });
     } catch (err: any) {
       setFeedback({ type: 'err', text: err?.message || 'Erro ao enviar modelo Meta.' });
     } finally {
@@ -840,19 +1296,19 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
     ? formatWindowRemaining(selectedConv.janela24hExpiraEm, nowMs)
     : { active: false, label: '' };
   const selectedUnit = selectedConv?.unidadeId ? unitById.get(selectedConv.unidadeId) : undefined;
-  const selectedHasLead = selectedConv ? hasOpenLeadForConv(selectedConv, selectedCustomer) : false;
+  const selectedOpenLead = selectedConv
+    ? findOpenLeadForConv(selectedConv, selectedCustomer)
+    : undefined;
+  const isSelectedMine = selectedConv ? isConversationMine(selectedConv) : false;
 
   const { ref: threadHeaderRef, isCompact: isThreadHeaderCompact } =
     useCompactToolbar<HTMLDivElement>({
       minViewportWidth: 0,
-      deps: [selectedConv?.id, selectedHasLead, selectedConv?.atribuidoParaNome],
+      deps: [selectedConv?.id, Boolean(selectedOpenLead), selectedConv?.atribuidoParaNome, isSelectedMine],
     });
 
-  const tplPreviewState = selectedConv
-    ? buildTemplatePreviewForSelected(selectedConv, selectedTemplateMapping)
-    : { preview: '', params: [] };
   const tplBlockedByOptOut = Boolean(
-    selectedOptOut && selectedTemplateMapping?.category === 'MARKETING'
+    selectedOptOut && activeApprovedTemplate?.category === 'MARKETING'
   );
 
   const chatContent = (
@@ -900,12 +1356,13 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
           {onRefreshConversations && (
             <button
               type="button"
-              onClick={() => void onRefreshConversations()}
-              title="Atualizar conversas"
-              aria-label="Atualizar conversas"
-              className="h-9 w-9 rounded-lg border-2 border-emerald-300 bg-white hover:bg-emerald-50 inline-flex items-center justify-center text-emerald-700 cursor-pointer shrink-0 shadow-2xs"
+              disabled={refreshingConversations}
+              onClick={() => void handleRefreshAll()}
+              title="Atualizar conversas e mensagens"
+              aria-label="Atualizar conversas e mensagens"
+              className="h-9 w-9 rounded-lg border-2 border-emerald-300 bg-white hover:bg-emerald-50 inline-flex items-center justify-center text-emerald-700 cursor-pointer shrink-0 shadow-2xs disabled:opacity-60"
             >
-              <RefreshCw className="w-4 h-4" />
+              <RefreshCw className={`w-4 h-4 ${refreshingConversations ? 'animate-spin' : ''}`} />
             </button>
           )}
 
@@ -913,6 +1370,7 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
             <button
               type="button"
               onClick={onClose}
+              title="Fechar Chat"
               aria-label="Fechar Chat"
               className="h-9 w-9 rounded-lg border-2 border-slate-300 bg-white hover:bg-slate-50 inline-flex items-center justify-center text-slate-600 cursor-pointer shrink-0"
             >
@@ -963,6 +1421,30 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
               onChange={setSearchTerm}
               placeholder="Buscar nome, telefone ou operador..."
             />
+            <div
+              className="grid grid-cols-3 bg-white p-0.5 rounded-lg border border-emerald-300 text-[10px]"
+              role="group"
+              aria-label="Filtrar conversas por atendimento"
+            >
+              {([
+                { id: 'ALL', label: `Todas (${assigneeCounts.total})` },
+                { id: 'MINE', label: `Meus (${assigneeCounts.mine})` },
+                { id: 'UNASSIGNED', label: `Sem resp. (${assigneeCounts.unassigned})` },
+              ] as const).map(tab => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setAssigneeFilter(tab.id)}
+                  className={`py-1 px-1 rounded-md font-bold transition-all cursor-pointer truncate ${
+                    assigneeFilter === tab.id
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
@@ -995,11 +1477,18 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                 const isOptOut = Boolean(cust && cust.aceitaCampanhasWhatsapp === false);
 
                 return (
-                  <button
+                  <div
                     key={conv.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => void handleSelectConversation(conv)}
-                    className={`w-full max-w-full min-w-0 text-left px-2.5 py-2 rounded-xl flex flex-wrap items-center gap-x-2 gap-y-1 transition-all cursor-pointer ${
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void handleSelectConversation(conv);
+                      }
+                    }}
+                    className={`w-full max-w-full min-w-0 text-left px-2.5 py-2 rounded-xl flex flex-wrap items-center gap-x-2 gap-y-1 transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                       active
                         ? 'bg-emerald-50 border-2 border-emerald-500 border-l-4 border-l-emerald-600 shadow-sm'
                         : 'bg-white border border-slate-300 hover:border-emerald-400 hover:bg-emerald-50/40 shadow-2xs'
@@ -1024,9 +1513,25 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                       </span>
                     )}
                     {!cust && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 border border-amber-400 text-amber-900 font-bold shrink-0">
-                        Não cadastrado
-                      </span>
+                      onRegisterCustomerFromChat ? (
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            handleOpenRegisterCustomer(conv);
+                          }}
+                          title="Clique para adicionar este contato à base de clientes"
+                          aria-label="Cadastrar contato na base de clientes"
+                          className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 hover:bg-amber-200 border border-amber-400 text-amber-950 font-bold shrink-0 cursor-pointer transition-colors"
+                        >
+                          <UserPlus className="w-2.5 h-2.5 shrink-0" />
+                          <span>Não cadastrado • Cadastrar</span>
+                        </button>
+                      ) : (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 border border-amber-400 text-amber-900 font-bold shrink-0">
+                          Não cadastrado
+                        </span>
+                      )
                     )}
                     {isOptOut && (
                       <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-rose-100 border border-rose-400 text-rose-900 font-bold shrink-0">
@@ -1043,7 +1548,7 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                         {formatMessageTimeBR(conv.ultimaMensagemEm || conv.createdAt)}
                       </span>
                     </span>
-                  </button>
+                  </div>
                 );
               })
             )}
@@ -1153,16 +1658,34 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                   <button
                     type="button"
                     disabled={claiming}
-                    onClick={() => void handleClaimConversation()}
-                    title="Assumir atendimento"
-                    aria-label="Assumir atendimento"
-                    className="toolbar-btn h-8 px-2.5 rounded-lg border-2 border-slate-300 bg-white hover:border-sky-400 hover:bg-sky-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                    onClick={() => void handleToggleClaimConversation()}
+                    title={
+                      isSelectedMine
+                        ? 'Liberar atendimento'
+                        : selectedConv.atribuidoParaNome || selectedConv.atribuidoParaEmail
+                        ? `Transferir atendimento de ${selectedConv.atribuidoParaNome || selectedConv.atribuidoParaEmail}`
+                        : 'Assumir atendimento'
+                    }
+                    aria-label={isSelectedMine ? 'Liberar atendimento' : 'Assumir atendimento'}
+                    className={`toolbar-btn h-8 px-2.5 rounded-lg border-2 text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 transition-colors ${
+                      isSelectedMine
+                        ? 'border-sky-400 bg-sky-50 text-sky-900 hover:border-rose-400 hover:bg-rose-50 hover:text-rose-800'
+                        : 'border-slate-300 bg-white hover:border-sky-400 hover:bg-sky-50 text-slate-800'
+                    }`}
                   >
-                    {claiming ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : <UserCheck className="w-3.5 h-3.5 text-sky-700 shrink-0" />}
-                    <span className="toolbar-btn-label">Assumir atendimento</span>
+                    {claiming ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : isSelectedMine ? (
+                      <UserMinus className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <UserCheck className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                    )}
+                    <span className="toolbar-btn-label">
+                      {isSelectedMine ? 'Liberar atendimento' : 'Assumir atendimento'}
+                    </span>
                   </button>
 
-                  {!selectedHasLead ? (
+                  {!selectedOpenLead ? (
                     <button
                       type="button"
                       disabled={creatingLead || !onCreateLeadFromChat}
@@ -1175,27 +1698,54 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                       <span className="toolbar-btn-label">Oportunidade</span>
                     </button>
                   ) : (
-                    <span
-                      title="Já possui oportunidade no Funil"
-                      aria-label="Já possui oportunidade no Funil"
-                      className="toolbar-btn h-8 px-2.5 rounded-lg border-2 border-emerald-400 bg-emerald-100 text-xs font-bold text-emerald-900 inline-flex items-center justify-center gap-1"
+                    <button
+                      type="button"
+                      onClick={() => onOpenLeadInFunnel?.(selectedOpenLead)}
+                      title="Abrir oportunidade no Funil de Vendas"
+                      aria-label="Abrir oportunidade no Funil de Vendas"
+                      className="toolbar-btn h-8 px-2.5 rounded-lg border-2 border-emerald-400 bg-emerald-100 hover:bg-emerald-200/80 text-xs font-bold text-emerald-900 inline-flex items-center justify-center gap-1 cursor-pointer transition-colors"
                     >
                       <Check className="w-3.5 h-3.5 shrink-0" />
                       <span className="toolbar-btn-label">Oportunidade</span>
-                    </span>
+                    </button>
                   )}
 
                   {onImportParsedOrder && (
                     <button
                       type="button"
                       disabled={parsingOrder}
-                      onClick={() => void handleImportOrder()}
-                      title="Importar Pedido a partir do Chat"
+                      onClick={() => {
+                        if (isSelectingOrderMsgs) {
+                          setIsSelectingOrderMsgs(false);
+                          setSelectedOrderMsgIds([]);
+                        } else {
+                          handleStartOrderSelection();
+                        }
+                      }}
+                      title={
+                        isSelectingOrderMsgs
+                          ? 'Cancelar seleção de mensagens'
+                          : 'Escolher mensagens do chat para importar pedido'
+                      }
                       aria-label="Importar Pedido"
-                      className="toolbar-btn h-8 px-2.5 rounded-lg border-2 border-emerald-500 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 shadow-2xs"
+                      className={`toolbar-btn h-8 px-2.5 rounded-lg border-2 text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 shadow-2xs transition-colors ${
+                        isSelectingOrderMsgs
+                          ? 'border-emerald-600 bg-emerald-600 text-white'
+                          : 'border-emerald-500 bg-emerald-50 hover:bg-emerald-100 text-emerald-900'
+                      }`}
                     >
-                      {parsingOrder ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : <ShoppingBag className="w-3.5 h-3.5 text-emerald-700 shrink-0" />}
-                      <span className="toolbar-btn-label">Importar Pedido</span>
+                      {parsingOrder ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <ShoppingBag
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            isSelectingOrderMsgs ? 'text-white' : 'text-emerald-700'
+                          }`}
+                        />
+                      )}
+                      <span className="toolbar-btn-label">
+                        {isSelectingOrderMsgs ? 'Selecionando...' : 'Importar Pedido'}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -1220,8 +1770,20 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                 )}
 
                 {!selectedCustomer && (
-                  <div className="rounded-lg border border-orange-400 border-l-4 border-l-orange-500 bg-orange-100/75 px-3 py-1.5 text-xs text-orange-950">
-                    <strong>Número ainda não cadastrado:</strong> clique em <strong>+ Oportunidade</strong> acima se quiser enviá-lo para o Funil.
+                  <div className="rounded-lg border border-orange-400 border-l-4 border-l-orange-500 bg-orange-100/75 px-3 py-1.5 text-xs text-orange-950 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong>Número ainda não cadastrado:</strong> cadastre na base de clientes ou clique em <strong>+ Oportunidade</strong> acima para enviá-lo ao Funil.
+                    </span>
+                    {onRegisterCustomerFromChat && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenRegisterCustomer(selectedConv)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold shadow-2xs cursor-pointer shrink-0 transition-colors"
+                      >
+                        <UserPlus className="w-3 h-3 shrink-0" />
+                        <span>Cadastrar Cliente</span>
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -1231,6 +1793,58 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* Order Selection Bar */}
+              {isSelectingOrderMsgs && (
+                <div className="px-3 sm:px-4 py-2 bg-emerald-50 border-b-2 border-emerald-400 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                  <div className="text-xs font-bold text-emerald-950 flex items-center gap-1.5">
+                    <ShoppingBag className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    <span>
+                      Escolha as mensagens com os dados do pedido ({selectedOrderMsgIds.length}{' '}
+                      selecionada{selectedOrderMsgIds.length === 1 ? '' : 's'})
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOrderMsgIds(getDefaultRecentOrderMsgIds())}
+                      className="px-2 py-1 rounded-md border border-emerald-300 bg-white hover:bg-emerald-100 text-[11px] font-semibold text-emerald-900 cursor-pointer"
+                    >
+                      Últimas 24h
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOrderMsgIds([])}
+                      className="px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Limpar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsSelectingOrderMsgs(false);
+                        setSelectedOrderMsgIds([]);
+                      }}
+                      className="px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={selectedOrderMsgIds.length === 0 || parsingOrder}
+                      onClick={() => void handleConfirmImportSelectedMessages()}
+                      className="px-3 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shadow-xs"
+                    >
+                      {parsingOrder ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3 h-3" />
+                      )}
+                      <span>Extrair Pedido ({selectedOrderMsgIds.length})</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Messages Timeline */}
               <div className="flex-1 min-h-0 p-3 sm:p-4 space-y-3 overflow-y-auto">
@@ -1247,17 +1861,42 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                   messages.map(msg => {
                     const isOut = msg.direcao === 'OUTBOUND';
                     const viaCell = Boolean(msg.metadata && msg.metadata.via_coexistence === true);
+                    const isSelectableText =
+                      isSelectingOrderMsgs &&
+                      msg.tipo === 'text' &&
+                      Boolean(msg.conteudo?.trim());
+                    const isMsgSelected =
+                      isSelectableText && selectedOrderMsgIds.includes(msg.id);
                     return (
                       <div key={msg.id} className={`flex ${isOut ? 'justify-end' : 'justify-start'}`}>
                         <div
-                          className={`max-w-[85%] rounded-xl px-3.5 py-2.5 border-2 space-y-1 shadow-xs ${
-                            isOut
+                          onClick={
+                            isSelectableText ? () => toggleOrderMsgSelection(msg.id) : undefined
+                          }
+                          className={`max-w-[85%] rounded-xl px-3.5 py-2.5 border-2 space-y-1 shadow-xs transition-all ${
+                            isMsgSelected
+                              ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-400 cursor-pointer'
+                              : isSelectableText
+                              ? isOut
+                                ? 'bg-emerald-100/70 border-emerald-300 hover:border-emerald-500 cursor-pointer'
+                                : 'bg-white border-slate-300 hover:border-emerald-400 cursor-pointer'
+                              : isOut
                               ? 'bg-emerald-100 border-emerald-400'
                               : 'bg-white border-slate-300'
                           }`}
                         >
-                          {(msg.operadorNome || viaCell || msg.templateName) && (
+                          {(isSelectableText || msg.operadorNome || viaCell || msg.templateName) && (
                             <div className="flex flex-wrap items-center gap-1.5">
+                              {isSelectableText && (
+                                <input
+                                  type="checkbox"
+                                  checked={isMsgSelected}
+                                  onChange={() => toggleOrderMsgSelection(msg.id)}
+                                  onClick={e => e.stopPropagation()}
+                                  aria-label="Selecionar mensagem para importar pedido"
+                                  className="w-3.5 h-3.5 rounded border-slate-400 text-emerald-600 cursor-pointer"
+                                />
+                              )}
                               {msg.operadorNome && (
                                 <span className="text-[10px] font-bold text-slate-600">
                                   Enviado por {msg.operadorNome}
@@ -1280,7 +1919,11 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                           {renderMessageBody(msg)}
 
                           <div className="flex items-center justify-between gap-3 pt-0.5">
-                            {!isOut && msg.tipo === 'text' && msg.conteudo && onImportParsedOrder ? (
+                            {!isSelectingOrderMsgs &&
+                            !isOut &&
+                            msg.tipo === 'text' &&
+                            msg.conteudo &&
+                            onImportParsedOrder ? (
                               <button
                                 type="button"
                                 onClick={() => void handleImportOrder(msg.conteudo)}
@@ -1307,7 +1950,8 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
 
               {/* Composer */}
               <div className="p-3 sm:p-4 border-t-2 border-emerald-300 bg-white shadow-[0_-2px_8px_rgba(15,23,42,0.04)] shrink-0">
-                {selectedWindow.active || whatsappConfig.transportMode === 'MANUAL_WA_ME' ? (
+                {(selectedWindow.active || whatsappConfig.transportMode === 'MANUAL_WA_ME') &&
+                !showTemplateComposerOverride ? (
                   <div className="space-y-2">
                     {pendingAttachment && pendingAttachment.conversaId === selectedConv.id && (
                       <div className="rounded-lg border border-emerald-300 bg-emerald-50/80 px-2.5 py-2 flex items-center justify-between gap-2">
@@ -1365,6 +2009,18 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                       >
                         {uploadingMedia ? <Loader2 className="w-4 h-4 animate-spin text-emerald-600" /> : <Paperclip className="w-4 h-4" />}
                       </button>
+                      {whatsappConfig.transportMode === 'CLOUD_API' && (
+                        <button
+                          type="button"
+                          onClick={() => setShowTemplateComposerOverride(true)}
+                          title="Enviar um Modelo Meta aprovado"
+                          aria-label="Enviar um Modelo Meta aprovado"
+                          className="h-9 px-2.5 rounded-lg border-2 border-slate-300 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-400 inline-flex items-center gap-1 shrink-0 text-[11px] font-bold text-slate-700 cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5 text-emerald-700" />
+                          <span className="hidden sm:inline">Modelos</span>
+                        </button>
+                      )}
                       <input
                         type="text"
                         value={draftText}
@@ -1393,45 +2049,179 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                     </form>
                   </div>
                 ) : (
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="relative flex-1 h-9 flex items-center border-2 border-slate-300 focus-within:border-emerald-500 rounded-lg bg-white pl-2.5 pr-7 min-w-[200px]">
-                        <select
-                          value={selectedTemplateKey}
-                          onChange={e => setSelectedTemplateKey(e.target.value)}
-                          aria-label="Selecionar modelo aprovado da Meta"
-                          style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none', backgroundImage: 'none' }}
-                          className="appearance-none bg-transparent py-1 pr-5 -mr-5 text-xs leading-normal font-semibold text-slate-800 focus:outline-none cursor-pointer min-w-0 flex-1 truncate"
-                        >
-                          {templateEntries.map(([key, tpl]) => (
-                            <option key={key} value={key}>
-                              {tpl.name} [{tpl.category}]
-                            </option>
-                          ))}
-                        </select>
-                        <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                  <div className="space-y-2.5">
+                    {/* Cabeçalho claro do seletor de Modelos Meta */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span className="text-[11px] font-extrabold uppercase tracking-wide text-slate-800">
+                          Modelo Meta Aprovado
+                        </span>
+                        {activeApprovedTemplate && (
+                          <>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                              Aprovado
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                activeApprovedTemplate.category === 'UTILITY'
+                                  ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                  : 'bg-amber-50 text-amber-800 border-amber-300'
+                              }`}
+                            >
+                              {activeApprovedTemplate.category}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                              {activeApprovedTemplate.language}
+                            </span>
+                          </>
+                        )}
                       </div>
-                      <button
-                        type="button"
-                        disabled={sending || tplBlockedByOptOut || !selectedTemplateMapping}
-                        onClick={() => void handleSendTemplate()}
-                        className="h-9 px-4 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
-                      >
-                        {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                        <span>Enviar Modelo</span>
-                      </button>
+
+                      <div className="flex items-center gap-1.5">
+                        {selectedWindow.active && showTemplateComposerOverride && (
+                          <button
+                            type="button"
+                            onClick={() => setShowTemplateComposerOverride(false)}
+                            className="px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                          >
+                            Voltar para texto livre
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={loadingMetaTemplates}
+                          onClick={() => void loadApprovedMetaTemplates()}
+                          title="Sincronizar modelos aprovados direto da Meta WABA"
+                          className="px-2 py-1 rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-[11px] font-bold text-emerald-800 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${loadingMetaTemplates ? 'animate-spin' : ''}`}
+                          />
+                          <span>{loadingMetaTemplates ? 'Sincronizando...' : 'Sincronizar'}</span>
+                        </button>
+                      </div>
                     </div>
-                    <div className="rounded-lg border border-slate-300 bg-slate-50 p-2.5 text-xs text-slate-700">
-                      {tplBlockedByOptOut ? (
-                        <span className="text-rose-700 font-bold">
-                          Bloqueado por LGPD Opt-Out: escolha um modelo UTILITY.
-                        </span>
-                      ) : (
+
+                    {metaTemplatesSyncError && (
+                      <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+                        {metaTemplatesSyncError}
+                      </div>
+                    )}
+
+                    {availableApprovedTemplates.length === 0 ? (
+                      <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
                         <span>
-                          <strong>Prévia ({selectedTemplateMapping?.category}):</strong> {tplPreviewState.preview}
+                          {loadingMetaTemplates
+                            ? 'Consultando modelos aprovados na sua conta Meta...'
+                            : 'Nenhum modelo aprovado encontrado na sua conta Meta WABA. Crie/aprove um modelo no Gerenciador do WhatsApp e clique em Sincronizar.'}
                         </span>
-                      )}
-                    </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="relative flex-1 h-9 flex items-center border-2 border-slate-300 focus-within:border-emerald-500 rounded-lg bg-white pl-2.5 pr-8 min-w-[200px] overflow-hidden">
+                            <select
+                              value={activeApprovedTemplate?.key || ''}
+                              onChange={e => setSelectedTemplateKey(e.target.value)}
+                              aria-label="Selecionar modelo aprovado da Meta"
+                              style={{
+                                WebkitAppearance: 'none',
+                                MozAppearance: 'none',
+                                appearance: 'none',
+                                backgroundImage: 'none',
+                              }}
+                              className="appearance-none bg-transparent py-1 text-xs leading-normal font-semibold text-slate-800 focus:outline-none cursor-pointer min-w-0 w-full truncate"
+                            >
+                              {availableApprovedTemplates.map(tpl => (
+                                <option key={tpl.key} value={tpl.key}>
+                                  {tpl.friendlyLabel} • {tpl.category} • {tpl.language}
+                                </option>
+                              ))}
+                            </select>
+                            <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                          </div>
+                          <button
+                            type="button"
+                            disabled={
+                              sending || tplBlockedByOptOut || !activeApprovedTemplate
+                            }
+                            onClick={() => void handleSendTemplate()}
+                            className="h-9 px-4 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
+                          >
+                            {sending ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Send className="w-3.5 h-3.5" />
+                            )}
+                            <span>Enviar Modelo</span>
+                          </button>
+                        </div>
+
+                        {activeApprovedTemplate && activeApprovedTemplate.paramCount > 0 && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {Array.from({ length: activeApprovedTemplate.paramCount }).map(
+                              (_, idx) => {
+                                const token = activeApprovedTemplate.paramTokens[idx];
+                                const labelHint = token
+                                  ? TOKEN_PARAM_LABELS[token] || token
+                                  : idx === 0
+                                  ? 'Primeiro nome / texto'
+                                  : `Parâmetro ${idx + 1}`;
+                                return (
+                                  <div key={`tpl-param-${idx}`} className="min-w-0">
+                                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5 truncate">
+                                      {`Variável {{${idx + 1}}} — ${labelHint}`}
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={templateParamValues[idx] ?? ''}
+                                      onChange={e => {
+                                        const val = e.target.value;
+                                        setTemplateParamValues(prev => {
+                                          const next = [...prev];
+                                          next[idx] = val;
+                                          return next;
+                                        });
+                                      }}
+                                      placeholder={
+                                        activeApprovedTemplate.exampleParams[idx] ||
+                                        `Valor para {{${idx + 1}}}`
+                                      }
+                                      className="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-emerald-500"
+                                    />
+                                  </div>
+                                );
+                              }
+                            )}
+                          </div>
+                        )}
+
+                        {tplBlockedByOptOut ? (
+                          <div className="rounded-lg border border-rose-300 bg-rose-50 p-2.5 text-xs text-rose-800 font-bold">
+                            Bloqueado por LGPD Opt-Out: escolha um modelo UTILITY.
+                          </div>
+                        ) : (
+                          <div className="rounded-xl border border-emerald-300 bg-emerald-50/75 p-3 space-y-1">
+                            <span className="block text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-800">
+                              Prévia exata da mensagem que será enviada
+                            </span>
+                            {renderedMetaPreview.header && (
+                              <p className="text-xs font-bold text-slate-900 whitespace-pre-wrap">
+                                {renderedMetaPreview.header}
+                              </p>
+                            )}
+                            <p className="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">
+                              {renderedMetaPreview.body}
+                            </p>
+                            {renderedMetaPreview.footer && (
+                              <p className="text-[11px] text-slate-500 whitespace-pre-wrap pt-0.5">
+                                {renderedMetaPreview.footer}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
                 )}
               </div>

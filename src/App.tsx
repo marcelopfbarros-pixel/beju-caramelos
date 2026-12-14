@@ -2212,6 +2212,7 @@ export const App: React.FC = () => {
 
   // Handlers for CRM (Leads, Interactions & Config)
   const handleSaveCrmLead = async (lead: CrmLead): Promise<CrmLead | void> => {
+    const previousSnapshot = crmLeads.find(l => l.id === lead.id);
     setCrmLeads(prev => {
       const exists = prev.some(l => l.id === lead.id);
       return exists ? prev.map(l => (l.id === lead.id ? lead : l)) : [lead, ...prev];
@@ -2223,6 +2224,12 @@ export const App: React.FC = () => {
         return saved;
       } catch (err) {
         console.error('Erro ao salvar oportunidade CRM no Supabase:', err);
+        setCrmLeads(prev =>
+          previousSnapshot
+            ? prev.map(l => (l.id === lead.id ? previousSnapshot : l))
+            : prev.filter(l => l.id !== lead.id)
+        );
+        throw err;
       }
     }
     return lead;
@@ -2288,7 +2295,7 @@ export const App: React.FC = () => {
           ...lead,
           etapa: FIXED_STAGE_NEW,
           updatedAt: new Date().toISOString(),
-        });
+        }).catch(err => console.error('Falha ao migrar etapa do lead:', err));
       }
     }
   };
@@ -2656,6 +2663,17 @@ export const App: React.FC = () => {
       if (canAccessScreen(effectiveUserProfile.role, screen, effectiveUserProfile.telasPermitidas)) {
         setCurrentScreen(screen);
       }
+    },
+    [effectiveUserProfile.role, effectiveUserProfile.telasPermitidas]
+  );
+
+  const handleNavigateToCrmTab = useCallback(
+    (tab: 'BASE' | 'PROSPECCAO' | 'KANBAN' | 'REGUAS' | 'CHAT' | 'ROI') => {
+      if (!canAccessScreen(effectiveUserProfile.role, 'clientes', effectiveUserProfile.telasPermitidas)) {
+        return;
+      }
+      setClientesTabRequest({ tab, nonce: Date.now() });
+      setCurrentScreen('clientes');
     },
     [effectiveUserProfile.role, effectiveUserProfile.telasPermitidas]
   );
@@ -3771,6 +3789,14 @@ export const App: React.FC = () => {
               isMobileScreen={true}
               focusRoteiroSignal={focusRoteiroSignal}
               onOpenTutorial={() => setIsTutorialOpen(true)}
+              crmEnabled={effectiveUserProfile.crmHabilitado !== false}
+              crmLeads={crmLeads}
+              crmProspects={crmProspects}
+              crmProspectQueue={crmProspectQueue}
+              whatsappConversations={whatsappConversations}
+              crmWhatsAppConfig={crmWhatsAppConfig}
+              whatsappChannelMetrics={whatsappChannelMetrics}
+              onNavigateToCrmTab={handleNavigateToCrmTab}
             />
           )}
           </>
@@ -3806,6 +3832,14 @@ export const App: React.FC = () => {
             onNavigateToPedidosFilter={handleNavigateToPedidosFilter}
             focusRoteiroSignal={focusRoteiroSignal}
             onOpenTutorial={() => setIsTutorialOpen(true)}
+            crmEnabled={effectiveUserProfile.crmHabilitado !== false}
+            crmLeads={crmLeads}
+            crmProspects={crmProspects}
+            crmProspectQueue={crmProspectQueue}
+            whatsappConversations={whatsappConversations}
+            crmWhatsAppConfig={crmWhatsAppConfig}
+            whatsappChannelMetrics={whatsappChannelMetrics}
+            onNavigateToCrmTab={handleNavigateToCrmTab}
           />
         </Suspense>
       </div>

@@ -70,7 +70,7 @@ interface ConciliacaoTabProps {
   ) => {
     entries: OrderFinancialPaymentEntry[];
     entriesTotal: number;
-    draftTotals: { hasBonificado: boolean };
+    draftTotals: { hasBonificado: boolean; canMarkConciliated: boolean };
     saldoDevedor: number;
   };
   renderConciliationToggle: (
@@ -389,6 +389,7 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
               meioPagamentoNome: existingRec.meioPagamentoNome || '',
               valor: existingRec.valorConciliado || 0,
               referenciaExtrato: existingRec.referenciaExtrato,
+              conciliado: true,
             },
           ]
         : [];
@@ -405,6 +406,7 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
           meioPagamentoNome: ch?.nome || statement.canalNome,
           valor: Number(amount.toFixed(2)),
           referenciaExtrato: statement.id,
+          conciliado: true,
         };
       });
 
@@ -1556,13 +1558,10 @@ export const ConciliacaoTab: React.FC<ConciliacaoTabProps> = ({
                               const metrics = getOrderRowMetrics(ord, rec);
                               const nfStatus = getEffectiveInvoiceStatus(rec);
                               const isLockedByNf = nfStatus === 'EMITIDA';
-                              const isBonificado = Boolean(metrics.draftTotals?.hasBonificado);
-                              const hasValidEntryDate =
-                                isBonificado ||
-                                metrics.entries.some(e => Boolean((e.dataExtrato || e.dataPagamento || '').trim()));
                               const canCheck =
                                 !isPeriodLocked &&
-                                (isBonificado || (metrics.saldoDevedor <= 0.009 && hasValidEntryDate));
+                                metrics.saldoDevedor <= 0.009 &&
+                                metrics.draftTotals.canMarkConciliated;
 
                               return (
                                 <div

@@ -157,13 +157,51 @@ export function buildTabularReportPdfDocument(
   doc.setTextColor(...PDF_COLORS.slate500);
   doc.text(data.rightMeta, rightX, headerY + 11.8, { align: 'right' });
 
-  // Filter metadata bar
+  // Filter metadata bar (smart segment-aware wrapping to avoid horizontal overflow or char width corruption)
+  const sanitizePdfFilterText = (text: string): string =>
+    text
+      .replace(/↑/g, 'Asc')
+      .replace(/↓/g, 'Desc')
+      .replace(/[•·]/g, '|')
+      .replace(/[–—]/g, '-')
+      .replace(/\u00A0/g, ' ');
+
   const metaY = headerY + headerH + 2;
-  const metaLine = data.filterParts.map(p => `${p.label}: ${p.value}`).join('   |   ');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(isPortrait ? 6.1 : 6.8);
-  const metaLines = doc.splitTextToSize(metaLine || 'Sem filtros adicionais', usableWidth - 5) as string[];
-  const metaH = Math.max(7.4, metaLines.slice(0, 2).length * 3.8 + 3);
+  const maxMetaTextWidth = usableWidth - 6;
+  const rawSegments =
+    data.filterParts.length > 0
+      ? data.filterParts.map(p => sanitizePdfFilterText(`${p.label}: ${p.value}`))
+      : ['Sem filtros adicionais'];
+
+  const wrappedLines: string[] = [];
+  let currentLine = '';
+  for (const seg of rawSegments) {
+    const sep = currentLine ? '   |   ' : '';
+    const candidate = `${currentLine}${sep}${seg}`;
+    if (currentLine && doc.getTextWidth(candidate) <= maxMetaTextWidth) {
+      currentLine = candidate;
+    } else if (!currentLine && doc.getTextWidth(seg) <= maxMetaTextWidth) {
+      currentLine = seg;
+    } else {
+      if (currentLine) {
+        wrappedLines.push(currentLine);
+        currentLine = '';
+      }
+      if (doc.getTextWidth(seg) <= maxMetaTextWidth) {
+        currentLine = seg;
+      } else {
+        const splitSeg = doc.splitTextToSize(seg, maxMetaTextWidth) as string[];
+        wrappedLines.push(...splitSeg.slice(0, -1));
+        currentLine = splitSeg[splitSeg.length - 1] || '';
+      }
+    }
+  }
+  if (currentLine) wrappedLines.push(currentLine);
+
+  const visibleMetaLines = wrappedLines.slice(0, 5);
+  const metaH = Math.max(7.4, visibleMetaLines.length * 3.8 + 3.4);
 
   doc.setFillColor(...PDF_COLORS.slate50);
   doc.setDrawColor(...PDF_COLORS.slate300);
@@ -171,8 +209,8 @@ export function buildTabularReportPdfDocument(
   doc.roundedRect(marginX, metaY, usableWidth, metaH, 1.2, 1.2, 'FD');
 
   doc.setTextColor(...PDF_COLORS.slate700);
-  metaLines.slice(0, 2).forEach((line, idx) => {
-    doc.text(line, marginX + 2.5, metaY + 4.3 + idx * 3.8);
+  visibleMetaLines.forEach((line, idx) => {
+    doc.text(line, marginX + 2.5, metaY + 4.4 + idx * 3.8);
   });
 
   const cols = data.selectedColumns;

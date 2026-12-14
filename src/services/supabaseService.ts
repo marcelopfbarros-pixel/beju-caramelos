@@ -3528,6 +3528,24 @@ export class SupabaseService {
     return data ? this.mapWhatsAppConversationRow(data) : null;
   }
 
+  static async releaseWhatsAppConversation(
+    conversaId: string
+  ): Promise<WhatsAppConversation | null> {
+    if (!this.isConfigured() || !conversaId) return null;
+    const { data, error } = await supabase!
+      .from('whatsapp_conversas')
+      .update({
+        atribuido_para_email: null,
+        atribuido_para_nome: null,
+        atribuido_em: null,
+      })
+      .eq('id', conversaId)
+      .select('*')
+      .single();
+    if (error) throw error;
+    return data ? this.mapWhatsAppConversationRow(data) : null;
+  }
+
   static async markWhatsAppConversationRead(conversaId: string): Promise<void> {
     if (!this.isConfigured() || !conversaId) return;
     const { error } = await supabase!
@@ -3539,6 +3557,24 @@ export class SupabaseService {
       .eq('id', conversaId);
     if (error) {
       console.warn('Falha ao marcar conversa como lida:', error);
+    }
+  }
+
+  static async markWhatsAppMessageReadOnMeta(params: {
+    conversaId?: string;
+    messageId: string;
+    unidadeId?: string;
+  }): Promise<void> {
+    if (!this.isConfigured() || !params.messageId) return;
+    try {
+      await this.invokeWhatsAppSend({
+        action: 'mark_read',
+        conversaId: params.conversaId,
+        messageId: params.messageId,
+        unidadeId: params.unidadeId,
+      });
+    } catch {
+      // Best-effort read receipt on Meta Graph API
     }
   }
 

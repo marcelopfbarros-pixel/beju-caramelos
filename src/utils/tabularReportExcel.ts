@@ -198,14 +198,18 @@ export function buildTabularReportWorkbook(data: TabularReportData): TabularExce
     });
   });
 
+  const colWidths1 = computeTabularExcelWidths(cols, data.rows, data.orientation);
+  const totalWch = Math.max(
+    40,
+    colWidths1.reduce((sum, col) => sum + (col.wch || 12), 0)
+  );
+  const estimatedMetaLines = Math.max(1, Math.ceil(metaText.length / Math.max(30, totalWch * 0.9)));
   const rowHeights1: Array<{ hpt: number }> = [
     { hpt: 28 },
-    { hpt: 24 },
+    { hpt: Math.max(24, estimatedMetaLines * 14 + 8) },
     { hpt: 6 },
     { hpt: 26 },
   ];
-
-  const colWidths1 = computeTabularExcelWidths(cols, data.rows, data.orientation);
   let cursorRow = headerRowIdx + 1;
   const ungroupedStartRow = cursorRow;
   const isGrouped = data.isGrouped;

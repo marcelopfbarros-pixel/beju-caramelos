@@ -888,12 +888,16 @@ export const ReportPreviewBanner: React.FC<ReportPreviewBannerProps> = ({
       </div>
 
       {filterParts.length > 0 && (
-        <div className="px-3 py-1.5 bg-[#f8f9ff] border-b border-slate-200 text-[10px] text-slate-600 font-medium">
+        <div className="px-3 py-1.5 bg-[#f8f9ff] border-b border-slate-200 text-[10px] text-slate-600 font-medium flex flex-wrap items-center gap-x-2 gap-y-0.5 break-words min-w-0 max-w-full">
           {filterParts.map((part, idx) => (
-            <React.Fragment key={`${part.label}-${idx}`}>
-              {idx > 0 && ' • '}
-              {part.label}: <strong className="text-slate-800">{part.value}</strong>
-            </React.Fragment>
+            <span
+              key={`${part.label}-${idx}`}
+              className="inline-flex flex-wrap items-center gap-1 max-w-full break-words"
+            >
+              {idx > 0 && <span className="text-slate-300" aria-hidden="true">•</span>}
+              <span>{part.label}:</span>
+              <strong className="text-slate-800 break-words">{part.value}</strong>
+            </span>
           ))}
         </div>
       )}

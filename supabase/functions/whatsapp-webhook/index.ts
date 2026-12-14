@@ -452,13 +452,21 @@ Deno.serve(async (req: Request) => {
               ? `${st.errors[0].code || ""} ${st.errors[0].title || st.errors[0].message || ""}`.trim()
               : null;
 
-          await admin
+          let q = admin
             .from("whatsapp_mensagens")
             .update({
               status_entrega: statusVal,
               ...(errDetail ? { erro_detalhe: errDetail } : {}),
             })
             .eq("whatsapp_message_id", wamid);
+
+          if (statusVal === "sent") {
+            q = q.not("status_entrega", "in", '("delivered","read")');
+          } else if (statusVal === "delivered") {
+            q = q.neq("status_entrega", "read");
+          }
+
+          await q;
         }
 
         // 2. Inbound Customer Messages

@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useCompactToolbar } from '../hooks/useCompactToolbar';
 import { normalizeSearchText } from '../utils/textSearch';
+import { formatPhoneBR } from '../utils/phoneFormat';
 import {
   CrmInteraction,
   CrmLead,
@@ -268,6 +269,10 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
   >('PROSPECCAO');
   const [isImportProspectsOpen, setIsImportProspectsOpen] = useState(false);
   const [kanbanCreateSignal, setKanbanCreateSignal] = useState(0);
+  const [kanbanFocusLeadRequest, setKanbanFocusLeadRequest] = useState<{
+    leadId: string;
+    nonce: number;
+  } | null>(null);
 
   const totalUnreadWhatsApp = useMemo(
     () => whatsappConversations.reduce((acc, c) => acc + (c.naoLidasCount || 0), 0),
@@ -609,6 +614,38 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
       endereco: '',
       detalheEntrega: '',
       observacoes: '',
+      aceitaCampanhasWhatsapp: false,
+      datasEspeciais: [],
+      tags: [],
+      preferencias: '',
+    });
+    setBirthdayInput('');
+    setTagsInput('');
+    setNewSpecialLabel('');
+    setNewSpecialMesDia('');
+    setCepMessage(null);
+    setAddressCandidates([]);
+    setIsModalOpen(true);
+  };
+
+  const handleOpenNewFromChat = (prefill: {
+    nome?: string;
+    telefone?: string;
+    observacoes?: string;
+  }) => {
+    const rawPhone = String(prefill.telefone || '').trim();
+    const formattedPhone = formatPhoneBR(rawPhone) || rawPhone;
+    const rawName = String(prefill.nome || '').trim();
+    const cleanName =
+      rawName && !/^\+?[\d\s()-]{6,}$/.test(rawName) ? rawName : '';
+
+    setEditingCustomer({
+      nome: cleanName,
+      telefone: formattedPhone,
+      cep: '',
+      endereco: '',
+      detalheEntrega: '',
+      observacoes: prefill.observacoes || '',
       aceitaCampanhasWhatsapp: false,
       datasEspeciais: [],
       tags: [],
@@ -1432,6 +1469,8 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           activeUnitId={activeUnitId}
           viewMode={kanbanViewMode}
           createSignal={kanbanCreateSignal}
+          focusLeadRequest={kanbanFocusLeadRequest}
+          onConsumeFocusLead={() => setKanbanFocusLeadRequest(null)}
           whatsappConfig={crmWhatsAppConfig}
           onRefreshInteractions={onRefreshCrmInteractions}
           onSaveLead={onSaveCrmLead || (async () => undefined)}
@@ -1483,6 +1522,11 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           onConversationUpdated={onWhatsAppConversationUpdated}
           onRefreshConversations={onRefreshWhatsAppConversations}
           onCreateLeadFromChat={onSaveCrmLead}
+          onOpenLeadInFunnel={lead => {
+            setKanbanFocusLeadRequest({ leadId: lead.id, nonce: Date.now() });
+            setActiveSection('KANBAN');
+          }}
+          onRegisterCustomerFromChat={handleOpenNewFromChat}
           onImportParsedOrder={onImportParsedOrderFromChat}
         />
       ) : crmAllowed && activeSection === 'ROI' ? (

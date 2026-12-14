@@ -315,14 +315,109 @@ Deno.serve(async (req: Request) => {
       if (!res.ok) {
         return json({ ok: false, message: data?.error?.message || "Erro ao consultar modelos da Meta." }, 400, h);
       }
-      const templates = (Array.isArray(data?.data) ? data.data : []).map((t: any) => ({
-        name: t.name,
-        status: t.status,
-        category: t.category,
-        language: t.language,
-      }));
+      const templates = (Array.isArray(data?.data) ? data.data : []).map((t: any) => {
+        const comps = Array.isArray(t.components) ? t.components : [];
+        const bodyComp = comps.find((c: any) => String(c?.type || "").toUpperCase() === "BODY");
+        const headerComp = comps.find((c: any) => String(c?.type || "").toUpperCase() === "HEADER");
+        const footerComp = comps.find((c: any) => String(c?.type || "").toUpperCase() === "FOOTER");
+
+        const bodyText = String(bodyComp?.text || "");
+        const headerFormatRaw = String(headerComp?.format || "").toUpperCase();
+        const headerFormat = ["TEXT", "IMAGE", "DOCUMENT", "VIDEO"].includes(headerFormatRaw)
+          ? headerFormatRaw
+          : null;
+        const headerText = headerFormat === "TEXT" ? String(headerComp?.text || "") : null;
+        const footerText = footerComp?.text ? String(footerComp.text) : null;
+
+        let paramCount = 0;
+        const paramRe = /\{\{(\d+)\}\}/g;
+        let match: RegExpExecArray | null;
+        while ((match = paramRe.exec(bodyText)) !== null) {
+          const idx = Number(match[1]);
+          if (Number.isFinite(idx) && idx > paramCount) {
+            paramCount = idx;
+          }
+        }
+
+        const exampleRaw = bodyComp?.example?.body_text?.[0];
+        const exampleParams = Array.isArray(exampleRaw)
+          ? exampleRaw.map((v: unknown) => String(v ?? ""))
+          : [];
+
+        return {
+          name: t.name,
+          status: t.status,
+          category: t.category,
+          language: t.language,
+          bodyText,
+          headerFormat,
+          headerText,
+          footerText,
+          paramCount,
+          exampleParams,
+        };
+      });
       const marketingUsed = await getMonthlyMarketingUsage(admin);
       return json({ ok: true, templates, marketingUsed }, 200, h);
+    }
+
+    // Action 6: mark_read (does not require 24h window or outbound phone validation)
+    if (action === "mark_read") {
+      const messageId = String(body?.messageId || "").trim();
+      const conversaId = body?.conversaId ? String(body.conversaId).trim() : "";
+      if (!messageId) {
+        return json({ ok: false, message: "messageId obrigatório." }, 400, h);
+      }
+
+      let resolvedPhoneNumberId = resolvePhoneNumberId(unidadeId, cfg);
+      if (conversaId) {
+        const { data: convRow } = await admin
+          .from("whatsapp_conversas")
+          .select("whatsapp_phone_number_id, unidade_id")
+          .eq("id", conversaId)
+          .maybeSingle();
+        if (convRow?.whatsapp_phone_number_id) {
+          resolvedPhoneNumberId = String(convRow.whatsapp_phone_number_id);
+        } else if (convRow?.unidade_id && !resolvedPhoneNumberId) {
+          resolvedPhoneNumberId = resolvePhoneNumberId(String(convRow.unidade_id), cfg);
+        }
+
+        await admin
+          .from("whatsapp_conversas")
+          .update({
+            nao_lidas_count: 0,
+            ultima_leitura_operador_em: new Date().toISOString(),
+          })
+          .eq("id", conversaId);
+      }
+
+      if (!accessToken || !resolvedPhoneNumberId || !messageId.startsWith("wamid.")) {
+        return json({ ok: true, skipped: true }, 200, h);
+      }
+
+      try {
+        const metaRes = await fetch(
+          `https://graph.facebook.com/${GRAPH_VERSION}/${resolvedPhoneNumberId}/messages`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              messaging_product: "whatsapp",
+              status: "read",
+              message_id: messageId,
+            }),
+          }
+        );
+        if (!metaRes.ok) {
+          return json({ ok: false, skipped: true, status: metaRes.status }, 200, h);
+        }
+        return json({ ok: true }, 200, h);
+      } catch {
+        return json({ ok: false, skipped: true }, 200, h);
+      }
     }
 
     if (!accessToken) {
@@ -515,7 +610,10 @@ Deno.serve(async (req: Request) => {
       if (bodyParams.length > 0) {
         components.push({
           type: "body",
-          parameters: bodyParams.map((p: unknown) => ({ type: "text", text: String(p ?? "") })),
+          parameters: bodyParams.map((p: unknown) => {
+            const val = String(p ?? "").trim();
+            return { type: "text", text: val || "-" };
+          }),
         });
       }
 
@@ -534,7 +632,12 @@ Deno.serve(async (req: Request) => {
       });
       const metaJson = metaOut.json;
       if (!metaOut.ok) {
-        return json({ ok: false, message: metaJson?.error?.message || "Erro ao enviar modelo Meta." }, 400, h);
+        const metaCode = Number(metaJson?.error?.code || 0);
+        const friendlyMsg =
+          metaCode === 132001
+            ? `Modelo "${templateName}" (idioma ${languageCode}) não encontrado ou não aprovado na sua conta Meta WABA. Sincronize os modelos aprovados e tente novamente.`
+            : metaJson?.error?.message || "Erro ao enviar modelo Meta.";
+        return json({ ok: false, message: friendlyMsg }, 400, h);
       }
 
       const wamid = metaJson?.messages?.[0]?.id || null;

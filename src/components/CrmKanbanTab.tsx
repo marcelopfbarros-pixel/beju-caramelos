@@ -56,6 +56,8 @@ interface CrmKanbanTabProps {
   activeUnitId: string;
   viewMode?: 'BOARD' | 'CARDS' | 'TABLE';
   createSignal?: number;
+  focusLeadRequest?: { leadId: string; nonce: number } | null;
+  onConsumeFocusLead?: () => void;
   whatsappConfig?: CrmWhatsAppCloudConfig;
   onRefreshInteractions?: () => Promise<void> | void;
   onSaveLead: (lead: CrmLead) => Promise<CrmLead | void> | CrmLead | void;
@@ -246,6 +248,8 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
   activeUnitId,
   viewMode = 'BOARD',
   createSignal = 0,
+  focusLeadRequest = null,
+  onConsumeFocusLead,
   whatsappConfig,
   onRefreshInteractions,
   onSaveLead,
@@ -368,6 +372,16 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
     setEditingLead({ ...lead });
     setIsLeadModalOpen(true);
   };
+
+  useEffect(() => {
+    if (!focusLeadRequest) return;
+    const target = leads.find(l => l.id === focusLeadRequest.leadId);
+    if (target) {
+      openEditLead(target);
+    }
+    onConsumeFocusLead?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusLeadRequest?.nonce]);
 
   const handleMoveStage = async (lead: CrmLead, direction: -1 | 1) => {
     const idx = activeColumns.findIndex(c => c.key === lead.etapa);

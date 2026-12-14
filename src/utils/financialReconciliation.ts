@@ -203,7 +203,7 @@ export function isEntryCash(
   return (entry.meioPagamentoNome || '').toLowerCase().includes('dinheiro');
 }
 
-export function isEntryReconciled(
+export function isEntryStatementDataValid(
   entry: OrderFinancialPaymentEntry,
   channels: FinancialPaymentChannel[]
 ): boolean {
@@ -221,6 +221,16 @@ export function isEntryReconciled(
     return Boolean(effectiveDate) && !isFutureDateInput(effectiveDate);
   }
   return Boolean((entry.dataExtrato || '').trim());
+}
+
+export function isEntryReconciled(
+  entry: OrderFinancialPaymentEntry,
+  channels: FinancialPaymentChannel[]
+): boolean {
+  if (!isEntryStatementDataValid(entry, channels)) return false;
+  // Retrocompatibilidade: lançamentos antigos sem o campo `conciliado` continuam considerados conciliados;
+  // novos lançamentos iniciam com `conciliado: false`.
+  return entry.conciliado !== false;
 }
 
 export function getEntryMissingDateWarning(
@@ -255,7 +265,9 @@ export interface ConciliatedTotalsResult {
   reconciledEntries: OrderFinancialPaymentEntry[];
   valorConciliado: number;
   valorValidadoExtrato: number;
+  saldoDevedor: number;
   hasBonificado: boolean;
+  hasUnreconciledPositiveEntries: boolean;
   canMarkConciliated: boolean;
 }
 
@@ -266,22 +278,28 @@ export function computeConciliatedTotals(
 ): ConciliatedTotalsResult {
   const reconciledEntries = entries.filter(e => isEntryReconciled(e, channels));
   const hasBonificado = reconciledEntries.some(e => isEntryBonificado(e, channels));
+  const hasUnreconciledPositiveEntries = entries.some(
+    e => (Number(e.valor) || 0) > 0 && !isEntryReconciled(e, channels)
+  );
   const valorValidadoExtrato = Number(
     reconciledEntries
       .reduce((sum, e) => sum + Math.max(0, Number(e.valor) || 0), 0)
       .toFixed(2)
   );
   const totalPedido = Math.max(0, Number(order.valorTotal) || 0);
-  const saldoDevedorValidado = hasBonificado
+  const saldoDevedor = hasBonificado
     ? 0
     : Math.max(0, Number((totalPedido - valorValidadoExtrato).toFixed(2)));
   const canMarkConciliated =
-    hasBonificado || (valorValidadoExtrato > 0 && saldoDevedorValidado <= 0.009);
+    (hasBonificado || (valorValidadoExtrato > 0 && saldoDevedor <= 0.009)) &&
+    !hasUnreconciledPositiveEntries;
   return {
     reconciledEntries,
     valorConciliado: valorValidadoExtrato,
     valorValidadoExtrato,
+    saldoDevedor,
     hasBonificado,
+    hasUnreconciledPositiveEntries,
     canMarkConciliated,
   };
 }
@@ -375,8 +393,7 @@ export function computeFinancialSummary(
     const nfStatus = getEffectiveInvoiceStatus(record);
     const valorTotal = Math.max(0, Number(order.valorTotal) || 0);
     const valorConciliado = Math.max(0, Number(record?.valorConciliado) || 0);
-    const countedConciliated =
-      recStatus === 'CONCILIADO' || recStatus === 'PARCIAL' ? valorConciliado : 0;
+    const countedConciliated = valorConciliado > 0 ? valorConciliado : 0;
 
     totalConciliatedAmount += countedConciliated;
 
@@ -399,7 +416,7 @@ export function computeFinancialSummary(
       completedAmount += valorTotal;
     }
 
-    if (record && (recStatus === 'CONCILIADO' || recStatus === 'PARCIAL')) {
+    if (record && (recStatus === 'CONCILIADO' || recStatus === 'PARCIAL' || valorConciliado > 0)) {
       const entries = record.lancamentos || [];
       if (entries.length > 0) {
         for (const entry of entries) {
