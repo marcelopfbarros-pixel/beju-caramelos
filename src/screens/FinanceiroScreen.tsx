@@ -21,6 +21,7 @@ import { PrintReportHeader } from '../components/PrintReportHeader';
 import { SearchInput } from '../components/SearchInput';
 import { FinanceiroReportModal } from '../components/FinanceiroReportModal';
 import { ConciliacaoTab } from '../components/ConciliacaoTab';
+import { ViewModeToggle } from '../components/ViewModeToggle';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
 import { formatDeliveryTimeRange } from '../utils/deliveryTimeRange';
 import {
@@ -44,6 +45,7 @@ import {
   getFinancialPendingGroupLabel,
   isEntryBonificado,
   isEntryCash,
+  isEntryInvoiceExempt,
   isFutureDateInput,
   isOrderEligibleForFinancial,
   isOrderOperationallyReadyForInvoice,
@@ -78,11 +80,10 @@ import {
   Eye,
   FileSpreadsheet,
   FileText,
+  Filter,
   Gift,
   Landmark,
-  LayoutGrid,
   Layers,
-  List,
   Plus,
   Printer,
   Receipt,
@@ -123,6 +124,8 @@ type FinancialStatusFilter =
   | 'TODOS';
 
 type FinancialDateFilter = 'TODOS' | 'MES_ATUAL' | 'ULTIMOS_30_DIAS' | 'ULTIMOS_7_DIAS';
+
+type FinancialPaymentStatusFilter = 'TODOS' | 'PAGO' | 'NAO_PAGO' | 'SINAL';
 
 type FinancialSortBy =
   | 'DATA_PEDIDO_ASC'
@@ -327,7 +330,14 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
   const [orderDateFilter, setOrderDateFilter] = useState<FinancialDateFilter>('TODOS');
   const [statementDateFilter, setStatementDateFilter] = useState<FinancialDateFilter>('TODOS');
   const [channelColumnFilter, setChannelColumnFilter] = useState<string>('TODOS');
+  const [paymentStatusFilter, setPaymentStatusFilter] =
+    useState<FinancialPaymentStatusFilter>('TODOS');
+  const [destinationUnitFilter, setDestinationUnitFilter] = useState<string>('TODOS');
   const [sortBy, setSortBy] = useState<FinancialSortBy>('DATA_PEDIDO_ASC');
+
+  useEffect(() => {
+    setDestinationUnitFilter('TODOS');
+  }, [activeUnitId]);
   const [groupBy, setGroupBy] = useState<FinancialGroupBy>('PENDENCIA');
   const { isGroupExpanded, toggleGroup } = useExpandedGroups(groupBy);
   const [expandedOrderIds, setExpandedOrderIds] = useState<Set<string>>(() => new Set());
@@ -598,6 +608,17 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
           }
         }
 
+        if (paymentStatusFilter !== 'TODOS') {
+          const payStatus = getEffectivePaymentStatus(order);
+          if (paymentStatusFilter === 'PAGO' && payStatus !== 'PAGO') return false;
+          if (paymentStatusFilter === 'NAO_PAGO' && payStatus === 'PAGO') return false;
+          if (paymentStatusFilter === 'SINAL' && payStatus !== 'SINAL') return false;
+        }
+
+        if (destinationUnitFilter !== 'TODOS') {
+          if (resolveOrderBillingUnitId(order) !== destinationUnitFilter) return false;
+        }
+
         if (term) {
           const normalizedValueTerm = term.replace(/^r\$\s*/i, '').replace(/\s+/g, '');
           const totalNum = Number(order.valorTotal) || 0;
@@ -712,7 +733,16 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         }
         return a.order.clienteNome.localeCompare(b.order.clienteNome, 'pt-BR');
       });
-  }, [scopedEligibleOrders, recordsByOrderId, statusFilter, channelColumnFilter, searchTerm, sortBy]);
+  }, [
+    scopedEligibleOrders,
+    recordsByOrderId,
+    statusFilter,
+    channelColumnFilter,
+    paymentStatusFilter,
+    destinationUnitFilter,
+    searchTerm,
+    sortBy,
+  ]);
 
   const groupedRows = useMemo(() => {
     if (groupBy === 'NENHUM') {
@@ -1083,10 +1113,10 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     nextEntries: OrderFinancialPaymentEntry[],
     currentNf: InvoiceStatus
   ): InvoiceStatus => {
-    const hadBonificado = prevEntries.some(e => isEntryBonificado(e, financialChannels));
-    const hasBonificadoNow = nextEntries.some(e => isEntryBonificado(e, financialChannels));
-    if (hasBonificadoNow && currentNf === 'PENDENTE') return 'DISPENSADA';
-    if (hadBonificado && !hasBonificadoNow && currentNf === 'DISPENSADA') return 'PENDENTE';
+    const hadInvoiceExempt = prevEntries.some(e => isEntryInvoiceExempt(e, financialChannels));
+    const hasInvoiceExemptNow = nextEntries.some(e => isEntryInvoiceExempt(e, financialChannels));
+    if (hasInvoiceExemptNow && currentNf === 'PENDENTE') return 'DISPENSADA';
+    if (hadInvoiceExempt && !hasInvoiceExemptNow && currentNf === 'DISPENSADA') return 'PENDENTE';
     return currentNf;
   };
 
@@ -2511,11 +2541,37 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
             )?.nome || channelColumnFilter;
       parts.push(`Meio: ${chLabel}`);
     }
+    if (paymentStatusFilter !== 'TODOS') {
+      const payFilterLabels: Record<FinancialPaymentStatusFilter, string> = {
+        TODOS: '',
+        PAGO: 'Pagto: Pago',
+        NAO_PAGO: 'Pagto: Não pago',
+        SINAL: 'Pagto: Não pago (Sinal)',
+      };
+      parts.push(payFilterLabels[paymentStatusFilter]);
+    }
+    if (destinationUnitFilter !== 'TODOS') {
+      parts.push(`Destino: ${unitMap.get(destinationUnitFilter)?.nome || 'Unidade'}`);
+    }
     if (searchTerm.trim()) {
       parts.push(`Busca: "${searchTerm.trim()}"`);
     }
     return `${filteredRows.length} pedidos • ${parts.join(' • ')}`;
   })();
+
+  const paymentStatusFilterOptions = [
+    { value: 'TODOS', label: 'Pagto: Todos' },
+    { value: 'PAGO', label: 'Pagto: Pago' },
+    { value: 'NAO_PAGO', label: 'Pagto: Não pago' },
+    { value: 'SINAL', label: 'Pagto: Não pago (Sinal)' },
+  ];
+
+  const destinationUnitFilterOptions = [
+    { value: 'TODOS', label: 'Destino: Todas' },
+    ...units
+      .filter(u => u.ativo || u.id === destinationUnitFilter)
+      .map(u => ({ value: u.id, label: u.nome })),
+  ];
 
   const moduleTabs = (
     <div
@@ -2588,38 +2644,10 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
 
         <div className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 min-w-0">
           {moduleTabs}
-          <div
-            className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0"
-            role="group"
-            aria-label="Modo de visualização"
-          >
-            <button
-              type="button"
-              onClick={() => setViewMode('CARDS')}
-              title="Cards"
-              aria-label="Cards"
-              className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors ${
-                viewMode === 'CARDS'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('TABLE')}
-              title="Tabela"
-              aria-label="Tabela"
-              className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors ${
-                viewMode === 'TABLE'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              <List className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          <ViewModeToggle
+            value={viewMode}
+            onChange={m => setViewMode(m === 'TABLE' ? 'TABLE' : 'CARDS')}
+          />
 
           <button
             type="button"
@@ -2714,6 +2742,18 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                 { value: 'CONCLUIDOS', label: 'Conciliado + NF OK' },
                 { value: 'TODOS', label: 'Todos' },
               ]}
+              secondFilterLabel="Pagamento:"
+              secondFilterValue={paymentStatusFilter}
+              onSecondFilterChange={v =>
+                setPaymentStatusFilter(v as FinancialPaymentStatusFilter)
+              }
+              secondFilterActive={paymentStatusFilter !== 'TODOS'}
+              secondFilterOptions={paymentStatusFilterOptions}
+              thirdFilterLabel="Destino:"
+              thirdFilterValue={destinationUnitFilter}
+              onThirdFilterChange={setDestinationUnitFilter}
+              thirdFilterActive={destinationUnitFilter !== 'TODOS'}
+              thirdFilterOptions={destinationUnitFilterOptions}
               sortValue={sortBy}
               onSortChange={v => setSortBy(v as FinancialSortBy)}
               sortOptions={[
@@ -2744,6 +2784,8 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                 statementDateFilter !== 'TODOS' ||
                 statusFilter !== 'TODOS' ||
                 channelColumnFilter !== 'TODOS' ||
+                paymentStatusFilter !== 'TODOS' ||
+                destinationUnitFilter !== 'TODOS' ||
                 searchTerm.trim() !== ''
               }
               onResetFilters={() => {
@@ -2751,6 +2793,8 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                 setStatementDateFilter('TODOS');
                 setStatusFilter('TODOS');
                 setChannelColumnFilter('TODOS');
+                setPaymentStatusFilter('TODOS');
+                setDestinationUnitFilter('TODOS');
                 setSearchTerm('');
               }}
             />
@@ -2779,10 +2823,70 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
               <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
             </div>
 
+            <div
+              className={`relative flex items-center gap-1.5 h-9 border rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0 ${
+                paymentStatusFilter !== 'TODOS'
+                  ? 'bg-blue-50/80 border-blue-300'
+                  : 'bg-slate-50 border-slate-200'
+              }`}
+              title="Filtrar por status de pagamento"
+            >
+              <Filter
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  paymentStatusFilter !== 'TODOS' ? 'text-blue-600' : 'text-slate-500'
+                }`}
+              />
+              <select
+                value={paymentStatusFilter}
+                onChange={e =>
+                  setPaymentStatusFilter(e.target.value as FinancialPaymentStatusFilter)
+                }
+                aria-label="Filtrar por status de pagamento"
+                className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+              >
+                {paymentStatusFilterOptions.map(opt => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            <div
+              className={`relative flex items-center gap-1.5 h-9 border rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0 ${
+                destinationUnitFilter !== 'TODOS'
+                  ? 'bg-blue-50/80 border-blue-300'
+                  : 'bg-slate-50 border-slate-200'
+              }`}
+              title="Filtrar por unidade de destino"
+            >
+              <Store
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  destinationUnitFilter !== 'TODOS' ? 'text-blue-600' : 'text-slate-500'
+                }`}
+              />
+              <select
+                value={destinationUnitFilter}
+                onChange={e => setDestinationUnitFilter(e.target.value)}
+                aria-label="Filtrar por unidade de destino"
+                className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
+              >
+                {destinationUnitFilterOptions.map(opt => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
             {(orderDateFilter !== 'TODOS' ||
               statementDateFilter !== 'TODOS' ||
               statusFilter !== 'TODOS' ||
               channelColumnFilter !== 'TODOS' ||
+              paymentStatusFilter !== 'TODOS' ||
+              destinationUnitFilter !== 'TODOS' ||
               searchTerm.trim() !== '') && (
               <button
                 type="button"
@@ -2791,6 +2895,8 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                   setStatementDateFilter('TODOS');
                   setStatusFilter('TODOS');
                   setChannelColumnFilter('TODOS');
+                  setPaymentStatusFilter('TODOS');
+                  setDestinationUnitFilter('TODOS');
                   setSearchTerm('');
                 }}
                 title="Limpar filtros"
@@ -3272,18 +3378,25 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                       { value: 'PAGAMENTO_ASC', label: 'Pagamento (A-Z)', direction: 'asc' },
                       { value: 'PAGAMENTO_DESC', label: 'Pagamento (Z-A)', direction: 'desc' },
                     ]}
-                    filterTitle="Meio de Pagamento"
-                    filterValue={channelColumnFilter}
-                    onFilterChange={setChannelColumnFilter}
+                    filterTitle="Status Pagamento"
+                    filterValue={paymentStatusFilter}
+                    onFilterChange={v =>
+                      setPaymentStatusFilter(v as FinancialPaymentStatusFilter)
+                    }
                     filterOptions={[
-                      { value: 'TODOS', label: 'Todos os Meios' },
-                      { value: 'SEM_MEIO', label: 'Sem Meio Definido' },
-                      ...financialChannels.map(ch => ({
-                        value: ch.id,
-                        label: ch.unidadeDestinoId
-                          ? `${ch.nome} (${unitMap.get(ch.unidadeDestinoId)?.nome || 'Unidade'})`
-                          : ch.nome,
-                      })),
+                      { value: 'TODOS', label: 'Todos' },
+                      { value: 'PAGO', label: 'Pago' },
+                      { value: 'NAO_PAGO', label: 'Não pago' },
+                      { value: 'SINAL', label: 'Não pago (Sinal)' },
+                    ]}
+                    secondFilterTitle="Destino"
+                    secondFilterValue={destinationUnitFilter}
+                    onSecondFilterChange={setDestinationUnitFilter}
+                    secondFilterOptions={[
+                      { value: 'TODOS', label: 'Todos os Destinos' },
+                      ...units
+                        .filter(u => u.ativo || u.id === destinationUnitFilter)
+                        .map(u => ({ value: u.id, label: u.nome })),
                     ]}
                   />
                 </th>
@@ -3319,6 +3432,19 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
                       { value: 'MES_ATUAL', label: 'Extrato: Mês Atual' },
                       { value: 'ULTIMOS_30_DIAS', label: 'Extrato: Últimos 30d' },
                       { value: 'ULTIMOS_7_DIAS', label: 'Extrato: Últimos 7d' },
+                    ]}
+                    secondFilterTitle="Meio de Pagamento"
+                    secondFilterValue={channelColumnFilter}
+                    onSecondFilterChange={setChannelColumnFilter}
+                    secondFilterOptions={[
+                      { value: 'TODOS', label: 'Todos os Meios' },
+                      { value: 'SEM_MEIO', label: 'Sem Meio Definido' },
+                      ...financialChannels.map(ch => ({
+                        value: ch.id,
+                        label: ch.unidadeDestinoId
+                          ? `${ch.nome} (${unitMap.get(ch.unidadeDestinoId)?.nome || 'Unidade'})`
+                          : ch.nome,
+                      })),
                     ]}
                   />
                 </th>

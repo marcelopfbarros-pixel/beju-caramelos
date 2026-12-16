@@ -67,8 +67,6 @@ import {
   AlertCircle,
   AlertTriangle,
   Printer,
-  LayoutGrid,
-  Table as TableIcon,
   MessageSquare,
   MapPin,
   Loader2,
@@ -81,6 +79,7 @@ import { WhatsAppImportModal } from '../components/WhatsAppImportModal';
 import { CancelOrderReasonModal } from '../components/CancelOrderReasonModal';
 import { ParsedWhatsAppOrder } from '../services/whatsappParserService';
 import { PrintReportHeader } from '../components/PrintReportHeader';
+import { ViewModeToggle } from '../components/ViewModeToggle';
 import { SearchInput } from '../components/SearchInput';
 import { formatPhoneBR } from '../utils/phoneFormat';
 import { evaluateRetroactiveOrderDates } from '../utils/retroactiveDate';
@@ -1761,30 +1760,10 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
 
         {/* Buttons */}
         <div className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2">
-          <div className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0" role="group" aria-label="Modo de visualização">
-            <button
-              type="button"
-              onClick={() => setViewMode('CARDS')}
-              title="Cards"
-              aria-label="Cards"
-              className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors ${
-                viewMode === 'CARDS' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('TABLE')}
-              title="Tabela"
-              aria-label="Tabela"
-              className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors ${
-                viewMode === 'TABLE' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              <TableIcon className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          <ViewModeToggle
+            value={viewMode}
+            onChange={m => setViewMode(m === 'TABLE' ? 'TABLE' : 'CARDS')}
+          />
 
           <button
             type="button"

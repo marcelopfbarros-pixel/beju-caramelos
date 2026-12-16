@@ -39,8 +39,6 @@ import {
   Check,
   Truck,
   Trash2,
-  LayoutGrid,
-  List,
   AlertTriangle,
   Lock,
   Unlock,
@@ -48,6 +46,7 @@ import {
 } from 'lucide-react';
 import { ExcelService, FullBackupPayload, LastBackupMeta } from '../services/excelService';
 import { CurrencyInput, formatCurrencyBR } from '../components/CurrencyInput';
+import { ViewModeToggle } from '../components/ViewModeToggle';
 import { getOrderRevenueContribution } from '../utils/bonificacao';
 import { SupabaseService } from '../services/supabaseService';
 import {
@@ -1230,34 +1229,10 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <div
-                  className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0"
-                  role="group"
-                  aria-label="Modo de visualização"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setUsersViewMode('CARDS')}
-                    title="Cards"
-                    aria-label="Cards"
-                    className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors ${
-                      usersViewMode === 'CARDS' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    <LayoutGrid className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setUsersViewMode('TABLE')}
-                    title="Tabela"
-                    aria-label="Tabela"
-                    className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors ${
-                      usersViewMode === 'TABLE' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    <List className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                <ViewModeToggle
+                  value={usersViewMode}
+                  onChange={m => setUsersViewMode(m === 'TABLE' ? 'TABLE' : 'CARDS')}
+                />
 
                 <button
                   onClick={openNewUserModal}

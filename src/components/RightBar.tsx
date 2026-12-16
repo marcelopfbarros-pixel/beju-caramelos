@@ -20,6 +20,7 @@ import { getMonthGoalForUnit, getYearGoalForUnit } from '../utils/revenueGoals';
 import { canEditRevenueGoals, canViewFinancials, UserRole } from '../utils/permissions';
 import { ScreenId } from './Sidebar';
 import { ProgramacaoProducaoModal, toLocalDateKey } from './ProgramacaoProducaoModal';
+import { BonificacoesReportModal } from './BonificacoesReportModal';
 import { TutorialOverlay } from './TutorialOverlay';
 import { CurrencyInput, formatCurrencyBR } from './CurrencyInput';
 import { IndicadoresCharts } from './IndicadoresCharts';
@@ -54,7 +55,8 @@ import {
   ChevronRight,
   Target,
   Settings,
-  Gift
+  Gift,
+  FileSpreadsheet
 } from 'lucide-react';
 
 import { jsPDF } from 'jspdf';
@@ -199,6 +201,7 @@ export const RightBar: React.FC<RightBarProps> = ({
   const [editingDepositOrderId, setEditingDepositOrderId] = useState<string | null>(null);
   const [depositDraftValue, setDepositDraftValue] = useState<number>(0);
   const [isProgramacaoModalOpen, setIsProgramacaoModalOpen] = useState(false);
+  const [isBonificacoesReportOpen, setIsBonificacoesReportOpen] = useState(false);
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
   const [cardapioTargetKey, setCardapioTargetKey] = useState<string>(() => {
     const defaultUnit = activeUnitId !== 'all' ? activeUnitId : units.find(u => u.ativo)?.id || '';
@@ -243,6 +246,10 @@ export const RightBar: React.FC<RightBarProps> = ({
 
   const validOrders = scopedOrders.filter(o => o.status !== 'CANCELADO');
   const customerValidOrders = validOrders.filter(o => !isReplenishmentOrder(o));
+  const allCustomerValidOrders = useMemo(
+    () => orders.filter(o => o.status !== 'CANCELADO' && !isReplenishmentOrder(o)),
+    [orders]
+  );
   const paidCustomerValidOrders = customerValidOrders.filter(
     o =>
       !isOrderPureBonified(
@@ -1194,6 +1201,15 @@ export const RightBar: React.FC<RightBarProps> = ({
                         ))}
                       </div>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => setIsBonificacoesReportOpen(true)}
+                      className="w-full py-2 px-3 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                      <span>Gerar Lista por Período (PDF / XLSX)</span>
+                    </button>
                   </div>
                 )}
               </div>
@@ -2315,6 +2331,22 @@ export const RightBar: React.FC<RightBarProps> = ({
         currentScreen={currentScreen}
         onClose={() => setIsTutorialOpen(false)}
       />
+
+      {/* Lista de Pedidos Bonificados (Rendered via Portal so Mobile Drawer never clips it) */}
+      {isBonificacoesReportOpen &&
+        createPortal(
+          <BonificacoesReportModal
+            isOpen={isBonificacoesReportOpen}
+            onClose={() => setIsBonificacoesReportOpen(false)}
+            orders={allCustomerValidOrders}
+            products={products}
+            units={units}
+            initialUnitId={activeUnitId}
+            financialRecords={financialRecords}
+            financialChannels={financialChannels}
+          />,
+          document.body
+        )}
     </aside>
   );
 };
@@ -2829,15 +2861,18 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
     // Replace fictional mock street if still present in localStorage
     let cleaned = rawAddress.replace(/Rua dos Padeiros,\s*500\s*-\s*Galp[aã]o\s*3/i, 'Av. Marquês de São Vicente, 500');
 
-    // Strip inline hyphenated complements like "- Loja A", "- Sala 01", "- Galpão 3", "- Apto 51"
-    cleaned = cleaned.replace(
-      /\s*-\s*(loja|sala|apto\.?|apartamento|ap\.?|bloco|bl\.?|galp[aã]o|andar|conjunto|cj\.?|box|quiosque)\s+[a-z0-9-]+\b/gi,
-      ''
-    );
+    // Normalize "nº" / "n°" before street numbers and strip inline hyphenated complements
+    cleaned = cleaned
+      .replace(/\bn[º°]\.?\s*/gi, '')
+      .replace(
+        /\s*-\s*(loja|sala|apto\.?|apartamento|ap\.?|bloco|bl\.?|galp[aã]o|andar|conjunto|cj\.?|box|quiosque)\s+[a-z0-9-]+\b/gi,
+        ''
+      )
+      .replace(/\s{2,}/g, ' ');
 
-    // Split by comma and filter out pure internal unit/room/store segments
+    // Split by comma and filter out pure internal unit/room/store/building segments
     const complementRegex =
-      /^\s*(loja|sala|apto\.?|apartamento|ap\.?|bloco|bl\.?|galp[aã]o|andar|conjunto|cj\.?|casa|lote|quadra|box|quiosque|edif[ií]cio|ed\.?|condom[ií]nio|cond\.?)\b/i;
+      /^\s*(loja|sala|apto\.?|apartamento|ap\.?|bloco|bl\.?|galp[aã]o|andar|conjunto|cj\.?|casa|lote|quadra|box|quiosque|edif[ií]cio|edf\.?|ed\.?|condom[ií]nio|cond\.?|torre)\b/i;
 
     const parts = cleaned
       .split(',')
@@ -2929,30 +2964,40 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
     return summary || 'Itens não especificados';
   };
 
-  // Build Google Maps Directions URL with origin = Unidade coordinates/address, waypoints, and destination (forced driving/car mode on Web & Mobile)
-  const googleMapsRouteUrl = useMemo(() => {
-    if (selectedDeliveries.length === 0) {
-      return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(originAddress)}`;
+  const encodeMapsUrlParam = (value: string): string =>
+    encodeURIComponent(value.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim())
+      .replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+      .replace(/%20/g, '+');
+
+  // Build Google Maps Directions URL with origin = Unidade coordinates/address, waypoints (%7C-separated), and destination
+  const buildGoogleMapsRouteUrl = (deliveriesList: Order[]): string => {
+    if (deliveriesList.length === 0) {
+      return `https://www.google.com/maps/search/?api=1&query=${encodeMapsUrlParam(originAddress)}`;
     }
     const originParam = optimizedRoute?.originCoords
       ? `${optimizedRoute.originCoords.lat.toFixed(6)},${optimizedRoute.originCoords.lng.toFixed(6)}`
       : originAddress;
 
-    const addresses = selectedDeliveries.map(o =>
+    const addresses = deliveriesList.map(o =>
       formatGeocodableAddress(o.enderecoEntrega || o.clienteEndereco || '', originUnit)
     );
     const destination = addresses[addresses.length - 1];
     const waypoints = addresses.slice(0, -1);
     const waypointsParam =
       waypoints.length > 0
-        ? `&waypoints=${waypoints.map(w => encodeURIComponent(w)).join('|')}`
+        ? `&waypoints=${waypoints.map(w => encodeMapsUrlParam(w)).join('%7C')}`
         : '';
-    return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(
+    return `https://www.google.com/maps/dir/?api=1&origin=${encodeMapsUrlParam(
       originParam
-    )}&destination=${encodeURIComponent(
+    )}&destination=${encodeMapsUrlParam(
       destination
-    )}${waypointsParam}&travelmode=driving&dirflg=d`;
-  }, [selectedDeliveries, originAddress, originUnit, optimizedRoute]);
+    )}${waypointsParam}&travelmode=driving`;
+  };
+
+  const googleMapsRouteUrl = useMemo(
+    () => buildGoogleMapsRouteUrl(selectedDeliveries),
+    [selectedDeliveries, originAddress, originUnit, optimizedRoute]
+  );
 
   const buildWhatsappRouteMessage = (deliveriesList: Order[] = selectedDeliveries) => {
     const stopsText = deliveriesList
@@ -2968,7 +3013,7 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
       originAddress,
       stopsCount: deliveriesList.length,
       stopsText,
-      routeUrl: googleMapsRouteUrl,
+      routeUrl: buildGoogleMapsRouteUrl(deliveriesList),
     });
   };
 
