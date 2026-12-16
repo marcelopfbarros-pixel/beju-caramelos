@@ -10,7 +10,8 @@ description: >-
 
 # Supabase Operations Runbook (JuJu Delivery)
 
-Project Reference: `zfqpqhutklhvwoulflwc`
+- **Produção:** `zfqpqhutklhvwoulflwc` (usar apenas para branch `main`)
+- **Staging (CRM Fase B):** `ticflyxwfvrwxdttoxzb` (usar para `feat/crm-phase-b-cloud-api`)
 
 ## 1. Migrations & Destructive SQL via MCP vs. Dashboard
 
@@ -23,8 +24,8 @@ Project Reference: `zfqpqhutklhvwoulflwc`
 
 ## 2. Deploying Edge Functions (Docker-less Windows & MCP Workaround)
 
-- **Do NOT use MCP `deploy_edge_function`**: `call_mcp_tool` serializes objects nested inside `files` arrays as `null` (`ZodError`).
-- **Avoid chat copy-paste truncation**: Pasting large files (>6 KB) from chat/markdown blocks risks mid-file truncation (`Unexpected eof`). Always load directly from disk via PowerShell:
+- **Método Preferido — MCP `deploy_edge_function`**: Ler o arquivo atualizado com `read_file` e publicar diretamente via `supabase` MCP (`deploy_edge_function`) passando `project_id`, `name`, `entrypoint_path: "index.ts"`, `verify_jwt` e `files`.
+- **Fallback sem MCP (Dashboard / CLI `--use-api`)**: Pasting large files (>6 KB) from chat/markdown blocks risks mid-file truncation (`Unexpected eof`). Always load directly from disk via PowerShell:
   ```powershell
   Get-Content -Raw -Encoding UTF8 "supabase/functions/<slug>/index.ts" | Set-Clipboard
   ```
@@ -40,6 +41,15 @@ Project Reference: `zfqpqhutklhvwoulflwc`
     npx supabase functions deploy parse-whatsapp-order --project-ref zfqpqhutklhvwoulflwc --use-api
     ```
 - **Live Verification**: Always run MCP `list_edge_functions` afterward and verify `status: "ACTIVE"` and exact `verify_jwt` flags.
+
+### Matriz de `verify_jwt` e Secrets por Edge Function
+| Função | `verify_jwt` | Observação |
+| :--- | :---: | :--- |
+| `operator-auth` | `false` | `action: "login"` roda pré-JWT; demais ações validam JWT internamente |
+| `whatsapp-webhook` | `false` | Webhook público da Meta; valida assinatura HMAC `x-hub-signature-256` |
+| `whatsapp-queue-worker` | `false` | Worker agendado; valida segredo interno/service role |
+| `whatsapp-send` | `true` | Exige JWT de operador CRM autenticado |
+| `parse-whatsapp-order` | `true` | Exige JWT de operador; retorna `GEMINI_API_KEY_NOT_SET` se o secret `GEMINI_API_KEY` não estiver configurado (consultar `query_logs` para diagnosticar) |
 
 ## 3. Safe Production Lockdown Sequence (A → B → C)
 
