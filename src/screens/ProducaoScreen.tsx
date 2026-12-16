@@ -9,7 +9,8 @@ import {
   ProductionShift, 
   ProductionStatus 
 } from '../types';
-import { ChefHat, Download, ChevronRight, ChevronDown, Plus, X, Save, Trash2, Printer, LayoutGrid, Table as TableIcon, Layers, Filter, Calendar, RotateCcw } from 'lucide-react';
+import { ChefHat, Download, ChevronRight, ChevronDown, Plus, X, Save, Trash2, Printer, Layers, Filter, Calendar, RotateCcw, Tag, Store } from 'lucide-react';
+import { ViewModeToggle } from '../components/ViewModeToggle';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
 import { useCompactToolbar } from '../hooks/useCompactToolbar';
@@ -20,7 +21,50 @@ import { useExpandedGroups } from '../hooks/useExpandedGroups';
 import { isReplenishmentOrder } from '../utils/orderStatusStyles';
 import { canEditProduction, UserRole } from '../utils/permissions';
 import { getUnitColorSchemeByName } from '../utils/unitColors';
+import { normalizeSearchText } from '../utils/textSearch';
 import type { ConsolidatedProductionItem } from '../utils/producaoReportData';
+
+const PRODUCTION_KANBAN_STAGES: Array<{
+  status: ProductionStatus;
+  title: string;
+  dotClass: string;
+  headerClass: string;
+  badgeClass: string;
+  dropRingClass: string;
+}> = [
+  {
+    status: 'PLANEJADA',
+    title: 'Planejada',
+    dotClass: 'bg-slate-500',
+    headerClass: 'bg-slate-100 border-slate-200 text-slate-900',
+    badgeClass: 'bg-white text-slate-700 border-slate-300',
+    dropRingClass: 'ring-2 ring-slate-400 bg-slate-100/60',
+  },
+  {
+    status: 'EM_PREPARO',
+    title: 'Em Preparo',
+    dotClass: 'bg-amber-500',
+    headerClass: 'bg-amber-50 border-amber-200 text-amber-900',
+    badgeClass: 'bg-amber-100 text-amber-800 border-amber-300',
+    dropRingClass: 'ring-2 ring-amber-400 bg-amber-50/50',
+  },
+  {
+    status: 'CONCLUIDA',
+    title: 'Concluída',
+    dotClass: 'bg-emerald-500',
+    headerClass: 'bg-emerald-50 border-emerald-200 text-emerald-900',
+    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+    dropRingClass: 'ring-2 ring-emerald-400 bg-emerald-50/50',
+  },
+  {
+    status: 'CANCELADA',
+    title: 'Cancelada',
+    dotClass: 'bg-rose-500',
+    headerClass: 'bg-rose-50 border-rose-200 text-rose-900',
+    badgeClass: 'bg-rose-100 text-rose-800 border-rose-300',
+    dropRingClass: 'ring-2 ring-rose-400 bg-rose-50/50',
+  },
+];
 
 interface ProducaoScreenProps {
   orders: Order[];
@@ -82,9 +126,9 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
   >('DATA_TURNO_ASC');
   const [groupBy, setGroupBy] = useState<'NENHUM' | 'TURNO_DATA' | 'PRODUTO' | 'CATEGORIA' | 'LOJA_DESTINO'>('TURNO_DATA');
   const { isGroupExpanded, toggleGroup } = useExpandedGroups(groupBy);
-  const [viewMode, setViewMode] = useState<'TABLE' | 'CARDS'>(() =>
-    typeof window !== 'undefined' && window.innerWidth < 768 ? 'CARDS' : 'TABLE'
-  );
+  const [viewMode, setViewMode] = useState<'TABLE' | 'CARDS' | 'KANBAN'>('KANBAN');
+  const [draggedItemKey, setDraggedItemKey] = useState<string | null>(null);
+  const [dragOverStage, setDragOverStage] = useState<ProductionStatus | null>(null);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
 
   // Manual / Advance Production Order Modal
@@ -230,7 +274,7 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
   // Apply Date, Shift, Stage & Search Filters and Sort
   const productionList = useMemo(() => {
     const shiftOrder: Record<ProductionShift, number> = { MANHA: 0, TARDE: 1, NOITE: 2 };
-    const term = searchTerm.trim().toLowerCase();
+    const term = normalizeSearchText(searchTerm).trim();
     return allConsolidatedItems
       .filter(item => {
         const matchesShift = selectedShift === 'TODOS' || item.turno === selectedShift;
@@ -246,11 +290,11 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
           (selectedDateFilter === 'AMANHA' && item.dataProducao === tomorrowKey);
         const matchesSearch =
           !term ||
-          item.descricao.toLowerCase().includes(term) ||
-          item.sku.toLowerCase().includes(term) ||
-          item.categoriaNome.toLowerCase().includes(term) ||
-          item.lojasDestino.some(l => l.toLowerCase().includes(term)) ||
-          item.pedidosVinculados.some(o => o.numeroPedido.toLowerCase().includes(term));
+          normalizeSearchText(item.descricao).includes(term) ||
+          normalizeSearchText(item.sku).includes(term) ||
+          normalizeSearchText(item.categoriaNome).includes(term) ||
+          item.lojasDestino.some(l => normalizeSearchText(l).includes(term)) ||
+          item.pedidosVinculados.some(o => normalizeSearchText(o.numeroPedido).includes(term));
         return matchesShift && matchesStage && matchesCategory && matchesDestino && matchesDate && matchesSearch;
       })
       .sort((a, b) => {
@@ -649,6 +693,47 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
     .filter(i => i.status !== 'CANCELADA')
     .reduce((acc, i) => acc + i.quantidadeTotal, 0);
 
+  const kanbanProductionList = useMemo(() => {
+    const shiftOrder: Record<ProductionShift, number> = { MANHA: 0, TARDE: 1, NOITE: 2 };
+    const term = normalizeSearchText(searchTerm).trim();
+    return allConsolidatedItems
+      .filter(item => {
+        const matchesShift = selectedShift === 'TODOS' || item.turno === selectedShift;
+        const matchesCategory = categoryFilter === 'TODOS' || item.categoriaNome === categoryFilter;
+        const matchesDestino = destinoFilter === 'TODOS' || item.lojasDestino.includes(destinoFilter);
+        const matchesDate =
+          selectedDateFilter === 'TODAS' ||
+          (selectedDateFilter === 'PROXIMOS_7_DIAS' &&
+            item.dataProducao >= todayKey &&
+            item.dataProducao <= next7DaysEndKey) ||
+          (selectedDateFilter === 'HOJE' && item.dataProducao === todayKey) ||
+          (selectedDateFilter === 'AMANHA' && item.dataProducao === tomorrowKey);
+        const matchesSearch =
+          !term ||
+          normalizeSearchText(item.descricao).includes(term) ||
+          normalizeSearchText(item.sku).includes(term) ||
+          normalizeSearchText(item.categoriaNome).includes(term) ||
+          item.lojasDestino.some(l => normalizeSearchText(l).includes(term)) ||
+          item.pedidosVinculados.some(o => normalizeSearchText(o.numeroPedido).includes(term));
+        return matchesShift && matchesCategory && matchesDestino && matchesDate && matchesSearch;
+      })
+      .sort((a, b) => {
+        const cmpDate = a.dataProducao.localeCompare(b.dataProducao);
+        if (cmpDate !== 0) return cmpDate;
+        const cmpShift = shiftOrder[a.turno] - shiftOrder[b.turno];
+        if (cmpShift !== 0) return cmpShift;
+        return a.descricao.localeCompare(b.descricao, 'pt-BR');
+      });
+  }, [allConsolidatedItems, selectedShift, categoryFilter, destinoFilter, selectedDateFilter, searchTerm, todayKey, tomorrowKey, next7DaysEndKey]);
+
+  const kanbanTotalUnitsToProduce = useMemo(
+    () =>
+      kanbanProductionList
+        .filter(i => i.status !== 'CANCELADA')
+        .reduce((acc, i) => acc + i.quantidadeTotal, 0),
+    [kanbanProductionList]
+  );
+
   const groupedProduction = useMemo(() => {
     if (groupBy === 'NENHUM') {
       return [{ key: 'ALL', label: '', totalQty: totalUnitsToProduce, items: productionList }];
@@ -714,12 +799,18 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
   }, [allConsolidatedItems]);
 
   const hasActiveFilters =
-    selectedDateFilter !== 'PROXIMOS_7_DIAS' ||
-    selectedShift !== 'TODOS' ||
-    stageFilter !== 'TODOS' ||
-    categoryFilter !== 'TODOS' ||
-    destinoFilter !== 'TODOS' ||
-    searchTerm.trim() !== '';
+    viewMode === 'KANBAN'
+      ? selectedDateFilter !== 'PROXIMOS_7_DIAS' ||
+        selectedShift !== 'TODOS' ||
+        categoryFilter !== 'TODOS' ||
+        destinoFilter !== 'TODOS' ||
+        searchTerm.trim() !== ''
+      : selectedDateFilter !== 'PROXIMOS_7_DIAS' ||
+        selectedShift !== 'TODOS' ||
+        stageFilter !== 'TODOS' ||
+        categoryFilter !== 'TODOS' ||
+        destinoFilter !== 'TODOS' ||
+        searchTerm.trim() !== '';
 
   const handleResetFilters = () => {
     setSelectedDateFilter('PROXIMOS_7_DIAS');
@@ -742,11 +833,13 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
       TARDE: 'Tarde',
       NOITE: 'Noite',
     };
-    const parts = [dateLabels[selectedDateFilter] || selectedDateFilter];
+    const parts = viewMode === 'KANBAN'
+      ? ['Kanban', dateLabels[selectedDateFilter] || selectedDateFilter]
+      : [dateLabels[selectedDateFilter] || selectedDateFilter];
     if (selectedShift !== 'TODOS') {
       parts.push(shiftLabels[selectedShift] || selectedShift);
     }
-    if (stageFilter !== 'TODOS') {
+    if (viewMode !== 'KANBAN' && stageFilter !== 'TODOS') {
       parts.push(statusConfig[stageFilter]?.label || stageFilter);
     }
     if (categoryFilter !== 'TODOS') {
@@ -758,7 +851,8 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
     if (searchTerm.trim()) {
       parts.push(`Busca: "${searchTerm.trim()}"`);
     }
-    return `${totalUnitsToProduce} itens na fila • ${parts.join(' • ')}`;
+    const queueCount = viewMode === 'KANBAN' ? kanbanTotalUnitsToProduce : totalUnitsToProduce;
+    return `${queueCount} itens na fila • ${parts.join(' • ')}`;
   })();
 
   const { ref: topToolbarRef, isCompact: isTopToolbarCompact } =
@@ -787,30 +881,7 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
         </div>
 
         <div data-toolbar-group className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2">
-          <div className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0" role="group" aria-label="Modo de visualização">
-            <button
-              type="button"
-              onClick={() => setViewMode('CARDS')}
-              title="Cards"
-              aria-label="Cards"
-              className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors ${
-                viewMode === 'CARDS' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('TABLE')}
-              title="Tabela"
-              aria-label="Tabela"
-              className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors ${
-                viewMode === 'TABLE' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              <TableIcon className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          <ViewModeToggle value={viewMode} onChange={setViewMode} showKanban />
 
           <button
             type="button"
@@ -911,6 +982,110 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
               hasActiveFilters={hasActiveFilters}
               onResetFilters={handleResetFilters}
             />
+          </div>
+        ) : viewMode === 'KANBAN' ? (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 w-full md:w-auto min-w-0">
+            <div
+              className={`relative flex items-center gap-1.5 h-9 border rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0 ${
+                selectedDateFilter !== 'PROXIMOS_7_DIAS'
+                  ? 'bg-blue-50 border-blue-300 text-blue-900'
+                  : 'bg-slate-50 border-slate-200 text-slate-800'
+              }`}
+              title="Data"
+            >
+              <Calendar className={`w-3.5 h-3.5 shrink-0 ${selectedDateFilter !== 'PROXIMOS_7_DIAS' ? 'text-blue-600' : 'text-slate-500'}`} />
+              <select
+                value={selectedDateFilter}
+                onChange={(e) => setSelectedDateFilter(e.target.value as 'PROXIMOS_7_DIAS' | 'TODAS' | 'HOJE' | 'AMANHA')}
+                aria-label="Filtrar data"
+                className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold focus:outline-none cursor-pointer"
+              >
+                <option value="PROXIMOS_7_DIAS">Próximos 7 dias</option>
+                <option value="HOJE">Hoje</option>
+                <option value="AMANHA">Amanhã</option>
+                <option value="TODAS">Todas as Datas</option>
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            <div
+              className={`relative flex items-center gap-1.5 h-9 border rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0 ${
+                selectedShift !== 'TODOS'
+                  ? 'bg-blue-50 border-blue-300 text-blue-900'
+                  : 'bg-slate-50 border-slate-200 text-slate-800'
+              }`}
+              title="Turno"
+            >
+              <Filter className={`w-3.5 h-3.5 shrink-0 ${selectedShift !== 'TODOS' ? 'text-blue-600' : 'text-slate-500'}`} />
+              <select
+                value={selectedShift}
+                onChange={(e) => setSelectedShift(e.target.value as 'TODOS' | ProductionShift)}
+                aria-label="Filtrar turno"
+                className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold focus:outline-none cursor-pointer"
+              >
+                <option value="TODOS">Todos os Turnos</option>
+                <option value="MANHA">Manhã</option>
+                <option value="TARDE">Tarde</option>
+                <option value="NOITE">Noite</option>
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            <div
+              className={`relative flex items-center gap-1.5 h-9 border rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0 ${
+                categoryFilter !== 'TODOS'
+                  ? 'bg-blue-50 border-blue-300 text-blue-900'
+                  : 'bg-slate-50 border-slate-200 text-slate-800'
+              }`}
+              title="Categoria"
+            >
+              <Tag className={`w-3.5 h-3.5 shrink-0 ${categoryFilter !== 'TODOS' ? 'text-blue-600' : 'text-slate-500'}`} />
+              <select
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                aria-label="Filtrar categoria"
+                className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold focus:outline-none cursor-pointer"
+              >
+                {categoryFilterOptions.map(opt => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            <div
+              className={`relative flex items-center gap-1.5 h-9 border rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0 ${
+                destinoFilter !== 'TODOS'
+                  ? 'bg-blue-50 border-blue-300 text-blue-900'
+                  : 'bg-slate-50 border-slate-200 text-slate-800'
+              }`}
+              title="Destino"
+            >
+              <Store className={`w-3.5 h-3.5 shrink-0 ${destinoFilter !== 'TODOS' ? 'text-blue-600' : 'text-slate-500'}`} />
+              <select
+                value={destinoFilter}
+                onChange={(e) => setDestinoFilter(e.target.value)}
+                aria-label="Filtrar destino"
+                className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold focus:outline-none cursor-pointer"
+              >
+                {destinoFilterOptions.map(opt => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                title="Limpar filtros"
+                className="inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Limpar filtros</span>
+              </button>
+            )}
           </div>
         ) : (
           <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 w-full md:w-auto min-w-0">
@@ -1281,6 +1456,176 @@ export const ProducaoScreen: React.FC<ProducaoScreenProps> = ({
             </tbody>
           </table>
         </div>
+
+        {viewMode === 'KANBAN' && (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5 items-start min-w-0 print:hidden">
+            {PRODUCTION_KANBAN_STAGES.map(col => {
+              const stageItems = kanbanProductionList.filter(i => i.status === col.status);
+              const stageQty = stageItems.reduce((acc, i) => acc + i.quantidadeTotal, 0);
+              const isDropTarget = dragOverStage === col.status;
+
+              return (
+                <div
+                  key={col.status}
+                  onDragOver={(e) => {
+                    if (!canEdit) return;
+                    e.preventDefault();
+                    if (dragOverStage !== col.status) setDragOverStage(col.status);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverStage === col.status) setDragOverStage(null);
+                  }}
+                  onDrop={(e) => {
+                    if (!canEdit) return;
+                    e.preventDefault();
+                    setDragOverStage(null);
+                    const droppedKey = e.dataTransfer.getData('text/plain') || draggedItemKey;
+                    setDraggedItemKey(null);
+                    if (!droppedKey) return;
+                    const droppedItem = kanbanProductionList.find(i => i.key === droppedKey);
+                    if (!droppedItem || droppedItem.status === col.status) return;
+                    handleChangeStage(droppedItem, col.status);
+                  }}
+                  className={`rounded-xl border border-slate-200 bg-slate-50/80 flex flex-col min-w-0 transition-all ${
+                    isDropTarget ? col.dropRingClass : ''
+                  }`}
+                >
+                  <div className={`px-3 py-2.5 rounded-t-xl border-b flex items-center justify-between gap-2 ${col.headerClass}`}>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${col.dotClass}`} />
+                      <h3 className="text-xs font-bold uppercase tracking-wide truncate">{col.title}</h3>
+                      <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full border ${col.badgeClass}`}>
+                        {stageItems.length}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono font-bold shrink-0">
+                      {stageQty} un.
+                    </span>
+                  </div>
+
+                  <div className="p-2.5 space-y-2.5 min-h-[140px]">
+                    {stageItems.length === 0 ? (
+                      <div className="py-8 text-center text-[11px] text-slate-400 border border-dashed border-slate-200 rounded-lg bg-white/60">
+                        Nenhum item em {col.title}
+                      </div>
+                    ) : (
+                      stageItems.map(item => {
+                        const hasReplenishment = item.pedidosVinculados.some(isReplenishmentOrder);
+                        const isEditingRow = editingItem?.key === item.key;
+                        const shiftLabel =
+                          item.turno === 'MANHA' ? 'Manhã' : item.turno === 'TARDE' ? 'Tarde' : 'Noite';
+
+                        return (
+                          <div
+                            key={item.key}
+                            draggable={canEdit}
+                            onDragStart={(e) => {
+                              if (!canEdit) return;
+                              e.dataTransfer.setData('text/plain', item.key);
+                              setDraggedItemKey(item.key);
+                            }}
+                            onDragEnd={() => {
+                              setDraggedItemKey(null);
+                              setDragOverStage(null);
+                            }}
+                            onClick={() => {
+                              if (canEdit) openEditModal(item);
+                            }}
+                            className={`rounded-xl p-3 shadow-xs border transition-all space-y-2 min-w-0 ${
+                              canEdit ? 'cursor-pointer hover:border-brand-400' : ''
+                            } ${
+                              isEditingRow
+                                ? 'bg-brand-50/70 border-brand-400 ring-2 ring-brand-500 shadow-md'
+                                : hasReplenishment
+                                ? 'bg-sky-50/90 border-sky-400 ring-1 ring-sky-200'
+                                : 'bg-white border-slate-200'
+                            } ${draggedItemKey === item.key ? 'opacity-60' : ''}`}
+                          >
+                            {/* Header */}
+                            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-bold text-xs text-slate-900 leading-tight">
+                                    {item.descricao}
+                                  </span>
+                                  {hasReplenishment && (
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[9px] font-bold uppercase shrink-0">
+                                      Reposição
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="block text-[10px] font-mono text-slate-500 truncate mt-0.5">
+                                  {item.sku} • {item.categoriaNome}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Date/Shift & Quantity */}
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-mono font-semibold text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                                {item.dataProducao.split('-').reverse().join('/')} • {shiftLabel}
+                              </span>
+                              <span className="text-xs font-mono font-bold text-brand-700 shrink-0">
+                                {item.quantidadeTotal} {item.unidadeMedida}
+                              </span>
+                            </div>
+
+                            {/* Destinos */}
+                            {item.lojasDestino.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {item.lojasDestino.map(loja => (
+                                  <span
+                                    key={loja}
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${getStoreBadgeClasses(loja)}`}
+                                  >
+                                    {loja}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* Pedidos Origem */}
+                            <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono">
+                              {item.pedidosVinculados.length > 0 ? (
+                                <>
+                                  {item.pedidosVinculados.slice(0, 4).map(ord => (
+                                    <span
+                                      key={ord.id}
+                                      className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200"
+                                    >
+                                      {ord.numeroPedido}
+                                    </span>
+                                  ))}
+                                  {item.pedidosVinculados.length > 4 && (
+                                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                                      +{item.pedidosVinculados.length - 4}
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200">
+                                  Manual / Antecipada
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Stage Control */}
+                            <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-mono uppercase text-slate-400">
+                                Estágio
+                              </span>
+                              {renderStageControl(item)}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {viewMode === 'CARDS' && (
           <div className="space-y-6 print:hidden">

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { normalizeSearchText } from '../utils/textSearch';
 import { Order, OrderStatus, Product, StoreUnit, Customer, StockItem } from '../types';
 import { ORDER_CARD_STATUS_STYLES } from '../utils/orderStatusStyles';
@@ -10,7 +10,8 @@ import {
   getOrderPaidAmount,
   getOrderRemainingAmount,
 } from '../utils/paymentStatus';
-import { Printer, Clock, MapPin, Phone, CheckCircle, Tag, LayoutGrid, List, Layers, MessageSquare, ChevronDown, ChevronRight, X, Download, Calendar, Filter, RotateCcw } from 'lucide-react';
+import { Printer, Clock, MapPin, Phone, CheckCircle, Tag, Layers, MessageSquare, ChevronDown, ChevronRight, X, Download, Calendar, Filter, RotateCcw, ExternalLink, Lock, Store } from 'lucide-react';
+import { ViewModeToggle } from '../components/ViewModeToggle';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
 import { ColumnFilterSortHeader } from '../components/ColumnFilterSortHeader';
@@ -19,9 +20,12 @@ import { EntregasReportModal } from '../components/EntregasReportModal';
 import { formatCurrencyBR } from '../components/CurrencyInput';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
 import { resolveOrderRegion } from '../utils/orderRegion';
+import { resolveOrderBillingUnitId } from '../utils/faturamentoReportData';
 import {
   formatStatusNotificationMessage,
-  dispatchWhatsAppMessage
+  dispatchWhatsAppMessage,
+  openWhatsAppUrl,
+  normalizePhoneForWhatsApp
 } from '../services/whatsappAutomationService';
 
 interface EntregasScreenProps {
@@ -34,6 +38,113 @@ interface EntregasScreenProps {
   onChangeSelectedDeliveryIds?: (ids: string[]) => void;
   onOpenRouteTool?: () => void;
   onUpdateOrderStatus: (orderId: string, status: any) => void;
+  onOpenOrderInPedidos?: (order: Order, openEditModal?: boolean) => void;
+  onOpenCustomerInClientes?: (order: Order) => void;
+  onVerifyPin?: (pin: string) => Promise<boolean> | boolean;
+}
+
+const KANBAN_STAGE_CONFIG: Array<{
+  status: OrderStatus;
+  title: string;
+  dotClass: string;
+  headerClass: string;
+  badgeClass: string;
+  dropRingClass: string;
+}> = [
+  {
+    status: 'PRONTO',
+    title: 'Pronto',
+    dotClass: 'bg-purple-500',
+    headerClass: 'bg-purple-50 border-purple-200 text-purple-900',
+    badgeClass: 'bg-purple-100 text-purple-800 border-purple-300',
+    dropRingClass: 'ring-2 ring-purple-400 bg-purple-50/40',
+  },
+  {
+    status: 'EM_ROTA',
+    title: 'Em Rota',
+    dotClass: 'bg-sky-500',
+    headerClass: 'bg-sky-50 border-sky-200 text-sky-900',
+    badgeClass: 'bg-sky-100 text-sky-800 border-sky-300',
+    dropRingClass: 'ring-2 ring-sky-400 bg-sky-50/40',
+  },
+  {
+    status: 'ENTREGUE',
+    title: 'Entregue',
+    dotClass: 'bg-emerald-500',
+    headerClass: 'bg-emerald-50 border-emerald-200 text-emerald-900',
+    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+    dropRingClass: 'ring-2 ring-emerald-400 bg-emerald-50/40',
+  },
+  {
+    status: 'CANCELADO',
+    title: 'Cancelado',
+    dotClass: 'bg-rose-500',
+    headerClass: 'bg-rose-50 border-rose-200 text-rose-900',
+    badgeClass: 'bg-rose-100 text-rose-800 border-rose-300',
+    dropRingClass: 'ring-2 ring-rose-400 bg-rose-50/40',
+  },
+];
+
+function resolveUnitCityState(unit?: StoreUnit, rawAddr = ''): { city: string; state: string } {
+  const phoneDigits = (unit?.telefone || '').replace(/\D/g, '');
+  const lowerAddr = rawAddr.toLowerCase();
+  const lowerCity = (unit?.cidade || '').trim().toLowerCase();
+  const isBahiaPhone =
+    phoneDigits.startsWith('5571') ||
+    (phoneDigits.length >= 10 && phoneDigits.slice(0, 2) === '71');
+  const isSalvadorHint =
+    isBahiaPhone ||
+    lowerCity === 'salvador' ||
+    lowerAddr.includes('salvador') ||
+    lowerAddr.includes('horto florestal') ||
+    lowerAddr.includes('barro vermelho') ||
+    lowerAddr.includes('shopping paralela') ||
+    lowerAddr.includes('luís viana') ||
+    lowerAddr.includes('luis viana') ||
+    lowerAddr.includes('waldemar falcão') ||
+    lowerAddr.includes('waldemar falcao');
+  if (isSalvadorHint) return { city: 'Salvador', state: 'BA' };
+  if (lowerCity === 'lauro de freitas' || lowerAddr.includes('lauro de freitas')) {
+    return { city: 'Lauro de Freitas', state: 'BA' };
+  }
+  if (lowerCity && lowerCity !== 'são paulo' && lowerCity !== 'sao paulo') {
+    return { city: unit!.cidade.trim(), state: 'BA' };
+  }
+  return { city: unit?.cidade?.trim() || 'Salvador', state: lowerCity.includes('paulo') ? 'SP' : 'BA' };
+}
+
+function formatGeocodableAddress(rawAddress: string, unit?: StoreUnit, explicitCep?: string): string {
+  const { city, state } = resolveUnitCityState(unit, rawAddress);
+  if (!rawAddress || !rawAddress.trim()) {
+    return explicitCep ? `${explicitCep}, ${city}, ${state}, Brasil` : `${city}, ${state}, Brasil`;
+  }
+  let cleaned = rawAddress.replace(/Rua dos Padeiros,\s*500\s*-\s*Galp[aã]o\s*3/i, 'Av. Marquês de São Vicente, 500');
+  cleaned = cleaned
+    .replace(/\bn[º°]\.?\s*/gi, '')
+    .replace(
+      /\s*-\s*(loja|sala|apto\.?|apartamento|ap\.?|bloco|bl\.?|galp[aã]o|andar|conjunto|cj\.?|box|quiosque)\s+[a-z0-9-]+\b/gi,
+      ''
+    )
+    .replace(/\s{2,}/g, ' ');
+  const complementRegex =
+    /^\s*(loja|sala|apto\.?|apartamento|ap\.?|bloco|bl\.?|galp[aã]o|andar|conjunto|cj\.?|casa|lote|quadra|box|quiosque|edif[ií]cio|edf\.?|ed\.?|condom[ií]nio|cond\.?|torre)\b/i;
+  const parts = cleaned
+    .split(',')
+    .map(p => p.trim())
+    .filter(p => p.length > 0 && !complementRegex.test(p));
+  const baseAddress = parts.join(', ');
+  const lowerBase = baseAddress.toLowerCase();
+  const cepSuffix = explicitCep?.trim() ? `, ${explicitCep.trim()}` : '';
+  if (lowerBase.includes(city.toLowerCase())) {
+    return `${baseAddress}, ${state}${cepSuffix}, Brasil`;
+  }
+  return `${baseAddress}, ${city} - ${state}${cepSuffix}, Brasil`;
+}
+
+function encodeMapsUrlParam(value: string): string {
+  return encodeURIComponent(value.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim())
+    .replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+    .replace(/%20/g, '+');
 }
 
 function getLocalDateKey(isoDate: string): string {
@@ -53,12 +164,20 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
   selectedDeliveryIds = [],
   onChangeSelectedDeliveryIds,
   onOpenRouteTool,
-  onUpdateOrderStatus
+  onUpdateOrderStatus,
+  onOpenOrderInPedidos,
+  onOpenCustomerInClientes,
+  onVerifyPin,
 }) => {
   const toggleRouteDelivery = (orderId: string) => {
     if (!onChangeSelectedDeliveryIds) return;
     const targetOrder = orders.find(o => o.id === orderId);
-    if (targetOrder?.status === 'ENTREGUE' && !selectedDeliveryIds.includes(orderId)) return;
+    if (
+      (targetOrder?.status === 'ENTREGUE' || targetOrder?.status === 'CANCELADO') &&
+      !selectedDeliveryIds.includes(orderId)
+    ) {
+      return;
+    }
     if (selectedDeliveryIds.includes(orderId)) {
       onChangeSelectedDeliveryIds(selectedDeliveryIds.filter(id => id !== orderId));
     } else {
@@ -66,15 +185,24 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
     }
   };
   const [selectedOrderForPrint, setSelectedOrderForPrint] = useState<Order | null>(null);
+  const [batchLabelsOrders, setBatchLabelsOrders] = useState<Order[] | null>(null);
+  const [isBatchLabelsChoiceOpen, setIsBatchLabelsChoiceOpen] = useState(false);
   const [pendingStatusConfirm, setPendingStatusConfirm] = useState<{
     order: Order;
     nextStatus: OrderStatus;
   } | null>(null);
+  const [confirmPin, setConfirmPin] = useState('');
+  const [confirmPinError, setConfirmPinError] = useState<string | null>(null);
+  const [isVerifyingPin, setIsVerifyingPin] = useState(false);
+  const [draggedOrderId, setDraggedOrderId] = useState<string | null>(null);
+  const [dragOverStage, setDragOverStage] = useState<OrderStatus | null>(null);
   const [printMode, setPrintMode] = useState<'receipt' | 'label' | 'batch_labels' | 'report'>('receipt');
   const [labelFormat, setLabelFormat] = useState<'A4361' | '6181'>('A4361');
   const [labelColorMode, setLabelColorMode] = useState<'COLOR' | 'BW'>('COLOR');
   const [dateFilterMode, setDateFilterMode] = useState<'TODAS' | 'ATRASADOS' | 'HOJE' | 'AMANHA' | 'PROXIMOS_7_DIAS' | 'DATA'>('TODAS');
-  const [statusFilter, setStatusFilter] = useState<'SEM_ENTREGUES' | 'SO_ENTREGUES' | 'SEM_FILTRO'>('SEM_ENTREGUES');
+  const [kanbanDateFilterMode, setKanbanDateFilterMode] = useState<'TODAS' | 'ATRASADOS' | 'HOJE' | 'AMANHA' | 'PROXIMOS_7_DIAS' | 'DATA'>('HOJE');
+  const [destinationUnitFilter, setDestinationUnitFilter] = useState<string>('TODAS');
+  const [statusFilter, setStatusFilter] = useState<'SEM_ENTREGUES' | 'SO_ENTREGUES' | 'SO_CANCELADOS' | 'SEM_FILTRO'>('SEM_ENTREGUES');
   const [sortBy, setSortBy] = useState<
     | 'ENTREGA_ASC'
     | 'ENTREGA_DESC'
@@ -91,7 +219,8 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
   >('ENTREGA_ASC');
   const [searchTerm, setSearchTerm] = useState('');
   const [customDate, setCustomDate] = useState<string>(getLocalDateKey(new Date().toISOString()));
-  const [viewMode, setViewMode] = useState<'CARDS' | 'TABLE'>('CARDS');
+  const [kanbanCustomDate, setKanbanCustomDate] = useState<string>(getLocalDateKey(new Date().toISOString()));
+  const [viewMode, setViewMode] = useState<'CARDS' | 'TABLE' | 'KANBAN'>('KANBAN');
   const [groupBy, setGroupBy] = useState<'LOJA_DATA_TURNO' | 'LOJA' | 'REGIAO' | 'STATUS' | 'NENHUM'>('LOJA_DATA_TURNO');
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const { isGroupExpanded, toggleGroup } = useExpandedGroups(groupBy);
@@ -116,45 +245,60 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
     return getLocalDateKey(t.toISOString());
   }, []);
 
-  const ALLOWED_DELIVERY_STATUSES: OrderStatus[] = ['PRONTO', 'EM_ROTA', 'ENTREGUE'];
+  const ALLOWED_DELIVERY_STATUSES: OrderStatus[] = ['PRONTO', 'EM_ROTA', 'ENTREGUE', 'CANCELADO'];
 
   const deliveryOrders = orders.filter(
     o =>
       o.tipoEntrega === 'DELIVERY' &&
       ALLOWED_DELIVERY_STATUSES.includes(o.status)
   );
+
+  const matchesDateAndSearch = (
+    o: Order,
+    activeDateMode: typeof dateFilterMode,
+    activeCustomDate: string
+  ) => {
+    if (destinationUnitFilter !== 'TODAS') {
+      const destUnitId = resolveOrderBillingUnitId(o);
+      if (destUnitId !== destinationUnitFilter) return false;
+    }
+    const orderDate = getLocalDateKey(o.dataHoraEntrega);
+    if (activeDateMode === 'ATRASADOS') {
+      if (o.status === 'ENTREGUE' || o.status === 'CANCELADO') return false;
+      const deadlineMs = new Date(o.dataHoraEntregaFim || o.dataHoraEntrega).getTime();
+      if (!(Number.isFinite(deadlineMs) && deadlineMs < Date.now())) return false;
+    } else if (activeDateMode === 'HOJE') {
+      if (orderDate !== todayKey) return false;
+    } else if (activeDateMode === 'AMANHA') {
+      if (orderDate !== tomorrowKey) return false;
+    } else if (activeDateMode === 'PROXIMOS_7_DIAS') {
+      if (!(orderDate && orderDate >= todayKey && orderDate <= next7DaysEndKey)) return false;
+    } else if (activeDateMode === 'DATA') {
+      if (orderDate !== activeCustomDate) return false;
+    }
+    const term = normalizeSearchText(searchTerm).trim();
+    if (term) {
+      const match =
+        normalizeSearchText(o.numeroPedido).includes(term) ||
+        normalizeSearchText(o.clienteNome).includes(term) ||
+        normalizeSearchText(o.clienteTelefone).includes(term) ||
+        normalizeSearchText(o.enderecoEntrega).includes(term) ||
+        normalizeSearchText(getDeliveryDetail(o)).includes(term);
+      if (!match) return false;
+    }
+    return true;
+  };
+
   const pendingDeliveries = deliveryOrders
     .filter(o => {
       if (statusFilter === 'SEM_ENTREGUES') {
-        if (o.status === 'ENTREGUE') return false;
+        if (o.status === 'ENTREGUE' || o.status === 'CANCELADO') return false;
       } else if (statusFilter === 'SO_ENTREGUES') {
         if (o.status !== 'ENTREGUE') return false;
+      } else if (statusFilter === 'SO_CANCELADOS') {
+        if (o.status !== 'CANCELADO') return false;
       }
-      const orderDate = getLocalDateKey(o.dataHoraEntrega);
-      if (dateFilterMode === 'ATRASADOS') {
-        if (o.status === 'ENTREGUE') return false;
-        const deadlineMs = new Date(o.dataHoraEntregaFim || o.dataHoraEntrega).getTime();
-        if (!(Number.isFinite(deadlineMs) && deadlineMs < Date.now())) return false;
-      } else if (dateFilterMode === 'HOJE') {
-        if (orderDate !== todayKey) return false;
-      } else if (dateFilterMode === 'AMANHA') {
-        if (orderDate !== tomorrowKey) return false;
-      } else if (dateFilterMode === 'PROXIMOS_7_DIAS') {
-        if (!(orderDate && orderDate >= todayKey && orderDate <= next7DaysEndKey)) return false;
-      } else if (dateFilterMode === 'DATA') {
-        if (orderDate !== customDate) return false;
-      }
-      const term = normalizeSearchText(searchTerm).trim();
-      if (term) {
-        const match =
-          normalizeSearchText(o.numeroPedido).includes(term) ||
-          normalizeSearchText(o.clienteNome).includes(term) ||
-          normalizeSearchText(o.clienteTelefone).includes(term) ||
-          normalizeSearchText(o.enderecoEntrega).includes(term) ||
-          normalizeSearchText(getDeliveryDetail(o)).includes(term);
-        if (!match) return false;
-      }
-      return true;
+      return matchesDateAndSearch(o, dateFilterMode, customDate);
     })
     .sort((a, b) => {
       if (sortBy === 'ENTREGA_ASC') {
@@ -194,6 +338,52 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
 
   const prodMap = new Map(products.map(p => [p.id, p]));
   const unitMap = useMemo(() => new Map(units.map(u => [u.id, u])), [units]);
+  const sortedUnits = useMemo(
+    () => [...units].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')),
+    [units]
+  );
+
+  const kanbanDeliveries = useMemo(
+    () =>
+      deliveryOrders
+        .filter(o => matchesDateAndSearch(o, kanbanDateFilterMode, kanbanCustomDate))
+        .sort((a, b) => new Date(a.dataHoraEntrega).getTime() - new Date(b.dataHoraEntrega).getTime()),
+    [deliveryOrders, kanbanDateFilterMode, kanbanCustomDate, destinationUnitFilter, searchTerm, todayKey, tomorrowKey, next7DaysEndKey, customers]
+  );
+
+  const resolveDestinationUnit = (order: Order): StoreUnit | undefined => {
+    const destId = resolveOrderBillingUnitId(order);
+    return unitMap.get(destId) || unitMap.get(order.unidadeOrigemId) || units[0];
+  };
+
+  const buildSingleDeliveryRouteUrl = (order: Order): string => {
+    const destUnit = resolveDestinationUnit(order);
+    const origin = destUnit
+      ? formatGeocodableAddress(destUnit.endereco, destUnit, destUnit.cep)
+      : 'Salvador - BA, Brasil';
+    const destination = formatGeocodableAddress(
+      order.enderecoEntrega || order.clienteEndereco || '',
+      destUnit
+    );
+    return `https://www.google.com/maps/dir/?api=1&origin=${encodeMapsUrlParam(
+      origin
+    )}&destination=${encodeMapsUrlParam(destination)}&travelmode=driving`;
+  };
+
+  const handleOpenSingleDeliveryRoute = (order: Order) => {
+    const routeUrl = buildSingleDeliveryRouteUrl(order);
+    window.open(
+      routeUrl,
+      'juju_google_maps_single_route',
+      'width=1100,height=800,menubar=no,toolbar=no,location=yes,status=yes,resizable=yes,scrollbars=yes'
+    );
+  };
+
+  useEffect(() => {
+    setConfirmPin('');
+    setConfirmPinError(null);
+    setIsVerifyingPin(false);
+  }, [pendingStatusConfirm]);
 
   const getShiftLabel = (isoDate: string) => {
     const d = new Date(isoDate);
@@ -246,6 +436,7 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
       PRONTO: 'Pronto',
       EM_ROTA: 'Em Rota',
       ENTREGUE: 'Entregue',
+      CANCELADO: 'Cancelado',
     };
     const map = new Map<string, Order[]>();
     for (const order of pendingDeliveries) {
@@ -290,13 +481,42 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
     }, 150);
   };
 
-  const handlePrintBatchLabels = () => {
-    if (pendingDeliveries.length === 0) return;
+  const triggerBatchLabelsPrint = (targetOrders: Order[]) => {
+    if (targetOrders.length === 0) return;
+    setIsBatchLabelsChoiceOpen(false);
+    setBatchLabelsOrders(targetOrders);
     setPrintMode('batch_labels');
     setSelectedOrderForPrint(null);
     setTimeout(() => {
       window.print();
     }, 150);
+  };
+
+  const activeVisibleDeliveries = viewMode === 'KANBAN' ? kanbanDeliveries : pendingDeliveries;
+
+  const selectedDeliveriesForLabels = useMemo(() => {
+    const inFiltered = activeVisibleDeliveries.filter(o => selectedDeliveryIds.includes(o.id));
+    if (inFiltered.length > 0) return inFiltered;
+    return deliveryOrders.filter(o => selectedDeliveryIds.includes(o.id));
+  }, [activeVisibleDeliveries, deliveryOrders, selectedDeliveryIds]);
+
+  useEffect(() => {
+    if (!isBatchLabelsChoiceOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsBatchLabelsChoiceOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isBatchLabelsChoiceOpen]);
+
+  const handlePrintBatchLabels = () => {
+    if (selectedDeliveriesForLabels.length > 0) {
+      setIsBatchLabelsChoiceOpen(true);
+      return;
+    }
+    triggerBatchLabelsPrint(activeVisibleDeliveries);
   };
 
   const handlePrintReport = () => {
@@ -308,39 +528,91 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
   };
 
   const hasActiveFilters =
-    statusFilter !== 'SEM_ENTREGUES' ||
-    dateFilterMode !== 'TODAS' ||
-    searchTerm.trim() !== '';
+    viewMode === 'KANBAN'
+      ? kanbanDateFilterMode !== 'HOJE' ||
+        destinationUnitFilter !== 'TODAS' ||
+        searchTerm.trim() !== ''
+      : statusFilter !== 'SEM_ENTREGUES' ||
+        dateFilterMode !== 'TODAS' ||
+        destinationUnitFilter !== 'TODAS' ||
+        searchTerm.trim() !== '';
 
   const handleResetFilters = () => {
+    if (viewMode === 'KANBAN') {
+      setKanbanDateFilterMode('HOJE');
+      setKanbanCustomDate(todayKey);
+      setDestinationUnitFilter('TODAS');
+      setSearchTerm('');
+      return;
+    }
     setStatusFilter('SEM_ENTREGUES');
     setDateFilterMode('TODAS');
+    setDestinationUnitFilter('TODAS');
     setSearchTerm('');
   };
+
+  const renderDestinationUnitFilter = () => (
+    <div
+      className={`relative flex items-center gap-1.5 h-9 border rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0 ${
+        destinationUnitFilter !== 'TODAS'
+          ? 'bg-blue-50 border-blue-300 text-blue-900'
+          : 'bg-slate-50 border-slate-200 text-slate-800'
+      }`}
+      title="Unidade de Destino"
+    >
+      <Store className={`w-3.5 h-3.5 shrink-0 ${destinationUnitFilter !== 'TODAS' ? 'text-blue-600' : 'text-slate-500'}`} />
+      <span className="text-xs font-medium text-slate-500 hidden sm:inline">Destino:</span>
+      <select
+        value={destinationUnitFilter}
+        onChange={(e) => setDestinationUnitFilter(e.target.value)}
+        aria-label="Filtrar por Unidade de Destino"
+        className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold focus:outline-none cursor-pointer"
+      >
+        <option value="TODAS">Todas as Unidades</option>
+        {sortedUnits.map(u => (
+          <option key={u.id} value={u.id}>
+            {u.nome}
+          </option>
+        ))}
+      </select>
+      <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+    </div>
+  );
 
   const activeFilterBadgeText = (() => {
     const statusLabels: Record<string, string> = {
       SEM_ENTREGUES: 'Sem Entregues',
       SO_ENTREGUES: 'Só Entregues',
+      SO_CANCELADOS: 'Só Cancelados',
       SEM_FILTRO: 'Todas',
     };
-    const parts = [statusLabels[statusFilter] || statusFilter];
-    if (dateFilterMode === 'ATRASADOS') {
+    const parts =
+      viewMode === 'KANBAN'
+        ? ['Kanban']
+        : [statusLabels[statusFilter] || statusFilter];
+    const activeDateMode = viewMode === 'KANBAN' ? kanbanDateFilterMode : dateFilterMode;
+    const activeCustomDate = viewMode === 'KANBAN' ? kanbanCustomDate : customDate;
+    if (activeDateMode === 'ATRASADOS') {
       parts.push('Atrasadas');
-    } else if (dateFilterMode === 'HOJE') {
+    } else if (activeDateMode === 'HOJE') {
       parts.push('Hoje');
-    } else if (dateFilterMode === 'AMANHA') {
+    } else if (activeDateMode === 'AMANHA') {
       parts.push('Amanhã');
-    } else if (dateFilterMode === 'PROXIMOS_7_DIAS') {
+    } else if (activeDateMode === 'PROXIMOS_7_DIAS') {
       parts.push('Próx. 7 dias');
-    } else if (dateFilterMode === 'DATA' && customDate) {
-      const [y, m, d] = customDate.split('-');
-      parts.push(y && m && d ? `${d}/${m}/${y}` : customDate);
+    } else if (activeDateMode === 'DATA' && activeCustomDate) {
+      const [y, m, d] = activeCustomDate.split('-');
+      parts.push(y && m && d ? `${d}/${m}/${y}` : activeCustomDate);
+    }
+    if (destinationUnitFilter !== 'TODAS') {
+      const destUnitName = unitMap.get(destinationUnitFilter)?.nome;
+      if (destUnitName) parts.push(`Destino: ${destUnitName}`);
     }
     if (searchTerm.trim()) {
       parts.push(`Busca: "${searchTerm.trim()}"`);
     }
-    return `${pendingDeliveries.length} entrega(s) • ${parts.join(' • ')}`;
+    const visibleCount = viewMode === 'KANBAN' ? kanbanDeliveries.length : pendingDeliveries.length;
+    return `${visibleCount} entrega(s) • ${parts.join(' • ')}`;
   })();
 
   return (
@@ -360,30 +632,7 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
         </div>
 
         <div className="bg-white border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2">
-          <div className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0" role="group" aria-label="Modo de visualização">
-            <button
-              type="button"
-              onClick={() => setViewMode('CARDS')}
-              title="Cards"
-              aria-label="Cards"
-              className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors ${
-                viewMode === 'CARDS' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('TABLE')}
-              title="Tabela"
-              aria-label="Tabela"
-              className={`h-full flex items-center justify-center px-2 rounded-md text-xs font-semibold transition-colors ${
-                viewMode === 'TABLE' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              <List className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          <ViewModeToggle value={viewMode} onChange={setViewMode} showKanban />
 
           <button
             type="button"
@@ -393,7 +642,7 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                 return;
               }
               if (!onChangeSelectedDeliveryIds) return;
-              const readyIds = pendingDeliveries
+              const readyIds = activeVisibleDeliveries
                 .filter(o => o.status === 'PRONTO')
                 .map(o => o.id);
               onChangeSelectedDeliveryIds(readyIds);
@@ -462,9 +711,17 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
           </select>
           <button
             onClick={handlePrintBatchLabels}
-            disabled={pendingDeliveries.length === 0}
-            title={`Imprimir etiquetas em lote (${pendingDeliveries.length})`}
-            aria-label={`Imprimir etiquetas em lote (${pendingDeliveries.length})`}
+            disabled={activeVisibleDeliveries.length === 0 && selectedDeliveriesForLabels.length === 0}
+            title={
+              selectedDeliveriesForLabels.length > 0
+                ? `Imprimir etiquetas (${selectedDeliveriesForLabels.length} selecionada(s) ou ${activeVisibleDeliveries.length} listada(s))`
+                : `Imprimir etiquetas em lote (${activeVisibleDeliveries.length})`
+            }
+            aria-label={
+              selectedDeliveriesForLabels.length > 0
+                ? `Imprimir etiquetas (${selectedDeliveriesForLabels.length} selecionada(s) ou ${activeVisibleDeliveries.length} listada(s))`
+                : `Imprimir etiquetas em lote (${activeVisibleDeliveries.length})`
+            }
             className={`h-8 w-8 p-0 flex items-center justify-center rounded-lg text-white disabled:opacity-40 shadow-xs transition-all ${
               labelColorMode === 'BW'
                 ? 'bg-slate-900 hover:bg-slate-800'
@@ -476,7 +733,7 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
 
           <button
             onClick={handlePrintReport}
-            disabled={pendingDeliveries.length === 0}
+            disabled={activeVisibleDeliveries.length === 0}
             title="Imprimir"
             aria-label="Imprimir"
             className="h-8 w-8 p-0 flex items-center justify-center text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-40 rounded-lg transition-colors shadow-xs"
@@ -506,11 +763,12 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
               ]}
               filterLabel="Status:"
               filterValue={statusFilter}
-              onFilterChange={(v) => setStatusFilter(v as 'SEM_ENTREGUES' | 'SO_ENTREGUES' | 'SEM_FILTRO')}
+              onFilterChange={(v) => setStatusFilter(v as 'SEM_ENTREGUES' | 'SO_ENTREGUES' | 'SO_CANCELADOS' | 'SEM_FILTRO')}
               filterActive={statusFilter !== 'SEM_ENTREGUES'}
               filterOptions={[
                 { value: 'SEM_ENTREGUES', label: 'Sem Entregues' },
                 { value: 'SO_ENTREGUES', label: 'Só Entregues' },
+                { value: 'SO_CANCELADOS', label: 'Só Cancelados' },
                 { value: 'SEM_FILTRO', label: 'Todas' }
               ]}
               sortValue={sortBy}
@@ -546,6 +804,59 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                 aria-label="Selecionar data de entrega"
                 className="h-9 px-2 py-0 leading-normal rounded-lg text-xs font-mono border border-blue-500 bg-blue-50 text-blue-900 font-bold"
               />
+            )}
+            {renderDestinationUnitFilter()}
+          </div>
+        ) : viewMode === 'KANBAN' ? (
+          <div className="bg-white/70 border-b border-[#e2e8f0] px-3 py-2 md:p-0 md:bg-transparent md:border-b-0 flex flex-wrap items-center gap-2 w-full md:w-auto min-w-0">
+            <div
+              className={`relative flex items-center gap-1.5 h-9 border rounded-lg pl-2.5 pr-7 shadow-2xs shrink-0 ${
+                kanbanDateFilterMode !== 'TODAS'
+                  ? 'bg-blue-50 border-blue-300 text-blue-900'
+                  : 'bg-slate-50 border-slate-200 text-slate-800'
+              }`}
+              title="Data da Entrega"
+            >
+              <Calendar className={`w-3.5 h-3.5 shrink-0 ${kanbanDateFilterMode !== 'TODAS' ? 'text-blue-600' : 'text-slate-500'}`} />
+              <span className="text-xs font-medium text-slate-500 hidden sm:inline">Data da Entrega:</span>
+              <select
+                value={kanbanDateFilterMode}
+                onChange={(e) => setKanbanDateFilterMode(e.target.value as 'TODAS' | 'ATRASADOS' | 'HOJE' | 'AMANHA' | 'PROXIMOS_7_DIAS' | 'DATA')}
+                aria-label="Data da Entrega"
+                className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold focus:outline-none cursor-pointer"
+              >
+                <option value="TODAS">Todo o Período</option>
+                <option value="ATRASADOS">Atrasados</option>
+                <option value="HOJE">Hoje</option>
+                <option value="AMANHA">Amanhã</option>
+                <option value="PROXIMOS_7_DIAS">Próx. 7 dias</option>
+                <option value="DATA">Data Específica</option>
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+            </div>
+            {kanbanDateFilterMode === 'DATA' && (
+              <input
+                type="date"
+                value={kanbanCustomDate}
+                onChange={(e) => {
+                  setKanbanCustomDate(e.target.value);
+                  setKanbanDateFilterMode('DATA');
+                }}
+                aria-label="Selecionar data de entrega"
+                className="h-9 px-2 py-0 leading-normal rounded-lg text-xs font-mono border border-blue-500 bg-blue-50 text-blue-900 font-bold"
+              />
+            )}
+            {renderDestinationUnitFilter()}
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                title="Limpar filtros"
+                className="inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Limpar filtros</span>
+              </button>
             )}
           </div>
         ) : (
@@ -615,17 +926,20 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                 <Filter className={`w-3.5 h-3.5 shrink-0 ${statusFilter !== 'SEM_ENTREGUES' ? 'text-blue-600' : 'text-slate-500'}`} />
                 <select
                   value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value as 'SEM_ENTREGUES' | 'SO_ENTREGUES' | 'SEM_FILTRO')}
+                  onChange={(e) => setStatusFilter(e.target.value as 'SEM_ENTREGUES' | 'SO_ENTREGUES' | 'SO_CANCELADOS' | 'SEM_FILTRO')}
                   aria-label="Filtrar Status"
                   className="appearance-none bg-transparent py-1 pr-4 -mr-4 text-xs leading-normal font-bold text-slate-800 focus:outline-none cursor-pointer"
                 >
                   <option value="SEM_ENTREGUES">Sem Entregues</option>
                   <option value="SO_ENTREGUES">Só Entregues</option>
+                  <option value="SO_CANCELADOS">Só Cancelados</option>
                   <option value="SEM_FILTRO">Todas</option>
                 </select>
                 <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
               </div>
             )}
+
+            {renderDestinationUnitFilter()}
 
             {hasActiveFilters && (
               <button
@@ -658,7 +972,269 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
             : 'flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden p-3 sm:p-6 print:hidden'
         }
       >
-        {pendingDeliveries.length === 0 ? (
+        {viewMode === 'KANBAN' ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5 items-start min-w-0">
+            {KANBAN_STAGE_CONFIG.map(col => {
+              const stageOrders = kanbanDeliveries.filter(o => o.status === col.status);
+              const stageTotal = stageOrders.reduce((acc, o) => acc + (Number(o.valorTotal) || 0), 0);
+              const isDropTarget = dragOverStage === col.status;
+
+              return (
+                <div
+                  key={col.status}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (dragOverStage !== col.status) setDragOverStage(col.status);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverStage === col.status) setDragOverStage(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOverStage(null);
+                    const droppedId = e.dataTransfer.getData('text/plain') || draggedOrderId;
+                    setDraggedOrderId(null);
+                    if (!droppedId) return;
+                    const droppedOrder = kanbanDeliveries.find(o => o.id === droppedId);
+                    if (!droppedOrder || droppedOrder.status === col.status) return;
+                    setPendingStatusConfirm({ order: droppedOrder, nextStatus: col.status });
+                  }}
+                  className={`rounded-xl border border-slate-200 bg-slate-50/80 flex flex-col min-w-0 transition-all ${
+                    isDropTarget ? col.dropRingClass : ''
+                  }`}
+                >
+                  <div className={`px-3 py-2.5 rounded-t-xl border-b flex items-center justify-between gap-2 ${col.headerClass}`}>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${col.dotClass}`} />
+                      <h3 className="text-xs font-bold uppercase tracking-wide truncate">{col.title}</h3>
+                      <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full border ${col.badgeClass}`}>
+                        {stageOrders.length}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono font-bold shrink-0">
+                      R$ {formatCurrencyBR(stageTotal)}
+                    </span>
+                  </div>
+
+                  <div className="p-2.5 space-y-2.5 min-h-[140px]">
+                    {stageOrders.length === 0 ? (
+                      <div className="py-8 text-center text-[11px] text-slate-400 border border-dashed border-slate-200 rounded-lg bg-white/60">
+                        Nenhuma entrega em {col.title}
+                      </div>
+                    ) : (
+                      stageOrders.map(order => {
+                        const destUnit = resolveDestinationUnit(order);
+                        const isLockedForRoute = order.status === 'ENTREGUE' || order.status === 'CANCELADO';
+                        const isSelectedForRoute = selectedDeliveryIds.includes(order.id);
+                        const hasPhone = Boolean(normalizePhoneForWhatsApp(order.clienteTelefone));
+                        const hasAddress = Boolean((order.enderecoEntrega || '').trim());
+                        const payStatus = getEffectivePaymentStatus(order);
+                        const remaining = getOrderRemainingAmount(order);
+
+                        return (
+                          <div
+                            key={order.id}
+                            draggable
+                            onDragStart={(e) => {
+                              e.dataTransfer.setData('text/plain', order.id);
+                              setDraggedOrderId(order.id);
+                            }}
+                            onDragEnd={() => {
+                              setDraggedOrderId(null);
+                              setDragOverStage(null);
+                            }}
+                            className={`rounded-xl p-3 shadow-xs border transition-all bg-white space-y-2 min-w-0 ${
+                              !isLockedForRoute && isSelectedForRoute
+                                ? 'ring-2 ring-brand-500/40 border-brand-500'
+                                : 'border-slate-200 hover:border-slate-300'
+                            } ${draggedOrderId === order.id ? 'opacity-60' : ''}`}
+                          >
+                            {/* Header */}
+                            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
+                              <div className="flex items-start gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  disabled={isLockedForRoute}
+                                  checked={!isLockedForRoute && isSelectedForRoute}
+                                  onChange={() => toggleRouteDelivery(order.id)}
+                                  title={
+                                    isLockedForRoute
+                                      ? 'Pedido entregue/cancelado não pode ser selecionado para a rota'
+                                      : 'Incluir esta entrega no roteirizador Google Maps'
+                                  }
+                                  className={`mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500 ${
+                                    isLockedForRoute ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+                                  }`}
+                                />
+                                <div className="min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onOpenOrderInPedidos?.(order, true);
+                                    }}
+                                    title={`Editar pedido ${order.numeroPedido}`}
+                                    className="text-xs font-mono font-bold text-slate-900 hover:text-brand-700 hover:underline cursor-pointer text-left block truncate"
+                                  >
+                                    {order.numeroPedido}
+                                  </button>
+                                  <span className="text-[10px] text-slate-500 block truncate">
+                                    Destino: {destUnit?.nome || 'Unidade'}
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1 text-[10px] font-mono font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 shrink-0">
+                                <Clock className="w-3 h-3 text-amber-600" />
+                                <span>
+                                  {new Date(order.dataHoraEntrega).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}{' '}
+                                  {new Date(order.dataHoraEntrega).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Customer, Phone & Address */}
+                            <div className="space-y-1 min-w-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenCustomerInClientes?.(order);
+                                }}
+                                title={`Editar cliente ${order.clienteNome}`}
+                                className="text-xs font-bold text-slate-900 hover:text-brand-700 hover:underline cursor-pointer text-left block truncate max-w-full"
+                              >
+                                {order.clienteNome}
+                              </button>
+
+                              {hasPhone ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openWhatsAppUrl(order.clienteTelefone);
+                                  }}
+                                  title="Abrir WhatsApp do cliente"
+                                  className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
+                                >
+                                  <Phone className="w-3 h-3 shrink-0" />
+                                  <span>{order.clienteTelefone}</span>
+                                </button>
+                              ) : (
+                                <div className="flex items-center gap-1 text-[11px] font-mono text-slate-500">
+                                  <Phone className="w-3 h-3 shrink-0" />
+                                  <span>{order.clienteTelefone || 'Sem telefone'}</span>
+                                </div>
+                              )}
+
+                              {hasAddress ? (
+                                <a
+                                  href={buildSingleDeliveryRouteUrl(order)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    handleOpenSingleDeliveryRoute(order);
+                                  }}
+                                  title={`Ver rota no Google Maps: ${destUnit?.nome || 'Unidade'} → ${order.enderecoEntrega}`}
+                                  className="flex items-start gap-1.5 text-[11px] text-slate-700 hover:text-brand-700 bg-slate-50 hover:bg-sky-50/70 p-1.5 rounded-lg border border-slate-200 hover:border-sky-300 transition-colors group"
+                                >
+                                  <MapPin className="w-3 h-3 text-rose-500 shrink-0 mt-0.5" />
+                                  <span className="leading-tight line-clamp-2 flex-1 group-hover:underline">
+                                    {order.enderecoEntrega}
+                                  </span>
+                                  <ExternalLink className="w-3 h-3 text-slate-400 group-hover:text-brand-600 shrink-0 mt-0.5" />
+                                </a>
+                              ) : (
+                                <div className="flex items-start gap-1.5 text-[11px] text-slate-400 bg-slate-50 p-1.5 rounded-lg border border-slate-200">
+                                  <MapPin className="w-3 h-3 text-slate-400 shrink-0 mt-0.5" />
+                                  <span>Endereço não informado</span>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Financial */}
+                            <div className="flex items-center justify-between gap-2 text-[11px] bg-emerald-50/60 px-2 py-1 rounded-lg border border-emerald-100">
+                              <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full border ${PAYMENT_STATUS_BADGE_CLASSES[payStatus]}`}>
+                                {payStatus === 'PAGO' ? 'Pago' : `Cobrar R$ ${formatCurrencyBR(remaining)}`}
+                              </span>
+                              <span className="font-mono font-bold text-emerald-900">
+                                R$ {formatCurrencyBR(order.valorTotal)}
+                              </span>
+                            </div>
+
+                            {/* Footer: Stage switcher + compact actions */}
+                            <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-100">
+                              <div className="relative flex-1 min-w-0 h-8 bg-slate-50 border border-slate-200 rounded-lg pr-6 flex items-center">
+                                <select
+                                  value={order.status}
+                                  onChange={(e) => {
+                                    const nextStatus = e.target.value as OrderStatus;
+                                    if (nextStatus !== order.status) {
+                                      setPendingStatusConfirm({ order, nextStatus });
+                                    }
+                                  }}
+                                  aria-label={`Estágio do pedido ${order.numeroPedido}`}
+                                  className="appearance-none bg-transparent w-full h-full pl-2 pr-4 -mr-4 text-[11px] font-bold text-slate-800 focus:outline-none cursor-pointer"
+                                >
+                                  <option value="PRONTO">Pronto</option>
+                                  <option value="EM_ROTA">Em Rota</option>
+                                  <option value="ENTREGUE">Entregue</option>
+                                  <option value="CANCELADO">Cancelado</option>
+                                </select>
+                                <ChevronDown className="w-3 h-3 text-slate-400 pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2" />
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const msg = formatStatusNotificationMessage(order, order.status, products, units);
+                                  dispatchWhatsAppMessage(order.clienteTelefone, msg);
+                                }}
+                                title={`Notificar cliente no WhatsApp (${order.status})`}
+                                aria-label="Notificar cliente no WhatsApp"
+                                className="h-8 w-8 p-0 flex items-center justify-center rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 shrink-0 cursor-pointer"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5" />
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handlePrint(order, 'receipt');
+                                }}
+                                title="Imprimir Comprovante"
+                                aria-label="Imprimir Comprovante"
+                                className="h-8 w-8 p-0 flex items-center justify-center rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 shrink-0 cursor-pointer"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handlePrint(order, 'label');
+                                }}
+                                title="Imprimir Etiqueta"
+                                aria-label="Imprimir Etiqueta"
+                                className="hidden md:flex h-8 w-8 p-0 items-center justify-center rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 shrink-0 cursor-pointer"
+                              >
+                                <Tag className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : pendingDeliveries.length === 0 ? (
           <div className="py-16 text-center text-slate-400 bg-white rounded-xl border border-slate-200">
             <CheckCircle className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
             <p className="text-sm font-semibold text-slate-700">Nenhuma entrega encontrada para esta data!</p>
@@ -711,8 +1287,13 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                       {sub.items.map(order => {
                         const unit = units.find(u => u.id === order.unidadeOrigemId);
+                        const destUnit = resolveDestinationUnit(order);
                         const isDelivered = order.status === 'ENTREGUE';
+                        const isCancelled = order.status === 'CANCELADO';
+                        const isLockedStatus = isDelivered || isCancelled;
                         const isSelectedForRoute = selectedDeliveryIds.includes(order.id);
+                        const hasPhone = Boolean(normalizePhoneForWhatsApp(order.clienteTelefone));
+                        const hasAddress = Boolean((order.enderecoEntrega || '').trim());
 
                         return (
                           <div
@@ -720,7 +1301,7 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                             className={`rounded-xl p-4 shadow-xs flex flex-col justify-between transition-colors border min-w-0 overflow-hidden ${
                               ORDER_CARD_STATUS_STYLES[order.status]
                             } ${
-                              !isDelivered && isSelectedForRoute
+                              !isLockedStatus && isSelectedForRoute
                                 ? 'ring-2 ring-brand-500/40 border-brand-500'
                                 : ''
                             }`}
@@ -731,20 +1312,30 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                                 <div className="flex items-start gap-2">
                                   <input
                                     type="checkbox"
-                                    disabled={isDelivered}
-                                    checked={!isDelivered && isSelectedForRoute}
+                                    disabled={isLockedStatus}
+                                    checked={!isLockedStatus && isSelectedForRoute}
                                     onChange={() => toggleRouteDelivery(order.id)}
                                     title={
-                                      isDelivered
-                                        ? 'Pedido já entregue não pode ser selecionado para a rota'
+                                      isLockedStatus
+                                        ? 'Pedido entregue ou cancelado não pode ser selecionado para a rota'
                                         : 'Incluir esta entrega no roteirizador Google Maps'
                                     }
                                     className={`mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500 ${
-                                      isDelivered ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+                                      isLockedStatus ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
                                     }`}
                                   />
                                   <div>
-                                    <span className="text-xs font-mono font-bold text-slate-900">{order.numeroPedido}</span>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onOpenOrderInPedidos?.(order, true);
+                                      }}
+                                      title={`Editar pedido ${order.numeroPedido}`}
+                                      className="text-xs font-mono font-bold text-slate-900 hover:text-brand-700 hover:underline cursor-pointer text-left"
+                                    >
+                                      {order.numeroPedido}
+                                    </button>
                                     {!hideLojaCard && (
                                       <span className="text-[10px] text-slate-500 block font-medium">Origem: {unit?.nome}</span>
                                     )}
@@ -765,15 +1356,58 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
 
                               {/* Recipient Details */}
                               <div>
-                                <h4 className="text-sm font-bold text-slate-900">{order.clienteNome}</h4>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenCustomerInClientes?.(order);
+                                  }}
+                                  title={`Editar cliente ${order.clienteNome}`}
+                                  className="text-sm font-bold text-slate-900 hover:text-brand-700 hover:underline cursor-pointer text-left block max-w-full truncate"
+                                >
+                                  {order.clienteNome}
+                                </button>
                                 <div className="flex items-center gap-1.5 text-xs text-slate-600 mt-1">
-                                  <Phone className="w-3.5 h-3.5 text-emerald-600" />
-                                  <span className="font-mono">{order.clienteTelefone}</span>
+                                  <Phone className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                  {hasPhone ? (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openWhatsAppUrl(order.clienteTelefone);
+                                      }}
+                                      title="Abrir WhatsApp do cliente"
+                                      className="font-mono text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
+                                    >
+                                      {order.clienteTelefone}
+                                    </button>
+                                  ) : (
+                                    <span className="font-mono">{order.clienteTelefone}</span>
+                                  )}
                                 </div>
-                                <div className="flex items-start gap-1.5 text-xs text-slate-700 mt-1.5 bg-white/80 p-2 rounded-lg border border-slate-200">
-                                  <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
-                                  <span className="leading-tight">{order.enderecoEntrega || 'Endereço não informado'}</span>
-                                </div>
+                                {hasAddress ? (
+                                  <a
+                                    href={buildSingleDeliveryRouteUrl(order)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      handleOpenSingleDeliveryRoute(order);
+                                    }}
+                                    title={`Ver rota no Google Maps: ${destUnit?.nome || 'Unidade'} → ${order.enderecoEntrega}`}
+                                    className="flex items-start gap-1.5 text-xs text-slate-700 hover:text-brand-700 mt-1.5 bg-white/80 hover:bg-sky-50/70 p-2 rounded-lg border border-slate-200 hover:border-sky-300 transition-colors group"
+                                  >
+                                    <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+                                    <span className="leading-tight flex-1 group-hover:underline">{order.enderecoEntrega}</span>
+                                    <ExternalLink className="w-3.5 h-3.5 text-slate-400 group-hover:text-brand-600 shrink-0 mt-0.5" />
+                                  </a>
+                                ) : (
+                                  <div className="flex items-start gap-1.5 text-xs text-slate-700 mt-1.5 bg-white/80 p-2 rounded-lg border border-slate-200">
+                                    <MapPin className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+                                    <span className="leading-tight">Endereço não informado</span>
+                                  </div>
+                                )}
                               </div>
 
                               {/* Items Checklist Preview */}
@@ -849,11 +1483,16 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
 
                                 {order.enderecoEntrega && (
                                   <a
-                                    href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(order.enderecoEntrega)}`}
+                                    href={buildSingleDeliveryRouteUrl(order)}
                                     target="_blank"
                                     rel="noopener noreferrer"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      handleOpenSingleDeliveryRoute(order);
+                                    }}
                                     className="md:hidden flex-1 min-w-0 h-9 flex items-center justify-center gap-1 px-2 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-[11px] font-semibold rounded-lg transition-colors"
-                                    title="Abrir endereço no Google Maps"
+                                    title={`Ver rota no Google Maps (${destUnit?.nome || 'Unidade'} → ${order.enderecoEntrega})`}
                                   >
                                     <MapPin className="w-3.5 h-3.5 shrink-0" />
                                     <span className="truncate">Mapa</span>
@@ -884,14 +1523,14 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
 
                               <button
                                 type="button"
-                                disabled={isDelivered}
+                                disabled={isLockedStatus}
                                 onClick={() => {
-                                  if (isDelivered) return;
+                                  if (isLockedStatus) return;
                                   const nextStatus: OrderStatus = order.status === 'EM_ROTA' ? 'ENTREGUE' : 'EM_ROTA';
                                   setPendingStatusConfirm({ order, nextStatus });
                                 }}
                                 className={`w-full h-9 flex items-center justify-center gap-1.5 px-3 text-xs font-bold rounded-lg shadow-2xs transition-colors ${
-                                  isDelivered
+                                  isLockedStatus
                                     ? 'bg-red-600 text-white opacity-90 cursor-not-allowed'
                                     : order.status === 'EM_ROTA'
                                     ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
@@ -900,6 +1539,8 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                               >
                                 {isDelivered
                                   ? 'Entregue'
+                                  : isCancelled
+                                  ? 'Cancelado'
                                   : order.status === 'EM_ROTA'
                                   ? 'Concluir Entrega'
                                   : 'Despachar'}
@@ -1016,10 +1657,11 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                         filterTitle="Status"
                         filterValue={statusFilter}
                         filterDefaultValue="SEM_ENTREGUES"
-                        onFilterChange={(v) => setStatusFilter(v as 'SEM_ENTREGUES' | 'SO_ENTREGUES' | 'SEM_FILTRO')}
+                        onFilterChange={(v) => setStatusFilter(v as 'SEM_ENTREGUES' | 'SO_ENTREGUES' | 'SO_CANCELADOS' | 'SEM_FILTRO')}
                         filterOptions={[
                           { value: 'SEM_ENTREGUES', label: 'Sem Entregues' },
                           { value: 'SO_ENTREGUES', label: 'Só Entregues' },
+                          { value: 'SO_CANCELADOS', label: 'Só Cancelados' },
                           { value: 'SEM_FILTRO', label: 'Todas' },
                         ]}
                       />
@@ -1077,14 +1719,21 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                           </tr>
                         )}
                         {subExpanded && sub.items.map(order => {
+                          const destUnit = resolveDestinationUnit(order);
                           const isDelivered = order.status === 'ENTREGUE';
+                          const isCancelled = order.status === 'CANCELADO';
+                          const isLockedStatus = isDelivered || isCancelled;
                           const isSelectedForRoute = selectedDeliveryIds.includes(order.id);
+                          const hasPhone = Boolean(normalizePhoneForWhatsApp(order.clienteTelefone));
+                          const hasAddress = Boolean((order.enderecoEntrega || '').trim());
                           return (
                             <tr
                               key={order.id}
                               className={
                                 isDelivered
                                   ? 'bg-emerald-50/70'
+                                  : isCancelled
+                                  ? 'bg-rose-50/60'
                                   : isSelectedForRoute
                                   ? 'bg-brand-50/40'
                                   : 'hover:bg-slate-50/80'
@@ -1093,25 +1742,81 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                               <td className="py-3 px-3 text-center">
                                 <input
                                   type="checkbox"
-                                  disabled={isDelivered}
-                                  checked={!isDelivered && isSelectedForRoute}
+                                  disabled={isLockedStatus}
+                                  checked={!isLockedStatus && isSelectedForRoute}
                                   onChange={() => toggleRouteDelivery(order.id)}
                                   title={
-                                    isDelivered
-                                      ? 'Pedido já entregue não pode ser selecionado para a rota'
+                                    isLockedStatus
+                                      ? 'Pedido entregue ou cancelado não pode ser selecionado para a rota'
                                       : 'Incluir esta entrega no roteirizador Google Maps'
                                   }
                                   className={`w-3.5 h-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500 ${
-                                    isDelivered ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+                                    isLockedStatus ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
                                   }`}
                                 />
                               </td>
-                              <td className="py-3 px-4 font-mono font-bold text-slate-900">{order.numeroPedido}</td>
-                              <td className="py-3 px-4">
-                                <div className="font-semibold text-slate-900">{order.clienteNome}</div>
-                                <div className="text-[11px] font-mono text-slate-500">{order.clienteTelefone}</div>
+                              <td className="py-3 px-4 font-mono font-bold text-slate-900">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenOrderInPedidos?.(order, true);
+                                  }}
+                                  title={`Editar pedido ${order.numeroPedido}`}
+                                  className="hover:text-brand-700 hover:underline cursor-pointer text-left"
+                                >
+                                  {order.numeroPedido}
+                                </button>
                               </td>
-                              <td className="py-3 px-4 text-slate-600 max-w-xs truncate">{order.enderecoEntrega || '-'}</td>
+                              <td className="py-3 px-4">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenCustomerInClientes?.(order);
+                                  }}
+                                  title={`Editar cliente ${order.clienteNome}`}
+                                  className="font-semibold text-slate-900 hover:text-brand-700 hover:underline cursor-pointer text-left block"
+                                >
+                                  {order.clienteNome}
+                                </button>
+                                {hasPhone ? (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openWhatsAppUrl(order.clienteTelefone);
+                                    }}
+                                    title="Abrir WhatsApp do cliente"
+                                    className="text-[11px] font-mono text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
+                                  >
+                                    {order.clienteTelefone}
+                                  </button>
+                                ) : (
+                                  <div className="text-[11px] font-mono text-slate-500">{order.clienteTelefone}</div>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-slate-600 max-w-xs">
+                                {hasAddress ? (
+                                  <a
+                                    href={buildSingleDeliveryRouteUrl(order)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      handleOpenSingleDeliveryRoute(order);
+                                    }}
+                                    title={`Ver rota no Google Maps: ${destUnit?.nome || 'Unidade'} → ${order.enderecoEntrega}`}
+                                    className="inline-flex items-center gap-1 text-slate-700 hover:text-brand-700 hover:underline max-w-full"
+                                  >
+                                    <span className="truncate">{order.enderecoEntrega}</span>
+                                    <ExternalLink className="w-3 h-3 shrink-0 text-slate-400" />
+                                  </a>
+                                ) : (
+                                  '-'
+                                )}
+                              </td>
                               {!hideEntrega && (
                               <td className="py-3 px-4 font-mono text-slate-700">
                                 {formatDeliveryTimeRange(order.dataHoraEntrega, order.dataHoraEntregaFim, {
@@ -1155,21 +1860,27 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                                     Comprovante
                                   </button>
                                   <button
-                                    disabled={isDelivered}
+                                    disabled={isLockedStatus}
                                     onClick={() => {
-                                      if (isDelivered) return;
+                                      if (isLockedStatus) return;
                                       const nextStatus: OrderStatus = order.status === 'EM_ROTA' ? 'ENTREGUE' : 'EM_ROTA';
                                       setPendingStatusConfirm({ order, nextStatus });
                                     }}
                                     className={`px-2.5 py-1 rounded text-[11px] font-bold ${
-                                      isDelivered
+                                      isLockedStatus
                                         ? 'bg-red-600 text-white cursor-not-allowed'
                                         : order.status === 'EM_ROTA'
                                         ? 'bg-emerald-600 text-white'
                                         : 'bg-brand-600 text-white'
                                     }`}
                                   >
-                                    {isDelivered ? 'Entregue' : order.status === 'EM_ROTA' ? 'Concluir' : 'Despachar'}
+                                    {isDelivered
+                                      ? 'Entregue'
+                                      : isCancelled
+                                      ? 'Cancelado'
+                                      : order.status === 'EM_ROTA'
+                                      ? 'Concluir'
+                                      : 'Despachar'}
                                   </button>
                                 </div>
                               </td>
@@ -1372,7 +2083,7 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
             alignContent: 'start'
           }}
         >
-          {(printMode === 'label' && selectedOrderForPrint ? [selectedOrderForPrint] : pendingDeliveries).map(order => {
+          {(printMode === 'label' && selectedOrderForPrint ? [selectedOrderForPrint] : batchLabelsOrders ?? activeVisibleDeliveries).map(order => {
             const detail = getDeliveryDetail(order);
             const is6181 = labelFormat === '6181';
             const isBW = labelColorMode === 'BW';
@@ -1482,35 +2193,175 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
         </div>
       )}
 
-      {pendingStatusConfirm && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4 print:hidden">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 border border-slate-200 space-y-4">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Confirmar Alteração de Status</h3>
-              <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                Deseja alterar o status do pedido{' '}
-                <strong className="font-mono text-slate-900">{pendingStatusConfirm.order.numeroPedido}</strong> de{' '}
-                <strong>{pendingStatusConfirm.order.status.replace('_', ' ')}</strong> para{' '}
-                <strong>{pendingStatusConfirm.nextStatus.replace('_', ' ')}</strong>?
-              </p>
+      {pendingStatusConfirm && (() => {
+        const requiresPinForDelivered =
+          pendingStatusConfirm.order.status === 'ENTREGUE' &&
+          pendingStatusConfirm.nextStatus !== 'ENTREGUE';
+        const handleConfirmStatusChange = async () => {
+          if (requiresPinForDelivered) {
+            const cleanPin = confirmPin.replace(/\D/g, '');
+            if (cleanPin.length !== 8) {
+              setConfirmPinError('Informe seu PIN numérico de 8 dígitos para alterar um pedido entregue.');
+              return;
+            }
+            if (!onVerifyPin) {
+              setConfirmPinError('Validação de PIN indisponível nesta sessão.');
+              return;
+            }
+            setIsVerifyingPin(true);
+            setConfirmPinError(null);
+            try {
+              const valid = await onVerifyPin(cleanPin);
+              if (!valid) {
+                setConfirmPinError('PIN incorreto. Tente novamente.');
+                setIsVerifyingPin(false);
+                return;
+              }
+            } catch {
+              setConfirmPinError('Erro ao validar PIN. Tente novamente.');
+              setIsVerifyingPin(false);
+              return;
+            }
+            setIsVerifyingPin(false);
+          }
+          onUpdateOrderStatus(pendingStatusConfirm.order.id, pendingStatusConfirm.nextStatus);
+          setPendingStatusConfirm(null);
+        };
+
+        return (
+          <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-[70] p-4 print:hidden">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 border border-slate-200 space-y-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Confirmar Alteração de Status</h3>
+                <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                  Deseja alterar o status do pedido{' '}
+                  <strong className="font-mono text-slate-900">{pendingStatusConfirm.order.numeroPedido}</strong> de{' '}
+                  <strong>{pendingStatusConfirm.order.status.replace('_', ' ')}</strong> para{' '}
+                  <strong>{pendingStatusConfirm.nextStatus.replace('_', ' ')}</strong>?
+                </p>
+              </div>
+
+              {requiresPinForDelivered && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
+                    <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                    <span>Pedido já entregue — informe seu PIN</span>
+                  </div>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={8}
+                    value={confirmPin}
+                    onChange={(e) => {
+                      setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 8));
+                      setConfirmPinError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !isVerifyingPin) {
+                        void handleConfirmStatusChange();
+                      }
+                    }}
+                    placeholder="PIN numérico (8 dígitos)"
+                    aria-label="PIN do operador"
+                    className="w-full h-9 px-3 rounded-lg border border-amber-300 bg-white text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    autoFocus
+                  />
+                  {confirmPinError && (
+                    <p className="text-[11px] font-semibold text-rose-600">{confirmPinError}</p>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={isVerifyingPin}
+                  onClick={() => setPendingStatusConfirm(null)}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={isVerifyingPin}
+                  onClick={() => {
+                    void handleConfirmStatusChange();
+                  }}
+                  className={`px-4 py-1.5 text-xs font-bold text-white rounded-lg cursor-pointer disabled:opacity-50 ${
+                    pendingStatusConfirm.nextStatus === 'CANCELADO'
+                      ? 'bg-rose-600 hover:bg-rose-700'
+                      : 'bg-brand-600 hover:bg-brand-700'
+                  }`}
+                >
+                  {isVerifyingPin ? 'Validando...' : 'Confirmar'}
+                </button>
+              </div>
             </div>
-            <div className="flex items-center justify-end gap-2 pt-2">
+          </div>
+        );
+      })()}
+
+      {isBatchLabelsChoiceOpen && (
+        <div
+          onClick={() => setIsBatchLabelsChoiceOpen(false)}
+          className="fixed inset-0 z-[70] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 print:hidden"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-sm w-full p-5 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                <Tag className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Imprimir Etiquetas em Lote
+                </h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  Formato {labelFormat === '6181' ? '6181 (101,6 × 25,4 mm)' : 'A4361 (63,5 × 46,5 mm)'} •{' '}
+                  {labelColorMode === 'BW' ? 'Preto e Branco' : 'Colorido'}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2">
               <button
                 type="button"
-                onClick={() => setPendingStatusConfirm(null)}
-                className="px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                onClick={() => triggerBatchLabelsPrint(selectedDeliveriesForLabels)}
+                className="w-full px-4 py-2.5 text-left rounded-xl bg-gradient-to-r from-rose-500 to-pink-600 hover:from-rose-600 hover:to-pink-700 text-white shadow-xs transition-all cursor-pointer"
+              >
+                <div className="text-xs font-bold">
+                  Apenas etiquetas selecionadas ({selectedDeliveriesForLabels.length})
+                </div>
+                <div className="text-[11px] text-rose-100 mt-0.5">
+                  Imprime somente as entregas marcadas na seleção atual
+                </div>
+              </button>
+
+              {activeVisibleDeliveries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => triggerBatchLabelsPrint(activeVisibleDeliveries)}
+                  className="w-full px-4 py-2.5 text-left rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 transition-colors cursor-pointer"
+                >
+                  <div className="text-xs font-bold">
+                    Todas as entregas listadas ({activeVisibleDeliveries.length})
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Imprime todas as entregas exibidas no filtro atual
+                  </div>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setIsBatchLabelsChoiceOpen(false)}
+                className="px-3.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
               >
                 Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onUpdateOrderStatus(pendingStatusConfirm.order.id, pendingStatusConfirm.nextStatus);
-                  setPendingStatusConfirm(null);
-                }}
-                className="px-4 py-1.5 text-xs font-bold text-white bg-brand-600 hover:bg-brand-700 rounded-lg cursor-pointer"
-              >
-                Confirmar
               </button>
             </div>
           </div>
@@ -1521,13 +2372,13 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
         isOpen={isReportModalOpen}
         onClose={() => setIsReportModalOpen(false)}
         allDeliveries={deliveryOrders}
-        filteredDeliveries={pendingDeliveries}
+        filteredDeliveries={activeVisibleDeliveries}
         products={products}
         units={units}
         customers={customers}
-        initialDateFilter={dateFilterMode}
-        initialCustomDate={customDate}
-        initialStatusFilter={statusFilter}
+        initialDateFilter={viewMode === 'KANBAN' ? kanbanDateFilterMode : dateFilterMode}
+        initialCustomDate={viewMode === 'KANBAN' ? kanbanCustomDate : customDate}
+        initialStatusFilter={statusFilter === 'SO_CANCELADOS' ? 'SEM_FILTRO' : statusFilter}
         initialGroupBy={groupBy}
         searchTerm={searchTerm}
       />

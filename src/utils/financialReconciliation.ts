@@ -190,6 +190,15 @@ export function isEntryBonificado(
   channels: FinancialPaymentChannel[]
 ): boolean {
   const ch = resolveChannelForEntry(entry, channels);
+  if (ch) return ch.categoria === 'BONIFICADO';
+  return (entry.meioPagamentoNome || '').toLowerCase().includes('bonificad');
+}
+
+export function isEntryInvoiceExempt(
+  entry: OrderFinancialPaymentEntry,
+  channels: FinancialPaymentChannel[]
+): boolean {
+  const ch = resolveChannelForEntry(entry, channels);
   if (ch) return ch.categoria === 'BONIFICADO' || !ch.exigeNfPadrao;
   return (entry.meioPagamentoNome || '').toLowerCase().includes('bonificad');
 }

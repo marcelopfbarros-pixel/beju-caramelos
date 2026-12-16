@@ -199,6 +199,13 @@ export const App: React.FC = () => {
     tab: 'BASE' | 'PROSPECCAO' | 'KANBAN' | 'REGUAS' | 'CHAT' | 'ROI';
     nonce: number;
   } | null>(null);
+  const [requestedCustomerEdit, setRequestedCustomerEdit] = useState<{
+    nome: string;
+    telefone: string;
+    endereco?: string;
+    detalheEntrega?: string;
+    nonce: number;
+  } | null>(null);
   const [pedidosPrefillRequest, setPedidosPrefillRequest] = useState<{
     sourceLeadId: string;
     clienteNome: string;
@@ -3089,6 +3096,23 @@ export const App: React.FC = () => {
     [activeUnitId, allowedUnits.length, allowedOrders, effectiveUserProfile.role, effectiveUserProfile.telasPermitidas]
   );
 
+  const handleOpenCustomerInClientes = useCallback(
+    (order: Order) => {
+      if (!canAccessScreen(effectiveUserProfile.role, 'clientes', effectiveUserProfile.telasPermitidas)) {
+        return;
+      }
+      setRequestedCustomerEdit({
+        nome: order.clienteNome || '',
+        telefone: order.clienteTelefone || '',
+        endereco: order.enderecoEntrega || order.clienteEndereco || '',
+        detalheEntrega: order.detalheEntrega || '',
+        nonce: Date.now(),
+      });
+      setCurrentScreen('clientes');
+    },
+    [effectiveUserProfile.role, effectiveUserProfile.telasPermitidas]
+  );
+
   useEffect(() => {
     const isInWebApp =
       !isCardapioDigitalOpen &&
@@ -3568,6 +3592,9 @@ export const App: React.FC = () => {
               onOpenRouteTool={handleOpenRoteiroTool}
               onUpdateOrderStatus={handleUpdateOrderStatus}
               stock={allowedStock}
+              onOpenOrderInPedidos={handleOpenOrderInPedidos}
+              onOpenCustomerInClientes={handleOpenCustomerInClientes}
+              onVerifyPin={handleVerifyCurrentUserPin}
             />
           )}
 
@@ -3607,6 +3634,8 @@ export const App: React.FC = () => {
               financialChannels={financialChannels}
               requestedTab={clientesTabRequest}
               onConsumeRequestedTab={() => setClientesTabRequest(null)}
+              requestedCustomerEdit={requestedCustomerEdit}
+              onConsumeCustomerEditRequest={() => setRequestedCustomerEdit(null)}
               onSaveCustomer={handleSaveCustomer}
               onDeleteCustomer={handleDeleteCustomer}
               onOpenOrderInPedidos={handleOpenOrderInPedidos}
