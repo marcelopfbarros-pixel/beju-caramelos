@@ -497,7 +497,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Bottom Footer */}
       {!isCollapsed && (
         <div className="shrink-0 px-1.5 py-2 border-t border-slate-100 text-[10px] text-slate-400 font-mono text-center truncate">
-          Beju Caramelos v1.0
+          Beju Caramelos v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'}
         </div>
       )}
     </aside>

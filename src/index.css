@@ -24,6 +24,23 @@
   background: #94a3b8;
 }
 
+/* Dedicated native vertical scrollbar for the RightBar / Ferramentas panel */
+.tools-scrollbar::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.tools-scrollbar::-webkit-scrollbar-track {
+  background: #e2e8f0;
+  border-radius: 4px;
+}
+.tools-scrollbar::-webkit-scrollbar-thumb {
+  background: #475569;
+  border-radius: 4px;
+}
+.tools-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
+
 @media print {
   @page {
     margin: 10mm 10mm 14mm 10mm;
