@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { StoreUnit, UserProfile, ProductionShift } from '../types';
 import { Store, Settings, Download, ChevronDown, Check } from 'lucide-react';
@@ -6,6 +6,27 @@ import { AuthModal } from './AuthModal';
 import { getSeasonalDecoration } from '../utils/seasonalDecoration';
 import { canOpenSettings } from '../utils/permissions';
 import { getUnitColorScheme } from '../utils/unitColors';
+
+function isLocalHostedEnvironment(): boolean {
+  if (typeof window === 'undefined') return true;
+  if (window.location.protocol === 'file:') return true;
+  const host = (window.location.hostname || '').toLowerCase();
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host.endsWith('.local')
+  ) {
+    return true;
+  }
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  return false;
+}
 
 interface HeaderProps {
   units: StoreUnit[];
@@ -204,6 +225,10 @@ export const Header: React.FC<HeaderProps> = ({
     };
   }, [seasonal.blinkEvery10Min, seasonal.id, showSeasonalDecoration]);
 
+  const isLocalEnv = useMemo(() => isLocalHostedEnvironment(), []);
+  const envHostLabel = typeof window !== 'undefined' ? window.location.host : '';
+  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0';
+
   return (
     <>
     <header
@@ -272,8 +297,36 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* Center Controls: N-Stores Delivery Unit Selector */}
-      <div className="flex items-center gap-2 md:gap-3 min-w-0">
+      {/* Center Controls: Environment Stamp + N-Stores Delivery Unit Selector */}
+      <div className="flex items-center gap-1.5 sm:gap-2 md:gap-3 min-w-0">
+        <span
+          className={`inline-flex items-center gap-1 h-6 sm:h-7 px-2 rounded-full border text-[10px] sm:text-[11px] font-mono font-extrabold uppercase tracking-wider shrink-0 select-none shadow-2xs ${
+            isLocalEnv
+              ? 'bg-yellow-600 text-white border-yellow-700'
+              : 'bg-green-600 text-white border-green-700'
+          }`}
+          title={
+            isLocalEnv
+              ? `Ambiente Local • v${appVersion} (${envHostLabel || 'localhost'})`
+              : `Ambiente Deployed • v${appVersion} (${envHostLabel || 'Netlify'})`
+          }
+          aria-label={
+            isLocalEnv
+              ? `Ambiente Local v${appVersion}`
+              : `Ambiente Deployed v${appVersion}`
+          }
+        >
+          <span
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              isLocalEnv ? 'bg-yellow-200' : 'bg-green-200'
+            }`}
+            aria-hidden="true"
+          />
+          <span>{isLocalEnv ? 'Local' : 'Deployed'}</span>
+          <span className="opacity-75 hidden sm:inline">•</span>
+          <span className="opacity-85 hidden sm:inline">v{appVersion}</span>
+        </span>
+
         {/* Dynamic N-Store Dropdown (overflow-safe) */}
         <button
           ref={unitTriggerRef}
@@ -291,7 +344,7 @@ export const Header: React.FC<HeaderProps> = ({
               ? `Unidade de Entrega: ${selectedUnit.nome}`
               : 'Unidade de Entrega: Todas as Unidades'
           }
-          className={`flex items-center gap-1.5 md:gap-2 h-9 bg-white/95 border rounded-lg pl-2 md:pl-2.5 pr-2.5 shadow-xs transition-colors max-w-[205px] sm:max-w-[330px] md:max-w-[380px] min-w-0 ${
+          className={`flex items-center gap-1.5 md:gap-2 h-9 bg-white/95 border rounded-lg pl-2 md:pl-2.5 pr-2.5 shadow-xs transition-colors max-w-[165px] sm:max-w-[330px] md:max-w-[380px] min-w-0 ${
             activeUnits.length > 1 ? 'cursor-pointer' : 'cursor-default'
           } ${
             selectedUnitColors

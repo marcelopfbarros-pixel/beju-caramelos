@@ -73,7 +73,7 @@ import {
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Customer } from '../types';
-import { MapPin, Navigation, Share2, FileDown, FileSpreadsheet, ExternalLink, X, ChevronDown, ChevronUp, Wrench, Search, Loader2, UserCheck, Send, ChefHat, HelpCircle, Store, ShoppingBag, Wallet, Landmark } from 'lucide-react';
+import { MapPin, Navigation, Share2, FileDown, FileSpreadsheet, ExternalLink, X, ChevronDown, ChevronUp, Wrench, Search, Loader2, UserCheck, Send, ChefHat, HelpCircle, Store, ShoppingBag, Wallet, Landmark, Minus, Plus } from 'lucide-react';
 import {
   DEFAULT_FINANCIAL_PAYMENT_CHANNELS,
   computeConciliatedTotals,
@@ -99,8 +99,12 @@ import {
   CepAddressResult
 } from '../services/cepService';
 import {
-  computeFastestDeliveryRoute,
-  OptimizedRouteResult
+  computeMultiDeliveryRoutes,
+  computeRouteSizes,
+  LatLng,
+  OptimizedMultiRouteResult,
+  OptimizedSubRoute,
+  RouteDistributionMode,
 } from '../services/routeOptimizerService';
 import {
   buildOrderPixBrCode,
@@ -689,42 +693,42 @@ export const RightBar: React.FC<RightBarProps> = ({
     <aside
       className={
         isMobileScreen
-          ? 'w-full flex-1 h-full bg-white flex flex-col justify-between overflow-y-auto print:hidden'
+          ? 'w-full flex-1 min-h-0 h-full bg-white flex flex-col overflow-hidden print:hidden'
           : isMobileDrawer
-          ? 'w-full h-full bg-white flex flex-col justify-between overflow-y-auto print:hidden'
-          : 'hidden lg:flex w-72 2xl:w-80 bg-white border-l border-[#e2e8f0] flex-col justify-between shrink-0 h-full overflow-y-auto transition-all duration-200 print:hidden'
+          ? 'w-full min-h-0 h-full bg-white flex flex-col overflow-hidden print:hidden'
+          : 'hidden lg:flex w-72 2xl:w-80 bg-white border-l border-[#e2e8f0] flex-col shrink-0 min-h-0 h-full overflow-hidden transition-all duration-200 print:hidden'
       }
     >
-      <div className="p-3 2xl:p-4 space-y-3.5">
-        {/* Top Header with Tabs: Indicadores | Ferramentas */}
-        <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200">
-          <div className="grid grid-cols-2 flex-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
+      {/* Top Header with Tabs: Indicadores | Ferramentas (pinned at top) */}
+      <div className="shrink-0 px-2.5 2xl:px-4 pt-3 2xl:pt-4 pb-2 border-b border-slate-200 bg-white">
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="grid grid-cols-2 flex-1 min-w-0 bg-slate-100 p-1 rounded-xl border border-slate-200">
             <button
               type="button"
               onClick={() => setActiveTab('INDICADORES')}
-              className={`flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              className={`flex items-center justify-center gap-1 py-1.5 px-1.5 min-w-0 rounded-lg text-[11px] 2xl:text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'INDICADORES'
                   ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-500 hover:text-slate-800'
               }`}
             >
-              <TrendingUp className={`w-3.5 h-3.5 ${activeTab === 'INDICADORES' ? 'text-brand-600' : 'text-slate-400'}`} />
-              <span>Indicadores</span>
+              <TrendingUp className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'INDICADORES' ? 'text-brand-600' : 'text-slate-400'}`} />
+              <span className="truncate">Indicadores</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('FERRAMENTAS')}
-              className={`flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              className={`flex items-center justify-center gap-1 py-1.5 px-1.5 min-w-0 rounded-lg text-[11px] 2xl:text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'FERRAMENTAS'
                   ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-500 hover:text-slate-800'
               }`}
             >
-              <Wrench className={`w-3.5 h-3.5 ${activeTab === 'FERRAMENTAS' ? 'text-brand-600' : 'text-slate-400'}`} />
-              <span>Ferramentas</span>
+              <Wrench className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'FERRAMENTAS' ? 'text-brand-600' : 'text-slate-400'}`} />
+              <span className="truncate">Ferramentas</span>
               {selectedDeliveryIds.length > 0 && (
-                <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[9px] font-mono bg-brand-600 text-white">
+                <span className="shrink-0 px-1 py-0.2 rounded-full text-[9px] font-mono bg-brand-600 text-white">
                   {selectedDeliveryIds.length}
                 </span>
               )}
@@ -749,8 +753,12 @@ export const RightBar: React.FC<RightBarProps> = ({
             </button>
           )}
         </div>
+      </div>
 
-        {/* ABA 1: INDICADORES */}
+      {/* Scrollable Content Area (inset inside RightBar padding so the vertical scrollbar sits directly beside the cards) */}
+      <div className="flex-1 min-h-0 w-full flex flex-col p-2.5 2xl:p-3 overflow-hidden">
+        <div className="flex-1 min-h-0 w-full overflow-y-auto tools-scrollbar pr-1.5 space-y-3.5">
+            {/* ABA 1: INDICADORES */}
         {activeTab === 'INDICADORES' && (
           <div className="space-y-3">
             {/* 1. Card de Metas no TOPO (ADMIN e GERENTE) */}
@@ -2561,6 +2569,7 @@ export const RightBar: React.FC<RightBarProps> = ({
             </div>
           </div>
         )}
+        </div>
       </div>
 
       <ContasReceberReportModal
@@ -3047,10 +3056,16 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
   onToggleExpand
 }) => {
   const [customOriginUnitId, setCustomOriginUnitId] = useState<string>('');
-  const [routeLinkCopied, setRouteLinkCopied] = useState(false);
+  const [copiedRouteKey, setCopiedRouteKey] = useState<string | null>(null);
   const [isMapWindowOpen, setIsMapWindowOpen] = useState(false);
   const [isOptimizingRoute, setIsOptimizingRoute] = useState(false);
-  const [optimizedRoute, setOptimizedRoute] = useState<OptimizedRouteResult | null>(null);
+  const [splitDriver, setSplitDriver] = useState<'SINGLE' | 'ROUTES' | 'STOPS'>('SINGLE');
+  const [desiredRouteCount, setDesiredRouteCount] = useState<number>(1);
+  const [desiredMaxStops, setDesiredMaxStops] = useState<number>(4);
+  const [distributionMode, setDistributionMode] = useState<RouteDistributionMode>('BALANCED');
+  const [activeRouteTab, setActiveRouteTab] = useState<'ALL' | number>('ALL');
+  const [focusedStopId, setFocusedStopId] = useState<string | null>(null);
+  const [multiRoute, setMultiRoute] = useState<OptimizedMultiRouteResult | null>(null);
 
   const pendingDeliveries = useMemo(
     () =>
@@ -3120,36 +3135,67 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
   const formatGeocodableAddress = (rawAddress: string, unit?: StoreUnit, explicitCep?: string): string => {
     const { city, state } = resolveUnitCityState(unit, rawAddress);
     if (!rawAddress || !rawAddress.trim()) {
-      return explicitCep ? `${explicitCep}, ${city}, ${state}, Brasil` : `${city}, ${state}, Brasil`;
+      return explicitCep ? `${explicitCep}, ${city} - ${state}, Brasil` : `${city} - ${state}, Brasil`;
     }
 
     // Replace fictional mock street if still present in localStorage
-    let cleaned = rawAddress.replace(/Rua dos Padeiros,\s*500\s*-\s*Galp[aã]o\s*3/i, 'Av. Marquês de São Vicente, 500');
+    let cleaned = rawAddress
+      .replace(/\u00a0/g, ' ')
+      .replace(/Rua dos Padeiros,\s*500\s*-\s*Galp[aã]o\s*3/i, 'Av. Marquês de São Vicente, 500');
 
-    // Normalize "nº" / "n°" before street numbers and strip inline hyphenated complements
+    // Extract embedded CEP if none explicitly provided
+    const embeddedCepMatch = cleaned.match(/(?:cep[:\s-]*)?(\d{2}\.?\d{3}-?\d{3})/i);
+    const resolvedCep = explicitCep?.trim() || (embeddedCepMatch ? embeddedCepMatch[1].replace(/\./g, '') : '');
+
+    // Strip descriptive prefix before a street keyword (e.g. "Dr. Álvaro Cruz - Rua Prof. Aristides Novis, 474")
+    const prefixStreetMatch = cleaned.match(
+      /^[^,-]{2,45}\s*-\s*((?:rua|r\.?|av\.?|avenida|alameda|al\.?|travessa|tv\.?|largo|praça|praca|pç\.?|ladeira|estrada|rodovia)\b.+)$/i
+    );
+    if (prefixStreetMatch) {
+      cleaned = prefixStreetMatch[1].trim();
+    }
+
+    // Normalize "nº" / "n°" / "n." before street numbers and strip inline complement phrases
     cleaned = cleaned
-      .replace(/\bn[º°]\.?\s*/gi, '')
+      .replace(/(?:cep[:\s-]*)?\d{2}\.?\d{3}-?\d{3}/gi, '')
+      .replace(/\bn[º°o]?\.?\s*(\d)/gi, '$1')
+      .replace(/(\d+)\s*\/\s*\d+\b/g, '$1')
       .replace(
-        /\s*-\s*(loja|sala|apto\.?|apartamento|ap\.?|bloco|bl\.?|galp[aã]o|andar|conjunto|cj\.?|box|quiosque)\s+[a-z0-9-]+\b/gi,
+        /\s*[-–,]?\s*(?:loja|sala|apto?\.?|apartamento|bloco|bl\.?|galp[aã]o|andar|conjunto|cj\.?|box|quiosque|torre)\s*[a-z0-9º°-]*/gi,
         ''
       )
-      .replace(/\s{2,}/g, ' ');
+      .replace(/\b\d{1,2}[º°o]\s*andar\b/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
 
-    // Split by comma and filter out pure internal unit/room/store/building segments
-    const complementRegex =
-      /^\s*(loja|sala|apto\.?|apartamento|ap\.?|bloco|bl\.?|galp[aã]o|andar|conjunto|cj\.?|casa|lote|quadra|box|quiosque|edif[ií]cio|edf\.?|ed\.?|condom[ií]nio|cond\.?|torre)\b/i;
+    const pureComplementRegex =
+      /^\s*(?:loja|sala|apto?\.?|apartamento|bloco|bl\.?|galp[aã]o|andar|conjunto|cj\.?|casa|lote|quadra|box|quiosque|edf\.?|edif[ií]cio|ed\.?|cond\.?|condom[ií]nio|torre|mans[aã]o)\b/i;
 
-    const parts = cleaned
+    const rawParts = cleaned
       .split(',')
-      .map(p => p.trim())
-      .filter(p => p.length > 0 && !complementRegex.test(p));
+      .map(p => p.replace(/^[-–\s]+|[-–\s]+$/g, '').trim())
+      .filter(Boolean);
 
-    const baseAddress = parts.join(', ');
+    const parts = rawParts.filter(p => !pureComplementRegex.test(p));
+    const fallbackParts = parts.length > 0 ? parts : rawParts;
+
+    const baseAddress = fallbackParts.join(', ');
+    if (!baseAddress) {
+      return resolvedCep ? `${resolvedCep}, ${city} - ${state}, Brasil` : `${city} - ${state}, Brasil`;
+    }
+
     const lowerBase = baseAddress.toLowerCase();
-    const cepSuffix = explicitCep?.trim() ? `, ${explicitCep.trim()}` : '';
+    const cepSuffix = resolvedCep ? `, ${resolvedCep}` : '';
+    const hasCity = lowerBase.includes(city.toLowerCase());
+    const hasState =
+      new RegExp(`\\b${state.toLowerCase()}\\b`, 'i').test(lowerBase) ||
+      lowerBase.includes(`- ${state.toLowerCase()}`);
 
-    if (lowerBase.includes(city.toLowerCase())) {
-      return `${baseAddress}, ${state}${cepSuffix}, Brasil`;
+    if (hasCity && hasState) {
+      return `${baseAddress}${cepSuffix}, Brasil`;
+    }
+    if (hasCity) {
+      return `${baseAddress} - ${state}${cepSuffix}, Brasil`;
     }
     return `${baseAddress}, ${city} - ${state}${cepSuffix}, Brasil`;
   };
@@ -3169,21 +3215,97 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
     return `${originUnit.endereco}, ${city} - ${state}${cepLabel}`;
   }, [originUnit]);
 
-  // Automatically compute the fastest driving sequence (TSP / OSRM road duration matrix) whenever origin or selected deliveries change
+  const totalSelectedCount = rawSelectedDeliveries.length;
+  const effectiveRouteCount = useMemo(() => {
+    if (totalSelectedCount <= 1 || splitDriver === 'SINGLE') return 1;
+    if (splitDriver === 'ROUTES') {
+      return Math.max(1, Math.min(totalSelectedCount, desiredRouteCount));
+    }
+    const maxPer = Math.max(1, Math.min(totalSelectedCount, desiredMaxStops));
+    return Math.ceil(totalSelectedCount / maxPer);
+  }, [totalSelectedCount, splitDriver, desiredRouteCount, desiredMaxStops]);
+
+  const effectiveMaxStops = useMemo(() => {
+    if (totalSelectedCount <= 1 || splitDriver === 'SINGLE') {
+      return Math.max(1, totalSelectedCount);
+    }
+    if (splitDriver === 'STOPS') {
+      return Math.max(1, Math.min(totalSelectedCount, desiredMaxStops));
+    }
+    return Math.ceil(totalSelectedCount / effectiveRouteCount);
+  }, [totalSelectedCount, splitDriver, desiredMaxStops, effectiveRouteCount]);
+
+  const plannedSizes = useMemo(
+    () =>
+      computeRouteSizes(
+        totalSelectedCount,
+        effectiveRouteCount,
+        effectiveMaxStops,
+        distributionMode
+      ),
+    [totalSelectedCount, effectiveRouteCount, effectiveMaxStops, distributionMode]
+  );
+
+  const handleChangeRouteCount = (nextK: number) => {
+    const n = Math.max(1, totalSelectedCount);
+    const clampedK = Math.max(1, Math.min(n, Math.round(nextK)));
+    if (clampedK <= 1) {
+      setSplitDriver('SINGLE');
+      setDesiredRouteCount(1);
+      setDesiredMaxStops(n);
+    } else {
+      setSplitDriver('ROUTES');
+      setDesiredRouteCount(clampedK);
+      setDesiredMaxStops(Math.ceil(n / clampedK));
+    }
+    setActiveRouteTab('ALL');
+  };
+
+  const handleChangeMaxStops = (nextM: number) => {
+    const n = Math.max(1, totalSelectedCount);
+    const clampedM = Math.max(1, Math.min(n, Math.round(nextM)));
+    if (clampedM >= n) {
+      setSplitDriver('SINGLE');
+      setDesiredRouteCount(1);
+      setDesiredMaxStops(n);
+    } else {
+      setSplitDriver('STOPS');
+      setDesiredMaxStops(clampedM);
+      setDesiredRouteCount(Math.ceil(n / clampedM));
+    }
+    setActiveRouteTab('ALL');
+  };
+
+  // Automatically compute balanced/maximized closed-loop fastest driving routes (OSRM road duration matrix)
   useEffect(() => {
     let cancelled = false;
     if (rawSelectedDeliveries.length === 0) {
-      setOptimizedRoute(null);
+      setMultiRoute(null);
       setIsOptimizingRoute(false);
       return;
     }
     const { city, state } = resolveUnitCityState(originUnit, originUnit?.endereco || '');
+
     setIsOptimizingRoute(true);
-    computeFastestDeliveryRoute(originUnit, rawSelectedDeliveries, customers, city, state)
+    computeMultiDeliveryRoutes(
+      originUnit,
+      rawSelectedDeliveries,
+      customers,
+      effectiveMaxStops,
+      city,
+      state,
+      {
+        routeCount: effectiveRouteCount,
+        distributionMode,
+      }
+    )
       .then(res => {
         if (!cancelled) {
-          setOptimizedRoute(res);
+          setMultiRoute(res);
           setIsOptimizingRoute(false);
+          if (activeRouteTab !== 'ALL' && activeRouteTab > res.routes.length) {
+            setActiveRouteTab('ALL');
+          }
         }
       })
       .catch(() => {
@@ -3192,19 +3314,50 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [originUnit, rawSelectedDeliveries, customers]);
+  }, [originUnit, rawSelectedDeliveries, customers, effectiveMaxStops, effectiveRouteCount, distributionMode]);
 
-  // Ordered deliveries according to the fastest driving route from the Unidade
-  const selectedDeliveries = useMemo(() => {
-    if (
-      optimizedRoute &&
-      optimizedRoute.stops.length === rawSelectedDeliveries.length &&
-      optimizedRoute.stops.length > 0
-    ) {
-      return optimizedRoute.stops.map(s => s.order);
+  const routes = useMemo<OptimizedSubRoute[]>(() => {
+    if (multiRoute && multiRoute.routes.length > 0) {
+      return multiRoute.routes;
     }
-    return rawSelectedDeliveries;
-  }, [optimizedRoute, rawSelectedDeliveries]);
+    if (rawSelectedDeliveries.length === 0) return [];
+    return [
+      {
+        routeIndex: 1,
+        label: 'Rota 1',
+        color: '#db2777',
+        stops: rawSelectedDeliveries.map((order, idx) => ({
+          order,
+          stopIndex: idx + 1,
+          coords: { lat: -12.9822, lng: -38.4812 },
+          distanceFromPrevKm: 0,
+          durationFromPrevMin: 0,
+          cumulativeDistanceKm: 0,
+          cumulativeDurationMin: 0,
+        })),
+        deliveryDistanceKm: 0,
+        deliveryDurationMin: 0,
+        returnDistanceKm: 0,
+        returnDurationMin: 0,
+        totalDistanceKm: 0,
+        totalDurationMin: 0,
+      },
+    ];
+  }, [multiRoute, rawSelectedDeliveries]);
+
+  const visibleRoutes = useMemo(() => {
+    if (routes.length <= 1 || activeRouteTab === 'ALL') return routes;
+    const found = routes.find(r => r.routeIndex === activeRouteTab);
+    return found ? [found] : routes;
+  }, [routes, activeRouteTab]);
+
+  const focusedSingleRoute = useMemo<OptimizedSubRoute | null>(() => {
+    if (routes.length === 1) return routes[0];
+    if (activeRouteTab !== 'ALL') {
+      return routes.find(r => r.routeIndex === activeRouteTab) || null;
+    }
+    return null;
+  }, [routes, activeRouteTab]);
 
   const getOrderDeliveryDetail = (order: Order): string => {
     if (order.detalheEntrega && order.detalheEntrega.trim().length > 0) {
@@ -3234,18 +3387,30 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
       .replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
       .replace(/%20/g, '+');
 
-  // Build Google Maps Directions URL with origin = Unidade coordinates/address, waypoints (%7C-separated), and destination
-  const buildGoogleMapsRouteUrl = (deliveriesList: Order[]): string => {
+  // Build Google Maps Directions URL (with return-to-origin loop when <= 9 stops)
+  const buildGoogleMapsRouteUrl = (deliveriesList: Order[], includeReturn = true): string => {
     if (deliveriesList.length === 0) {
       return `https://www.google.com/maps/search/?api=1&query=${encodeMapsUrlParam(originAddress)}`;
     }
-    const originParam = optimizedRoute?.originCoords
-      ? `${optimizedRoute.originCoords.lat.toFixed(6)},${optimizedRoute.originCoords.lng.toFixed(6)}`
+    const originParam = multiRoute?.originCoords
+      ? `${multiRoute.originCoords.lat.toFixed(6)},${multiRoute.originCoords.lng.toFixed(6)}`
       : originAddress;
 
-    const addresses = deliveriesList.map(o =>
-      formatGeocodableAddress(o.enderecoEntrega || o.clienteEndereco || '', originUnit)
-    );
+    const addresses = deliveriesList
+      .map(o => formatGeocodableAddress(o.enderecoEntrega || o.clienteEndereco || '', originUnit))
+      .filter(addr => addr.trim().length > 0);
+
+    if (addresses.length === 0) {
+      return `https://www.google.com/maps/search/?api=1&query=${encodeMapsUrlParam(originAddress)}`;
+    }
+
+    if (includeReturn && addresses.length <= 9) {
+      const waypointsParam = `&waypoints=${addresses.map(w => encodeMapsUrlParam(w)).join('%7C')}`;
+      return `https://www.google.com/maps/dir/?api=1&origin=${encodeMapsUrlParam(
+        originParam
+      )}&destination=${encodeMapsUrlParam(originAddress)}${waypointsParam}&travelmode=driving`;
+    }
+
     const destination = addresses[addresses.length - 1];
     const waypoints = addresses.slice(0, -1);
     const waypointsParam =
@@ -3259,120 +3424,259 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
     )}${waypointsParam}&travelmode=driving`;
   };
 
-  const googleMapsRouteUrl = useMemo(
-    () => buildGoogleMapsRouteUrl(selectedDeliveries),
-    [selectedDeliveries, originAddress, originUnit, optimizedRoute]
-  );
-
-  const buildWhatsappRouteMessage = (deliveriesList: Order[] = selectedDeliveries) => {
-    const stopsText = deliveriesList
-      .map((o, idx) => {
+  const buildWhatsappForSubRoute = (route: OptimizedSubRoute, totalRoutes: number) => {
+    const deliveriesList = route.stops.map(s => s.order);
+    const stopsLines = route.stops
+      .map((stop, idx) => {
+        const o = stop.order;
         const detail = getOrderDeliveryDetail(o);
         return `${idx + 1}. *${o.clienteNome}* (${o.clienteTelefone})\n   📌 ${o.enderecoEntrega || '-'}${
           detail !== '-' ? ` | Compl: ${detail}` : ''
         }`;
       })
       .join('\n');
+    const returnLine =
+      route.returnDistanceKm > 0
+        ? `\n🏁 *Retorno (${originUnit?.nome || 'Unidade'}):* +${route.returnDistanceKm} km (~${route.returnDurationMin} min) • Total ida/volta: ~${route.totalDistanceKm} km / ~${route.totalDurationMin} min`
+        : '';
     return formatRouteWhatsAppMessage({
       unitName: originUnit?.nome || 'Unidade',
       originAddress,
       stopsCount: deliveriesList.length,
-      stopsText,
-      routeUrl: buildGoogleMapsRouteUrl(deliveriesList),
+      stopsText: `${stopsLines}${returnLine}`,
+      routeUrl: buildGoogleMapsRouteUrl(deliveriesList, true),
+      routeTitleSuffix: totalRoutes > 1 ? `ROTA ${route.routeIndex} DE ${totalRoutes}` : undefined,
     });
   };
 
-  const handleCopyRouteLink = () => {
-    navigator.clipboard.writeText(googleMapsRouteUrl);
-    setRouteLinkCopied(true);
-    setTimeout(() => setRouteLinkCopied(false), 2000);
+  const buildWhatsappConsolidated = (routesList: OptimizedSubRoute[]) => {
+    if (routesList.length === 1) {
+      return buildWhatsappForSubRoute(routesList[0], 1);
+    }
+    const header = `🚚 *ROTAS DE ENTREGAS (${routesList.length} ROTAS) - BEJU CARAMELOS*\n📍 *Partida/Retorno (${originUnit?.nome || 'Unidade'}):* ${originAddress}`;
+    const body = routesList
+      .map(route => {
+        const deliveriesList = route.stops.map(s => s.order);
+        const stopsText = route.stops
+          .map(
+            (stop, idx) =>
+              `   ${idx + 1}. *${stop.order.clienteNome}* — ${stop.order.enderecoEntrega || '-'}`
+          )
+          .join('\n');
+        return `\n🔹 *${route.label}* (${route.stops.length} entregas • ~${route.totalDistanceKm} km • ~${route.totalDurationMin} min ida/volta)\n${stopsText}\n   🗺️ ${buildGoogleMapsRouteUrl(deliveriesList, true)}`;
+      })
+      .join('\n');
+    return `${header}${body}`;
   };
 
-  const handleShareRouteWhatsapp = () => {
-    const msg = buildWhatsappRouteMessage();
+  const triggerCopyFeedback = (key: string) => {
+    setCopiedRouteKey(key);
+    setTimeout(() => setCopiedRouteKey(prev => (prev === key ? null : prev)), 2000);
+  };
+
+  const handleCopyForTarget = (target: 'ALL' | OptimizedSubRoute) => {
+    if (target !== 'ALL') {
+      const url = buildGoogleMapsRouteUrl(
+        target.stops.map(s => s.order),
+        true
+      );
+      navigator.clipboard.writeText(url);
+      triggerCopyFeedback(`route-${target.routeIndex}`);
+      return;
+    }
+    if (routes.length === 1) {
+      const url = buildGoogleMapsRouteUrl(
+        routes[0].stops.map(s => s.order),
+        true
+      );
+      navigator.clipboard.writeText(url);
+      triggerCopyFeedback('ALL');
+      return;
+    }
+    const allLinks = routes
+      .map(
+        r =>
+          `${r.label} (${r.stops.length} entregas): ${buildGoogleMapsRouteUrl(
+            r.stops.map(s => s.order),
+            true
+          )}`
+      )
+      .join('\n\n');
+    navigator.clipboard.writeText(allLinks);
+    triggerCopyFeedback('ALL');
+  };
+
+  const handleShareWhatsappForTarget = (target: 'ALL' | OptimizedSubRoute) => {
+    const msg =
+      target === 'ALL'
+        ? buildWhatsappConsolidated(routes)
+        : buildWhatsappForSubRoute(target, routes.length);
     navigator.clipboard.writeText(msg);
     openWhatsAppUrl(undefined, msg);
   };
 
-  const handleOpenGoogleMapsPopup = () => {
+  const handleOpenGoogleMapsForRoute = (route: OptimizedSubRoute) => {
+    const url = buildGoogleMapsRouteUrl(
+      route.stops.map(s => s.order),
+      true
+    );
     window.open(
-      googleMapsRouteUrl,
-      'juju_google_maps_route',
+      url,
+      `juju_google_maps_route_${route.routeIndex}`,
       'width=1100,height=800,menubar=no,toolbar=no,location=yes,status=yes,resizable=yes,scrollbars=yes'
     );
   };
 
-  const handleGenerateAndSharePdf = async () => {
-    const deliveriesToExport =
-      selectedDeliveries.length > 0 ? selectedDeliveries : pendingDeliveries;
-    if (deliveriesToExport.length === 0) return;
+  const handleGeneratePdf = async (
+    mode: 'SINGLE_ROUTE' | 'CONSOLIDATED',
+    targetRoute?: OptimizedSubRoute
+  ) => {
+    const targetRoutes: OptimizedSubRoute[] =
+      mode === 'SINGLE_ROUTE' && targetRoute
+        ? [targetRoute]
+        : routes.length > 0
+        ? routes
+        : pendingDeliveries.length > 0
+        ? [
+            {
+              routeIndex: 1,
+              label: 'Rota 1',
+              color: '#db2777',
+              stops: pendingDeliveries.map((order, idx) => ({
+                order,
+                stopIndex: idx + 1,
+                coords: { lat: -12.9822, lng: -38.4812 },
+                distanceFromPrevKm: 0,
+                durationFromPrevMin: 0,
+                cumulativeDistanceKm: 0,
+                cumulativeDurationMin: 0,
+              })),
+              deliveryDistanceKm: 0,
+              deliveryDurationMin: 0,
+              returnDistanceKm: 0,
+              returnDurationMin: 0,
+              totalDistanceKm: 0,
+              totalDurationMin: 0,
+            },
+          ]
+        : [];
+
+    if (targetRoutes.length === 0) return;
 
     const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const isSingle = targetRoutes.length === 1;
+    const totalStopsCount = targetRoutes.reduce((sum, r) => sum + r.stops.length, 0);
 
     doc.setFontSize(14);
     doc.setFont('helvetica', 'bold');
-    doc.text('ROMANEIO E ROTA DE ENTREGAS - BEJU CARAMELOS', 14, 14);
+    doc.text(
+      isSingle && routes.length > 1
+        ? `ROMANEIO ${targetRoutes[0].label.toUpperCase()} DE ${routes.length} - BEJU CARAMELOS`
+        : 'ROMANEIO E ROTA DE ENTREGAS - BEJU CARAMELOS',
+      14,
+      14
+    );
 
     doc.setFontSize(9);
     doc.setFont('helvetica', 'normal');
     doc.text(
-      `Ponto de Partida (${originUnit?.nome || 'Unidade'}): ${originAddress}`,
+      `Partida/Retorno (${originUnit?.nome || 'Unidade'}): ${originAddress}`,
       14,
       20
     );
     doc.text(
-      `Gerado em: ${new Date().toLocaleString('pt-BR')} | Total de Entregas: ${deliveriesToExport.length}`,
+      `Gerado em: ${new Date().toLocaleString('pt-BR')} | ${
+        isSingle
+          ? `Entregas: ${totalStopsCount}${
+              targetRoutes[0].totalDistanceKm > 0
+                ? ` | Ida/Volta: ~${targetRoutes[0].totalDistanceKm} km (~${targetRoutes[0].totalDurationMin} min)`
+                : ''
+            }`
+          : `Total: ${targetRoutes.length} rotas | ${totalStopsCount} entregas | ~${multiRoute?.totalDistanceKm || 0} km (~${multiRoute?.totalDurationMin || 0} min)`
+      }`,
       14,
       25
     );
 
-    const tableRows = deliveriesToExport.map((order, idx) => [
-      `${idx + 1} (${order.numeroPedido})`,
-      order.clienteNome,
-      order.clienteTelefone,
-      order.enderecoEntrega || '-',
-      getOrderProductsSummary(order),
-      getOrderDeliveryDetail(order)
-    ]);
-
-    autoTable(doc, {
-      startY: 30,
-      head: [
-        [
-          '# / Pedido',
-          'Cliente',
-          'Telefone',
-          'Endereço',
-          'Produtos',
-          'Detalhe do Endereço'
-        ]
-      ],
-      body: tableRows,
-      styles: {
-        fontSize: 8.5,
-        cellPadding: 2.5,
-        overflow: 'linebreak'
-      },
-      headStyles: {
-        fillColor: [219, 39, 119],
-        textColor: [255, 255, 255],
-        fontStyle: 'bold'
-      },
-      columnStyles: {
-        0: { cellWidth: 24 },
-        1: { cellWidth: 42 },
-        2: { cellWidth: 32 },
-        3: { cellWidth: 72 },
-        4: { cellWidth: 55 },
-        5: { cellWidth: 44 }
+    let cursorY = 30;
+    targetRoutes.forEach((route, rIdx) => {
+      if (rIdx > 0) {
+        const lastFinalY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY;
+        cursorY = (lastFinalY ?? cursorY) + 10;
+        if (cursorY > 165) {
+          doc.addPage();
+          cursorY = 16;
+        }
       }
+
+      if (!isSingle) {
+        doc.setFontSize(10.5);
+        doc.setFont('helvetica', 'bold');
+        doc.text(
+          `${route.label} (${route.stops.length} entregas • ~${route.totalDistanceKm} km • ~${route.totalDurationMin} min ida/volta)`,
+          14,
+          cursorY
+        );
+        cursorY += 3;
+      }
+
+      const tableRows = route.stops.map((stop, idx) => [
+        `${idx + 1} (${stop.order.numeroPedido})`,
+        stop.order.clienteNome,
+        stop.order.clienteTelefone,
+        stop.order.enderecoEntrega || '-',
+        getOrderProductsSummary(stop.order),
+        getOrderDeliveryDetail(stop.order),
+      ]);
+
+      autoTable(doc, {
+        startY: cursorY,
+        head: [
+          [
+            '# / Pedido',
+            'Cliente',
+            'Telefone',
+            'Endereço',
+            'Produtos',
+            'Detalhe do Endereço',
+          ],
+        ],
+        body: tableRows,
+        styles: {
+          fontSize: 8.5,
+          cellPadding: 2.5,
+          overflow: 'linebreak',
+        },
+        headStyles: {
+          fillColor: [219, 39, 119],
+          textColor: [255, 255, 255],
+          fontStyle: 'bold',
+        },
+        columnStyles: {
+          0: { cellWidth: 24 },
+          1: { cellWidth: 42 },
+          2: { cellWidth: 32 },
+          3: { cellWidth: 72 },
+          4: { cellWidth: 55 },
+          5: { cellWidth: 44 },
+        },
+      });
     });
 
-    const fileName = `romaneio-entregas-${new Date().toISOString().slice(0, 10)}.pdf`;
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const fileName =
+      isSingle && routes.length > 1
+        ? `romaneio-rota-${targetRoutes[0].routeIndex}-${dateTag}.pdf`
+        : !isSingle
+        ? `romaneio-entregas-${targetRoutes.length}-rotas-${dateTag}.pdf`
+        : `romaneio-entregas-${dateTag}.pdf`;
     doc.save(fileName);
 
     const pdfBlob = doc.output('blob');
     const pdfFile = new File([pdfBlob], fileName, { type: 'application/pdf' });
+    const shareText = isSingle
+      ? buildWhatsappForSubRoute(targetRoutes[0], routes.length)
+      : buildWhatsappConsolidated(targetRoutes);
 
     const nav = navigator as Navigator & {
       canShare?: (data?: ShareData) => boolean;
@@ -3383,8 +3687,8 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
         if (nav.canShare({ files: [pdfFile] })) {
           await nav.share({
             title: 'Romaneio de Entregas - Beju Caramelos',
-            text: buildWhatsappRouteMessage(deliveriesToExport),
-            files: [pdfFile]
+            text: shareText,
+            files: [pdfFile],
           });
           return;
         }
@@ -3393,7 +3697,7 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
       }
     }
 
-    const msg = `${buildWhatsappRouteMessage(deliveriesToExport)}\n\n📄 *O PDF com a tabela de entregas (${fileName}) foi baixado para envio ao entregador!*`;
+    const msg = `${shareText}\n\n📄 *O PDF com a tabela de entregas (${fileName}) foi baixado para envio ao entregador!*`;
     openWhatsAppUrl(undefined, msg);
   };
 
@@ -3410,7 +3714,7 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
         </div>
         <div className="flex items-center gap-1.5">
           <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 border border-brand-200">
-            {selectedDeliveries.length} selecionada(s)
+            {rawSelectedDeliveries.length} selecionada(s)
           </span>
           {isExpanded ? (
             <ChevronUp className="w-4 h-4 text-slate-500" />
@@ -3423,31 +3727,163 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
       {isExpanded && (
         <div className="p-3 border-t border-[#e2e8f0] space-y-2.5">
           {/* Unidade Starting Point Selector */}
-      <div className="bg-slate-50 border border-slate-200 rounded-lg p-2 space-y-1">
+      <div className="bg-white border border-slate-200 rounded-lg p-2 space-y-1">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[10px] font-mono font-bold uppercase text-slate-500">
-            Partida (Unidade):
+          <span className="text-[10px] font-mono font-bold uppercase text-slate-500 shrink-0">
+            Partida / Retorno
           </span>
-          <select
-            value={originUnit?.id || ''}
-            onChange={e => setCustomOriginUnitId(e.target.value)}
-            className="text-[11px] font-semibold text-slate-800 bg-white border border-slate-200 rounded px-1.5 py-0.5 focus:outline-none focus:border-brand-500"
-          >
-            {units.map(u => (
-              <option key={u.id} value={u.id}>
-                {u.nome}
-              </option>
-            ))}
-          </select>
+          <div className="relative h-8 bg-slate-50 border border-slate-200 rounded-md pr-6 flex items-center min-w-0 max-w-[155px]">
+            <select
+              value={originUnit?.id || ''}
+              onChange={e => setCustomOriginUnitId(e.target.value)}
+              aria-label="Unidade de partida e retorno"
+              className="appearance-none bg-transparent w-full h-full pl-2 pr-4 -mr-4 text-[11px] font-bold text-slate-800 focus:outline-none cursor-pointer truncate"
+            >
+              {units.map(u => (
+                <option key={u.id} value={u.id}>
+                  {u.nome}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3 h-3 text-slate-400 pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2" />
+          </div>
         </div>
-        <div className="flex items-start gap-1 text-[10px] text-slate-600 leading-tight">
+        <div className="flex items-start gap-1 text-[10px] text-slate-500 leading-tight" title={originAddress}>
           <MapPin className="w-3 h-3 text-brand-600 shrink-0 mt-0.5" />
-          <span>{originAddress}</span>
+          <span className="truncate">{originAddress}</span>
         </div>
       </div>
 
+      {/* Divisão das Rotas (Rotas + Máx./Rota + Distribuição) */}
+      {totalSelectedCount >= 2 && (
+        <div className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[10px] font-mono font-bold uppercase text-slate-500">
+              Divisão das Rotas
+            </span>
+            <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 truncate">
+              {plannedSizes.length <= 1
+                ? `1 rota (${totalSelectedCount})`
+                : `${plannedSizes.length} rotas: ${plannedSizes.join(' + ')}`}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            {/* Quantidade de Rotas */}
+            <div className="space-y-1">
+              <span className="text-[10px] font-semibold text-slate-600 block">
+                Rotas
+              </span>
+              <div className="flex items-center justify-between h-9 bg-slate-50 border border-slate-200 rounded-lg px-1">
+                <button
+                  type="button"
+                  disabled={effectiveRouteCount <= 1}
+                  onClick={() => handleChangeRouteCount(effectiveRouteCount - 1)}
+                  title="Diminuir quantidade de rotas"
+                  aria-label="Diminuir quantidade de rotas"
+                  className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 hover:bg-white hover:shadow-2xs disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <span className="text-xs font-mono font-bold text-slate-900 select-none">
+                  {effectiveRouteCount}
+                </span>
+                <button
+                  type="button"
+                  disabled={effectiveRouteCount >= totalSelectedCount}
+                  onClick={() => handleChangeRouteCount(effectiveRouteCount + 1)}
+                  title="Aumentar quantidade de rotas"
+                  aria-label="Aumentar quantidade de rotas"
+                  className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 hover:bg-white hover:shadow-2xs disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Quantidade de Entregas por Rota */}
+            <div className="space-y-1">
+              <span className="text-[10px] font-semibold text-slate-600 block">
+                Máx. / Rota
+              </span>
+              <div className="flex items-center justify-between h-9 bg-slate-50 border border-slate-200 rounded-lg px-1">
+                <button
+                  type="button"
+                  disabled={effectiveMaxStops <= 1}
+                  onClick={() => handleChangeMaxStops(effectiveMaxStops - 1)}
+                  title="Diminuir entregas por rota"
+                  aria-label="Diminuir entregas por rota"
+                  className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 hover:bg-white hover:shadow-2xs disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <span className="text-xs font-mono font-bold text-slate-900 select-none">
+                  {effectiveMaxStops}
+                </span>
+                <button
+                  type="button"
+                  disabled={effectiveMaxStops >= totalSelectedCount}
+                  onClick={() => handleChangeMaxStops(effectiveMaxStops + 1)}
+                  title="Aumentar entregas por rota"
+                  aria-label="Aumentar entregas por rota"
+                  className="w-7 h-7 rounded-md flex items-center justify-center text-slate-700 hover:bg-white hover:shadow-2xs disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Modo de Distribuição: Balanceada vs Maximizada */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold text-slate-600">
+                Distribuição
+              </span>
+              {effectiveRouteCount <= 1 && (
+                <span className="text-[9.5px] text-slate-400">
+                  Ativo ao dividir em 2+ rotas
+                </span>
+              )}
+            </div>
+            <div
+              className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100 border border-slate-200"
+              role="group"
+              aria-label="Modo de distribuição das entregas nas rotas"
+            >
+              <button
+                type="button"
+                onClick={() => setDistributionMode('BALANCED')}
+                title="Distribui de forma equilibrada entre as rotas (ex.: 4 + 3 + 3)"
+                aria-pressed={distributionMode === 'BALANCED'}
+                className={`h-7 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                  distributionMode === 'BALANCED'
+                    ? 'bg-emerald-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Balanceada
+              </button>
+              <button
+                type="button"
+                onClick={() => setDistributionMode('MAXIMIZED')}
+                title="Preenche as primeiras rotas até o máximo antes da última (ex.: 4 + 4 + 2)"
+                aria-pressed={distributionMode === 'MAXIMIZED'}
+                className={`h-7 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                  distributionMode === 'MAXIMIZED'
+                    ? 'bg-brand-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Maximizada
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Selected Deliveries List or Quick Selection */}
-      {selectedDeliveries.length === 0 ? (
+      {rawSelectedDeliveries.length === 0 ? (
         <div className="bg-slate-50 border border-dashed border-slate-300 rounded-lg p-2.5 text-center space-y-2">
           <p className="text-[11px] text-slate-500 leading-snug">
             Selecione as entregas com status <strong>Pronto</strong> na tela <strong>Entregas</strong> ou abaixo para traçar a rota mais rápida.
@@ -3457,16 +3893,27 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeSelectedDeliveryIds(pendingDeliveries.map(o => o.id))}
-                className="px-2.5 py-1 bg-brand-600 hover:bg-brand-700 text-white rounded-md text-[11px] font-bold transition-colors"
+                className="px-2.5 py-1 bg-brand-600 hover:bg-brand-700 text-white rounded-md text-[11px] font-bold transition-colors cursor-pointer"
               >
                 Selecionar Prontas ({pendingDeliveries.length})
+              </button>
+            )}
+            {pendingDeliveries.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleGeneratePdf('CONSOLIDATED')}
+                title="Baixar PDF das entregas prontas"
+                aria-label="Baixar PDF das entregas prontas"
+                className="p-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-md transition-colors cursor-pointer shrink-0"
+              >
+                <FileDown className="w-3.5 h-3.5" />
               </button>
             )}
             {onNavigate && (
               <button
                 type="button"
                 onClick={() => onNavigate('entregas')}
-                className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-md text-[11px] font-semibold transition-colors"
+                className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-md text-[11px] font-semibold transition-colors cursor-pointer"
               >
                 Abrir Entregas
               </button>
@@ -3477,7 +3924,9 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono">
             <span>
-              SEQUÊNCIA MAIS RÁPIDA ({selectedDeliveries.length})
+              {routes.length > 1
+                ? `${routes.length} ROTAS OTIMIZADAS (${rawSelectedDeliveries.length})`
+                : `SEQUÊNCIA MAIS RÁPIDA (${rawSelectedDeliveries.length})`}
             </span>
             {onChangeSelectedDeliveryIds && (
               <button
@@ -3489,122 +3938,286 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
               </button>
             )}
           </div>
-          {isOptimizingRoute ? (
+
+          {routes.length > 1 && (
+            <div className="flex flex-wrap gap-1">
+              <button
+                type="button"
+                onClick={() => setActiveRouteTab('ALL')}
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition-colors cursor-pointer ${
+                  activeRouteTab === 'ALL'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                Todas ({routes.length})
+              </button>
+              {routes.map(r => (
+                <button
+                  key={r.routeIndex}
+                  type="button"
+                  onClick={() => setActiveRouteTab(r.routeIndex)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border transition-colors cursor-pointer ${
+                    activeRouteTab === r.routeIndex
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: r.color }}
+                  />
+                  <span>
+                    {r.label} ({r.stops.length})
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {isOptimizingRoute && (
             <div className="flex items-center gap-1.5 text-[10px] font-mono text-brand-700 bg-brand-50 border border-brand-200 rounded px-2 py-1">
               <Loader2 className="w-3 h-3 animate-spin" />
-              <span>Calculando rota mais rápida...</span>
+              <span>Calculando rota(s) mais rápida(s)...</span>
             </div>
-          ) : optimizedRoute && optimizedRoute.stops.length > 0 ? (
-            <div className="flex items-center justify-between text-[10px] font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2 py-1">
-              <span>Rota Otimizada (Menor Tempo)</span>
-              <span className="font-bold">
-                ~{optimizedRoute.totalDistanceKm} km • ~{optimizedRoute.totalDurationMin} min
-              </span>
-            </div>
-          ) : null}
-          <div className="max-h-32 overflow-y-auto space-y-1 pr-0.5">
-            {selectedDeliveries.map((order, idx) => {
-              const stopMeta = optimizedRoute?.stops[idx];
-              return (
-                <div
-                  key={order.id}
-                  className="flex items-center justify-between gap-1.5 bg-slate-50 border border-slate-200 rounded px-2 py-1 text-[11px]"
-                >
-                  <div className="truncate">
-                    <span className="font-mono font-bold text-brand-700 mr-1">{idx + 1}.</span>
-                    <span className="font-semibold text-slate-800">{order.clienteNome}</span>
-                    {stopMeta && (
-                      <span className="ml-1 text-[9px] font-mono text-emerald-700 bg-emerald-50 px-1 py-0.2 rounded border border-emerald-200">
-                        +{stopMeta.distanceFromPrevKm}km (~{stopMeta.durationFromPrevMin}m)
+          )}
+
+          {routes.length > 0 && (() => {
+            const isAllRoutesMode = routes.length > 1 && activeRouteTab === 'ALL';
+            const activeRoute = focusedSingleRoute || routes[0];
+            const isRouteCopied = isAllRoutesMode
+              ? copiedRouteKey === 'ALL'
+              : copiedRouteKey === `route-${activeRoute.routeIndex}`;
+
+            return (
+              <div className="rounded-lg border border-slate-200 bg-white/90 p-2 space-y-2">
+                <div className="pb-1.5 border-b border-slate-100 space-y-1.5">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {isAllRoutesMode ? (
+                        <div className="flex items-center -space-x-1 shrink-0">
+                          {routes.slice(0, 4).map(r => (
+                            <span
+                              key={r.routeIndex}
+                              className="w-2.5 h-2.5 rounded-full border border-white shrink-0"
+                              style={{ backgroundColor: r.color }}
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: activeRoute.color }}
+                        />
+                      )}
+                      <span className="text-[11px] font-bold text-slate-900 truncate">
+                        {isAllRoutesMode
+                          ? `Todas (${routes.length} rotas • ${rawSelectedDeliveries.length})`
+                          : `${routes.length > 1 ? activeRoute.label : 'Rota Única'} (${activeRoute.stops.length})`}
                       </span>
-                    )}
-                    <span className="text-[10px] text-slate-500 block truncate">
-                      {order.enderecoEntrega || '-'}
-                    </span>
+                    </div>
+                    {isAllRoutesMode ? (
+                      multiRoute && multiRoute.totalDistanceKm > 0 ? (
+                        <span className="text-[10px] font-mono font-semibold text-slate-600 shrink-0">
+                          ~{multiRoute.totalDistanceKm} km • ~{multiRoute.totalDurationMin} min
+                        </span>
+                      ) : null
+                    ) : activeRoute.totalDistanceKm > 0 ? (
+                      <span className="text-[10px] font-mono font-semibold text-slate-600 shrink-0">
+                        ~{activeRoute.totalDistanceKm} km • ~{activeRoute.totalDurationMin} min
+                      </span>
+                    ) : null}
                   </div>
-                  {onChangeSelectedDeliveryIds && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onChangeSelectedDeliveryIds(
-                          selectedDeliveryIds.filter(id => id !== order.id)
-                        )
-                      }
-                      className="text-slate-400 hover:text-red-600 p-0.5 shrink-0"
-                      title="Remover da rota"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
+
+                  {isAllRoutesMode ? (
+                    <div className="grid grid-cols-4 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveRouteTab('ALL');
+                          setIsMapWindowOpen(true);
+                        }}
+                        title="Ver mapa com todas as rotas"
+                        aria-label="Ver mapa com todas as rotas"
+                        className="h-7 rounded-md flex items-center justify-center bg-brand-600 hover:bg-brand-700 text-white transition-colors cursor-pointer"
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleShareWhatsappForTarget('ALL')}
+                        title="Enviar todas as rotas no WhatsApp"
+                        aria-label="Enviar todas as rotas no WhatsApp"
+                        className="h-7 rounded-md flex items-center justify-center bg-emerald-600 hover:bg-emerald-700 text-white transition-colors cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyForTarget('ALL')}
+                        title="Copiar links de todas as rotas"
+                        aria-label="Copiar links de todas as rotas"
+                        className={`h-7 rounded-md flex items-center justify-center border transition-colors cursor-pointer ${
+                          isRouteCopied
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                            : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+                        }`}
+                      >
+                        {isRouteCopied ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleGeneratePdf('CONSOLIDATED')}
+                        title="Baixar PDF consolidado de todas as rotas"
+                        aria-label="Baixar PDF consolidado de todas as rotas"
+                        className="h-7 rounded-md flex items-center justify-center bg-slate-900 hover:bg-slate-800 text-white transition-colors cursor-pointer"
+                      >
+                        <FileDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-5 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setIsMapWindowOpen(true)}
+                        title={`Ver ${activeRoute.label} no mapa`}
+                        aria-label={`Ver ${activeRoute.label} no mapa`}
+                        className="h-7 rounded-md flex items-center justify-center bg-brand-600 hover:bg-brand-700 text-white transition-colors cursor-pointer"
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenGoogleMapsForRoute(activeRoute)}
+                        title={`Abrir ${activeRoute.label} no Google Maps`}
+                        aria-label={`Abrir ${activeRoute.label} no Google Maps`}
+                        className="h-7 rounded-md flex items-center justify-center bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 transition-colors cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleShareWhatsappForTarget(activeRoute)}
+                        title={`Enviar ${activeRoute.label} no WhatsApp`}
+                        aria-label={`Enviar ${activeRoute.label} no WhatsApp`}
+                        className="h-7 rounded-md flex items-center justify-center bg-emerald-600 hover:bg-emerald-700 text-white transition-colors cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyForTarget(activeRoute)}
+                        title={`Copiar link ${activeRoute.label}`}
+                        aria-label={`Copiar link ${activeRoute.label}`}
+                        className={`h-7 rounded-md flex items-center justify-center border transition-colors cursor-pointer ${
+                          isRouteCopied
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                            : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+                        }`}
+                      >
+                        {isRouteCopied ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleGeneratePdf('SINGLE_ROUTE', activeRoute)}
+                        title={`Baixar PDF ${activeRoute.label}`}
+                        aria-label={`Baixar PDF ${activeRoute.label}`}
+                        className="h-7 rounded-md flex items-center justify-center bg-slate-900 hover:bg-slate-800 text-white transition-colors cursor-pointer"
+                      >
+                        <FileDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   )}
                 </div>
-              );
-            })}
-          </div>
+
+                <div className="space-y-2">
+                  {visibleRoutes.map(route => (
+                    <div key={route.routeIndex} className="space-y-1">
+                      {isAllRoutesMode && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveRouteTab(route.routeIndex)}
+                          title={`Focar ${route.label}`}
+                          className="w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded-md bg-slate-100/80 hover:bg-slate-200/70 transition-colors cursor-pointer text-left"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: route.color }}
+                            />
+                            <span className="text-[10.5px] font-bold text-slate-800 truncate">
+                              {route.label} ({route.stops.length})
+                            </span>
+                          </div>
+                          {route.totalDistanceKm > 0 && (
+                            <span className="text-[9.5px] font-mono text-slate-500 shrink-0">
+                              ~{route.totalDistanceKm} km • ~{route.totalDurationMin} min
+                            </span>
+                          )}
+                        </button>
+                      )}
+
+                  {route.stops.map((stop, idx) => (
+                    <div
+                      key={stop.order.id}
+                      className="flex items-center justify-between gap-1.5 bg-slate-50 border border-slate-200 rounded px-2 py-1 text-[11px]"
+                    >
+                      <div className="truncate">
+                        <span
+                          className="font-mono font-bold mr-1"
+                          style={{ color: route.color }}
+                        >
+                          {idx + 1}.
+                        </span>
+                        <span className="font-semibold text-slate-800">{stop.order.clienteNome}</span>
+                        {stop.durationFromPrevMin > 0 && (
+                          <span className="ml-1 text-[9px] font-mono text-emerald-700 bg-emerald-50 px-1 py-0.2 rounded border border-emerald-200">
+                            +{stop.distanceFromPrevKm}km (~{stop.durationFromPrevMin}m)
+                          </span>
+                        )}
+                        <span className="text-[10px] text-slate-500 block truncate">
+                          {stop.order.enderecoEntrega || '-'}
+                        </span>
+                      </div>
+                      {onChangeSelectedDeliveryIds && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onChangeSelectedDeliveryIds(
+                              selectedDeliveryIds.filter(id => id !== stop.order.id)
+                            )
+                          }
+                          className="text-slate-400 hover:text-red-600 p-0.5 shrink-0"
+                          title="Remover da rota"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+
+                      {route.returnDistanceKm > 0 && (
+                        <div className="text-[9.5px] font-mono text-slate-500 bg-slate-100/80 rounded px-2 py-0.5 flex items-center justify-between">
+                          <span>🏁 Retorno à unidade</span>
+                          <span>+{route.returnDistanceKm}km (~{route.returnDurationMin}m)</span>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
-
-      {/* Action Buttons */}
-      <div className="space-y-1.5">
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            disabled={selectedDeliveries.length === 0}
-            onClick={() => setIsMapWindowOpen(true)}
-            className="flex items-center justify-center gap-1.5 py-2 px-2.5 bg-brand-600 hover:bg-brand-700 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-[11px] rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed"
-            title="Abrir janela com visualização da rota no Google Maps"
-          >
-            <MapPin className="w-3.5 h-3.5 shrink-0" />
-            <span>Ver Mapa da Rota</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={selectedDeliveries.length === 0}
-            onClick={handleShareRouteWhatsapp}
-            className="flex items-center justify-center gap-1.5 py-2 px-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-[11px] rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed"
-            title="Compartilhar link da rota mais rápida via WhatsApp"
-          >
-            <Share2 className="w-3.5 h-3.5 shrink-0" />
-            <span>Link via WhatsApp</span>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            disabled={selectedDeliveries.length === 0}
-            onClick={handleCopyRouteLink}
-            className={`flex items-center justify-center gap-1.5 py-1.5 px-2.5 font-semibold text-[11px] rounded-lg border transition-colors cursor-pointer disabled:cursor-not-allowed ${
-              routeLinkCopied
-                ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
-                : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700 disabled:bg-slate-100 disabled:text-slate-400'
-            }`}
-          >
-            {routeLinkCopied ? (
-              <>
-                <Check className="w-3.5 h-3.5" />
-                <span>Link Copiado!</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-3.5 h-3.5" />
-                <span>Copiar Link Maps</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            disabled={selectedDeliveries.length === 0 && pendingDeliveries.length === 0}
-            onClick={handleGenerateAndSharePdf}
-            className="flex items-center justify-center gap-1.5 py-1.5 px-2.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-[11px] rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed"
-            title="Gerar PDF com tabela de entregas (Cliente, telefone, endereço, produtos e detalhe) para enviar no WhatsApp"
-          >
-            <FileDown className="w-3.5 h-3.5 shrink-0" />
-            <span>PDF Entregas (WA)</span>
-          </button>
-        </div>
-      </div>
         </div>
       )}
 
@@ -3612,35 +4225,103 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
       {isMapWindowOpen &&
         createPortal(
           <div className="fixed inset-0 z-[100] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-5xl overflow-hidden flex flex-col max-h-[92dvh]">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-5xl overflow-hidden flex flex-col lg:h-[88dvh] max-h-[92dvh]">
               <div className="px-3.5 sm:px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50 shrink-0">
                 <div className="min-w-0">
                   <h3 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5 truncate">
                     <Navigation className="w-4 h-4 text-brand-600 shrink-0" />
-                    <span className="truncate">Rota Mais Rápida (Carro) — Partida: {originUnit?.nome}</span>
+                    <span className="truncate">
+                      {routes.length > 1
+                        ? `Rotas Mais Rápidas (${routes.length} rotas) — ${originUnit?.nome}`
+                        : `Rota Mais Rápida (Carro) — Partida: ${originUnit?.nome}`}
+                    </span>
                   </h3>
                   <p className="text-[11px] text-slate-500 font-mono truncate">
-                    {selectedDeliveries.length} parada(s)
-                    {optimizedRoute ? ` • ~${optimizedRoute.totalDistanceKm} km • ~${optimizedRoute.totalDurationMin} min` : ''}
+                    {focusedSingleRoute
+                      ? `${focusedSingleRoute.label}: ${focusedSingleRoute.stops.length} parada(s) • ~${focusedSingleRoute.totalDistanceKm} km • ~${focusedSingleRoute.totalDurationMin} min (ida/volta)`
+                      : `${rawSelectedDeliveries.length} parada(s)${
+                          multiRoute
+                            ? ` • ~${multiRoute.totalDistanceKm} km • ~${multiRoute.totalDurationMin} min (ida/volta)`
+                            : ''
+                        }`}
                   </p>
                 </div>
+
+                {routes.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setActiveRouteTab('ALL')}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                        activeRouteTab === 'ALL'
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      Todas ({routes.length})
+                    </button>
+                    {routes.map(r => (
+                      <button
+                        key={r.routeIndex}
+                        type="button"
+                        onClick={() => setActiveRouteTab(r.routeIndex)}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                          activeRouteTab === r.routeIndex
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: r.color }}
+                        />
+                        <span>{r.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <div className="flex items-center gap-1.5 ml-auto">
+                  {focusedSingleRoute && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenGoogleMapsForRoute(focusedSingleRoute)}
+                      className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      <span>Abrir no Google Maps</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={handleOpenGoogleMapsPopup}
-                    className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                    <span>Abrir no Google Maps</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleShareRouteWhatsapp}
+                    onClick={() =>
+                      handleShareWhatsappForTarget(focusedSingleRoute ? focusedSingleRoute : 'ALL')
+                    }
                     className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer"
                   >
                     <Share2 className="w-3.5 h-3.5 shrink-0" />
-                    <span className="hidden sm:inline">Compartilhar no WhatsApp</span>
+                    <span className="hidden sm:inline">
+                      {focusedSingleRoute && routes.length > 1
+                        ? `WhatsApp (${focusedSingleRoute.label})`
+                        : 'Compartilhar no WhatsApp'}
+                    </span>
                     <span className="sm:hidden">WhatsApp</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleGeneratePdf(
+                        focusedSingleRoute ? 'SINGLE_ROUTE' : 'CONSOLIDATED',
+                        focusedSingleRoute || undefined
+                      )
+                    }
+                    className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    <FileDown className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">
+                      {focusedSingleRoute ? `PDF (${focusedSingleRoute.label})` : 'PDF Consolidado'}
+                    </span>
+                    <span className="sm:hidden">PDF</span>
                   </button>
                   <button
                     type="button"
@@ -3652,60 +4333,116 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-col lg:grid lg:grid-cols-3 flex-1 overflow-y-auto lg:overflow-hidden">
+              <div className="flex flex-col lg:grid lg:grid-cols-3 lg:grid-rows-[minmax(0,1fr)] flex-1 min-h-0 overflow-y-auto lg:overflow-hidden">
                 {/* Map View (Shown at the top on mobile, right 2 cols on desktop) */}
-                <div className="order-1 lg:order-2 lg:col-span-2 bg-slate-100 relative h-[280px] sm:h-[340px] lg:h-full lg:min-h-[460px] shrink-0">
+                <div className="order-1 lg:order-2 lg:col-span-2 bg-slate-100 relative h-[280px] sm:h-[340px] lg:h-full lg:min-h-[460px] min-h-0 shrink-0">
                   <InteractiveRouteMapView
                     originUnit={originUnit}
                     originAddress={originDisplayAddress}
-                    optimizedRoute={optimizedRoute}
+                    originCoords={multiRoute?.originCoords || null}
+                    routes={visibleRoutes}
+                    focusedStopId={focusedStopId}
                   />
                 </div>
 
                 {/* Stops & Details List (Scrollable below map on mobile, left col on desktop) */}
-                <div className="order-2 lg:order-1 p-3.5 sm:p-4 border-t lg:border-t-0 lg:border-r border-slate-200 lg:overflow-y-auto space-y-3 bg-slate-50/60">
+                <div className="order-2 lg:order-1 p-3.5 sm:p-4 border-t lg:border-t-0 lg:border-r border-slate-200 lg:overflow-y-auto min-h-0 lg:h-full space-y-3 bg-slate-50/60">
                   <div className="bg-white p-3 rounded-xl border border-brand-200 shadow-2xs">
                     <span className="text-[10px] font-mono font-bold uppercase text-brand-700 block">
-                      Ponto de Partida (Unidade)
+                      Ponto de Partida e Retorno (Unidade)
                     </span>
                     <p className="text-xs font-bold text-slate-900 mt-0.5">{originUnit?.nome}</p>
                     <p className="text-[11px] text-slate-600 mt-0.5">{originDisplayAddress}</p>
                   </div>
 
-                  <div className="space-y-2">
-                    <span className="text-[10px] font-mono font-bold uppercase text-slate-500 block">
-                      Sequência de Entregas ({selectedDeliveries.length})
-                    </span>
-                    {selectedDeliveries.map((order, index) => {
-                      const stopMeta = optimizedRoute?.stops[index];
-                      return (
+                  {visibleRoutes.map(route => (
+                    <div key={route.routeIndex} className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: route.color }}
+                          />
+                          <span className="text-xs font-bold text-slate-900 truncate">
+                            {route.label} ({route.stops.length})
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-500">
+                            ~{route.totalDistanceKm} km • ~{route.totalDurationMin} min
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenGoogleMapsForRoute(route)}
+                            title={`Abrir ${route.label} no Google Maps`}
+                            className="p-1 rounded bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 cursor-pointer"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleShareWhatsappForTarget(route)}
+                            title={`WhatsApp ${route.label}`}
+                            className="p-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 cursor-pointer"
+                          >
+                            <Share2 className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleGeneratePdf('SINGLE_ROUTE', route)}
+                            title={`PDF ${route.label}`}
+                            className="p-1 rounded bg-slate-900 hover:bg-slate-800 text-white cursor-pointer"
+                          >
+                            <FileDown className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {route.stops.map((stop, index) => (
                         <div
-                          key={order.id}
-                          className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs space-y-1"
+                          key={stop.order.id}
+                          onClick={() => setFocusedStopId(stop.order.id)}
+                          className={`bg-white p-3 rounded-xl border shadow-2xs space-y-1 cursor-pointer transition-all ${
+                            focusedStopId === stop.order.id
+                              ? 'border-brand-500 ring-2 ring-brand-200'
+                              : 'border-slate-200 hover:border-slate-300'
+                          }`}
                         >
                           <div className="flex items-center justify-between">
-                            <span className="text-xs font-mono font-bold text-brand-700">
-                              Parada #{index + 1} • {order.numeroPedido}
+                            <span
+                              className="text-xs font-mono font-bold"
+                              style={{ color: route.color }}
+                            >
+                              Parada #{index + 1} • {stop.order.numeroPedido}
                             </span>
-                            {stopMeta && (
+                            {stop.durationFromPrevMin > 0 && (
                               <span className="text-[10px] font-mono font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
-                                +{stopMeta.distanceFromPrevKm} km (~{stopMeta.durationFromPrevMin} min)
+                                +{stop.distanceFromPrevKm} km (~{stop.durationFromPrevMin} min)
                               </span>
                             )}
                           </div>
-                          <p className="text-xs font-bold text-slate-900">{order.clienteNome}</p>
-                          <p className="text-[11px] font-mono text-slate-600">{order.clienteTelefone}</p>
-                          <p className="text-[11px] text-slate-700">{order.enderecoEntrega || '-'}</p>
+                          <p className="text-xs font-bold text-slate-900">{stop.order.clienteNome}</p>
+                          <p className="text-[11px] font-mono text-slate-600">{stop.order.clienteTelefone}</p>
+                          <p className="text-[11px] text-slate-700">{stop.order.enderecoEntrega || '-'}</p>
                           <p className="text-[10px] text-slate-500">
-                            <strong>Detalhe:</strong> {getOrderDeliveryDetail(order)}
+                            <strong>Detalhe:</strong> {getOrderDeliveryDetail(stop.order)}
                           </p>
                           <p className="text-[10px] text-slate-600 bg-slate-50 px-2 py-1 rounded border border-slate-100">
-                            <strong>Produtos:</strong> {getOrderProductsSummary(order)}
+                            <strong>Produtos:</strong> {getOrderProductsSummary(stop.order)}
                           </p>
                         </div>
-                      );
-                    })}
-                  </div>
+                      ))}
+
+                      {route.returnDistanceKm > 0 && (
+                        <div className="bg-slate-100 px-3 py-1.5 rounded-lg border border-slate-200 flex items-center justify-between text-[11px] font-mono text-slate-700">
+                          <span>🏁 Retorno à unidade ({originUnit?.nome})</span>
+                          <span className="font-bold">
+                            +{route.returnDistanceKm} km (~{route.returnDurationMin} min)
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>
@@ -3719,29 +4456,44 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
 interface InteractiveRouteMapViewProps {
   originUnit?: StoreUnit;
   originAddress: string;
-  optimizedRoute: OptimizedRouteResult | null;
+  originCoords: LatLng | null;
+  routes: OptimizedSubRoute[];
+  focusedStopId?: string | null;
 }
 
 const InteractiveRouteMapView: React.FC<InteractiveRouteMapViewProps> = ({
   originUnit,
   originAddress,
-  optimizedRoute
+  originCoords,
+  routes,
+  focusedStopId
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
+  const stopMarkersRef = useRef<Map<string, L.Marker>>(new Map());
+
+  useEffect(() => {
+    if (!focusedStopId || !mapInstanceRef.current) return;
+    const marker = stopMarkersRef.current.get(focusedStopId);
+    if (marker) {
+      mapInstanceRef.current.panTo(marker.getLatLng(), { animate: true });
+      marker.openPopup();
+    }
+  }, [focusedStopId]);
 
   useEffect(() => {
     let cancelled = false;
 
     const renderMap = async () => {
-      if (!optimizedRoute || !mapContainerRef.current) return;
+      if (!originCoords || routes.length === 0 || !mapContainerRef.current) return;
 
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
       }
+      stopMarkersRef.current.clear();
 
-      const origin = optimizedRoute.originCoords;
+      const origin = originCoords;
       const map = L.map(mapContainerRef.current, {
         zoomControl: true,
         attributionControl: true
@@ -3753,6 +4505,7 @@ const InteractiveRouteMapView: React.FC<InteractiveRouteMapViewProps> = ({
       }).addTo(map);
 
       const allLatLngs: [number, number][] = [[origin.lat, origin.lng]];
+      const isMulti = routes.length > 1;
 
       // Origin Marker (Unidade)
       const originIcon = L.divIcon({
@@ -3761,26 +4514,106 @@ const InteractiveRouteMapView: React.FC<InteractiveRouteMapViewProps> = ({
         iconSize: [28, 28],
         iconAnchor: [14, 14]
       });
-      L.marker([origin.lat, origin.lng], { icon: originIcon })
+      L.marker([origin.lat, origin.lng], { icon: originIcon, zIndexOffset: 1000 })
         .addTo(map)
-        .bindPopup(`<b>Partida: ${originUnit?.nome || 'Unidade'}</b><br/>${originAddress}`);
+        .bindPopup(`<b>Partida/Retorno: ${originUnit?.nome || 'Unidade'}</b><br/>${originAddress}`);
 
-      // Stop Markers
-      optimizedRoute.stops.forEach((stop, idx) => {
-        allLatLngs.push([stop.coords.lat, stop.coords.lng]);
-        const stopIcon = L.divIcon({
-          className: '',
-          html: `<div style="background:#db2777;color:#fff;font-weight:800;font-family:monospace;font-size:12px;width:26px;height:26px;border-radius:9999px;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.35);">${
-            idx + 1
-          }</div>`,
-          iconSize: [26, 26],
-          iconAnchor: [13, 13]
+      // Bucket overlapping/identical coordinates so every intermediate stop marker remains visibly separated
+      const coordBucketKey = (lat: number, lng: number) =>
+        `${Math.round(lat * 2500)}:${Math.round(lng * 2500)}`;
+      const originBucketKey = coordBucketKey(origin.lat, origin.lng);
+      const bucketItems = new Map<string, Array<{ stopId: string; lat: number; lng: number }>>();
+
+      routes.forEach(route => {
+        route.stops.forEach(stop => {
+          const key = coordBucketKey(stop.coords.lat, stop.coords.lng);
+          const list = bucketItems.get(key) || [];
+          list.push({ stopId: stop.order.id, lat: stop.coords.lat, lng: stop.coords.lng });
+          bucketItems.set(key, list);
         });
-        L.marker([stop.coords.lat, stop.coords.lng], { icon: stopIcon })
-          .addTo(map)
-          .bindPopup(
-            `<b>Parada #${idx + 1}: ${stop.order.clienteNome}</b><br/>${stop.order.enderecoEntrega || ''}`
-          );
+      });
+
+      const displayCoordsByStopId = new Map<string, LatLng>();
+      bucketItems.forEach((items, key) => {
+        const collidesWithOrigin = key === originBucketKey;
+        if (items.length === 1 && !collidesWithOrigin) {
+          displayCoordsByStopId.set(items[0].stopId, { lat: items[0].lat, lng: items[0].lng });
+          return;
+        }
+        const totalInRing = items.length + (collidesWithOrigin ? 1 : 0);
+        const radiusLat = 0.00045 * (totalInRing > 6 ? 1.35 : 1);
+        items.forEach((item, slotIdx) => {
+          const effectiveIdx = slotIdx + (collidesWithOrigin ? 1 : 0);
+          const angle = (2 * Math.PI * effectiveIdx) / totalInRing;
+          const radiusLng = radiusLat / Math.max(0.2, Math.cos((item.lat * Math.PI) / 180));
+          displayCoordsByStopId.set(item.stopId, {
+            lat: item.lat + Math.sin(angle) * radiusLat,
+            lng: item.lng + Math.cos(angle) * radiusLng,
+          });
+        });
+      });
+
+      const previewLinesByRoute = new Map<number, L.Polyline>();
+      let globalStopOrder = 0;
+
+      routes.forEach(route => {
+        const routeLatLngs: [number, number][] = [[origin.lat, origin.lng]];
+        route.stops.forEach((stop, idx) => {
+          globalStopOrder += 1;
+          const displayCoords = displayCoordsByStopId.get(stop.order.id) || stop.coords;
+          const wasOffset =
+            Math.abs(displayCoords.lat - stop.coords.lat) > 1e-6 ||
+            Math.abs(displayCoords.lng - stop.coords.lng) > 1e-6;
+
+          routeLatLngs.push([stop.coords.lat, stop.coords.lng]);
+          allLatLngs.push([displayCoords.lat, displayCoords.lng]);
+
+          if (wasOffset) {
+            L.polyline(
+              [
+                [stop.coords.lat, stop.coords.lng],
+                [displayCoords.lat, displayCoords.lng],
+              ],
+              {
+                color: route.color,
+                weight: 1.5,
+                opacity: 0.55,
+                dashArray: '2, 3',
+              }
+            ).addTo(map);
+          }
+
+          const badgeText = isMulti ? `R${route.routeIndex}·${idx + 1}` : `${idx + 1}`;
+          const stopIcon = L.divIcon({
+            className: '',
+            html: `<div style="background:${route.color};color:#fff;font-weight:800;font-family:monospace;font-size:${
+              isMulti ? '10px' : '12px'
+            };min-width:26px;height:26px;padding:0 5px;border-radius:9999px;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.35);">${badgeText}</div>`,
+            iconSize: [isMulti ? 36 : 26, 26],
+            iconAnchor: [isMulti ? 18 : 13, 13]
+          });
+          const marker = L.marker([displayCoords.lat, displayCoords.lng], {
+            icon: stopIcon,
+            zIndexOffset: 500 + globalStopOrder,
+          })
+            .addTo(map)
+            .bindPopup(
+              `<b>${isMulti ? `${route.label} — ` : ''}Parada #${idx + 1}: ${stop.order.clienteNome}</b><br/>${stop.order.enderecoEntrega || ''}`
+            );
+          stopMarkersRef.current.set(stop.order.id, marker);
+        });
+        // Close loop visually back to origin
+        routeLatLngs.push([origin.lat, origin.lng]);
+
+        if (routeLatLngs.length >= 2) {
+          const previewLine = L.polyline(routeLatLngs, {
+            color: route.color,
+            weight: 3.5,
+            opacity: 0.72,
+            dashArray: '6, 6'
+          }).addTo(map);
+          previewLinesByRoute.set(route.routeIndex, previewLine);
+        }
       });
 
       if (allLatLngs.length >= 2) {
@@ -3788,56 +4621,52 @@ const InteractiveRouteMapView: React.FC<InteractiveRouteMapViewProps> = ({
         map.fitBounds(initialBounds, { padding: [30, 30] });
       }
 
-      // Draw immediate preview route line so user sees the route instantly even on slow mobile networks
-      const previewLine =
-        allLatLngs.length >= 2
-          ? L.polyline(allLatLngs, {
-              color: '#db2777',
-              weight: 3.5,
-              opacity: 0.7,
-              dashArray: '6, 6'
-            }).addTo(map)
-          : null;
-
       setTimeout(() => {
         if (!cancelled && mapInstanceRef.current) {
           mapInstanceRef.current.invalidateSize();
         }
       }, 80);
 
-      // Fetch real road geometry from OSRM Driving Route API and upgrade the preview line
-      const allCoords = [origin, ...optimizedRoute.stops.map(s => s.coords)];
-      if (allCoords.length >= 2) {
-        try {
-          const coordsStr = allCoords
-            .map(c => `${c.lng.toFixed(6)},${c.lat.toFixed(6)}`)
-            .join(';');
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 6000);
-          const res = await fetch(
-            `https://router.project-osrm.org/route/v1/driving/${coordsStr}?overview=full&geometries=geojson`,
-            { signal: controller.signal }
-          ).finally(() => clearTimeout(timer));
+      // Fetch real road geometry (including return-to-origin leg) in parallel per visible route
+      const allRoadBounds: [number, number][] = [];
+      await Promise.all(
+        routes.map(async route => {
+          const allCoords = [origin, ...route.stops.map(s => s.coords), origin];
+          if (allCoords.length < 2) return;
+          try {
+            const coordsStr = allCoords
+              .map(c => `${c.lng.toFixed(6)},${c.lat.toFixed(6)}`)
+              .join(';');
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 6000);
+            const res = await fetch(
+              `https://router.project-osrm.org/route/v1/driving/${coordsStr}?overview=full&geometries=geojson`,
+              { signal: controller.signal }
+            ).finally(() => clearTimeout(timer));
 
-          if (res.ok) {
-            const data = await res.json();
-            const coordsGeo = data?.routes?.[0]?.geometry?.coordinates;
-            if (Array.isArray(coordsGeo) && coordsGeo.length > 0 && !cancelled) {
-              if (previewLine) {
-                previewLine.remove();
+            if (res.ok) {
+              const data = await res.json();
+              const coordsGeo = data?.routes?.[0]?.geometry?.coordinates;
+              if (Array.isArray(coordsGeo) && coordsGeo.length > 0 && !cancelled) {
+                const preview = previewLinesByRoute.get(route.routeIndex);
+                if (preview) preview.remove();
+                const polyLatLngs: [number, number][] = coordsGeo.map((pt: [number, number]) => [pt[1], pt[0]]);
+                polyLatLngs.forEach(pt => allRoadBounds.push(pt));
+                L.polyline(polyLatLngs, {
+                  color: route.color,
+                  weight: 5,
+                  opacity: 0.9
+                }).addTo(map);
               }
-              const polyLatLngs: [number, number][] = coordsGeo.map((pt: [number, number]) => [pt[1], pt[0]]);
-              const poly = L.polyline(polyLatLngs, {
-                color: '#2563eb',
-                weight: 5,
-                opacity: 0.92
-              }).addTo(map);
-              map.fitBounds(poly.getBounds(), { padding: [30, 30] });
             }
+          } catch {
+            // keep previewLine on network failure
           }
-        } catch {
-          // keep previewLine on network failure
-        }
+        })
+      );
+
+      if (!cancelled && (allRoadBounds.length >= 2 || allLatLngs.length >= 2)) {
+        map.fitBounds(L.latLngBounds([...allLatLngs, ...allRoadBounds]), { padding: [30, 30] });
       }
 
       setTimeout(() => {
@@ -3851,14 +4680,15 @@ const InteractiveRouteMapView: React.FC<InteractiveRouteMapViewProps> = ({
 
     return () => {
       cancelled = true;
+      stopMarkersRef.current.clear();
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
       }
     };
-  }, [optimizedRoute, originUnit, originAddress]);
+  }, [routes, originCoords, originUnit, originAddress]);
 
-  if (!optimizedRoute) {
+  if (!originCoords || routes.length === 0) {
     return (
       <div className="w-full h-full flex items-center justify-center text-xs text-slate-500 gap-2">
         <Loader2 className="w-4 h-4 animate-spin text-brand-600" />

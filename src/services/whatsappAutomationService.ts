@@ -496,11 +496,19 @@ export function formatRouteWhatsAppMessage(
     stopsCount: number;
     stopsText: string;
     routeUrl: string;
+    routeTitleSuffix?: string;
   },
   customSettings?: WhatsAppAutomationSettings
 ): string {
   const settings = customSettings || getWhatsAppAutomationSettings();
-  const template = (settings.routeTemplate || DEFAULT_ROUTE_WHATSAPP_TEMPLATE).trim() || DEFAULT_ROUTE_WHATSAPP_TEMPLATE;
+  let template = (settings.routeTemplate || DEFAULT_ROUTE_WHATSAPP_TEMPLATE).trim() || DEFAULT_ROUTE_WHATSAPP_TEMPLATE;
+  if (params.routeTitleSuffix) {
+    if (/ROTA DE ENTREGAS/i.test(template)) {
+      template = template.replace(/ROTA DE ENTREGAS/i, `${params.routeTitleSuffix} — ENTREGAS`);
+    } else {
+      template = `🚚 *${params.routeTitleSuffix}*\n${template}`;
+    }
+  }
   return template
     .replace(/\{unidade\}/g, params.unitName || 'Unidade')
     .replace(/\{partida\}/g, params.originAddress || '')

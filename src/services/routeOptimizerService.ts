@@ -1,5 +1,5 @@
 import { Order, StoreUnit, Customer } from '../types';
-import { searchCepByAddress, extractStreetAndNumber } from './cepService';
+import { searchCepByAddress } from './cepService';
 
 export interface LatLng {
   lat: number;
@@ -22,6 +22,77 @@ export interface OptimizedRouteResult {
   totalDistanceKm: number;
   totalDurationMin: number;
   usedRoadNetwork: boolean;
+}
+
+export interface OptimizedSubRoute {
+  routeIndex: number;
+  label: string;
+  color: string;
+  stops: OptimizedStop[];
+  deliveryDistanceKm: number;
+  deliveryDurationMin: number;
+  returnDistanceKm: number;
+  returnDurationMin: number;
+  totalDistanceKm: number;
+  totalDurationMin: number;
+}
+
+export interface OptimizedMultiRouteResult {
+  originCoords: LatLng;
+  routes: OptimizedSubRoute[];
+  totalDistanceKm: number;
+  totalDurationMin: number;
+  usedRoadNetwork: boolean;
+}
+
+export const ROUTE_COLOR_PALETTE = [
+  '#db2777', // Rosa
+  '#2563eb', // Azul
+  '#059669', // Verde
+  '#d97706', // Laranja
+  '#7c3aed', // Roxo
+  '#0891b2', // Ciano
+] as const;
+
+export type RouteDistributionMode = 'BALANCED' | 'MAXIMIZED';
+
+export function computeRouteSizes(
+  totalStops: number,
+  routeCount: number,
+  maxStopsPerRoute: number,
+  distributionMode: RouteDistributionMode = 'BALANCED'
+): number[] {
+  if (totalStops <= 0) return [];
+  const k = Math.max(1, Math.min(totalStops, Math.round(routeCount || 1)));
+  if (k <= 1) return [totalStops];
+
+  if (distributionMode === 'MAXIMIZED') {
+    const minPossibleCap = Math.ceil(totalStops / k);
+    const cap = Math.max(
+      minPossibleCap,
+      Math.min(totalStops, Math.round(maxStopsPerRoute || minPossibleCap))
+    );
+    const sizes: number[] = [];
+    let remaining = totalStops;
+    for (let i = 0; i < k; i++) {
+      const routesLeftAfter = k - i - 1;
+      const take = Math.max(1, Math.min(cap, remaining - routesLeftAfter));
+      sizes.push(take);
+      remaining -= take;
+    }
+    return sizes;
+  }
+
+  const base = Math.floor(totalStops / k);
+  const remainder = totalStops % k;
+  return Array.from({ length: k }, (_, i) => base + (i < remainder ? 1 : 0));
+}
+
+export function computeBalancedRouteSizes(totalStops: number, maxStopsPerRoute: number): number[] {
+  if (totalStops <= 0) return [];
+  if (maxStopsPerRoute <= 0 || maxStopsPerRoute >= totalStops) return [totalStops];
+  const routeCount = Math.ceil(totalStops / maxStopsPerRoute);
+  return computeRouteSizes(totalStops, routeCount, maxStopsPerRoute, 'BALANCED');
 }
 
 // Known neighborhood & avenue coordinates in Salvador/BA and São Paulo/SP for instant fallback
@@ -51,6 +122,15 @@ const KNOWN_LOCATIONS: Array<{ keywords: string[]; coords: LatLng }> = [
   { keywords: ['lauro de freitas', 'vilas do atlântico', 'vilas do atlantico', 'buraquinho', 'estrada do coco'], coords: { lat: -12.8886, lng: -38.3168 } },
   { keywords: ['cabula', 'silveira martins', 'horto bela vista'], coords: { lat: -12.9614, lng: -38.4648 } },
   { keywords: ['pernambués', 'pernambues', 'bela vista'], coords: { lat: -12.9715, lng: -38.4671 } },
+  { keywords: ['cidade jardim'], coords: { lat: -12.9903, lng: -38.4819 } },
+  { keywords: ['pituaçu', 'pituacu'], coords: { lat: -12.9565, lng: -38.4148 } },
+  { keywords: ['jardim apipema', 'apipema', 'sabino silva'], coords: { lat: -13.0052, lng: -38.5138 } },
+  { keywords: ['candeal'], coords: { lat: -12.9932, lng: -38.4815 } },
+  { keywords: ['garcia'], coords: { lat: -12.9918, lng: -38.5125 } },
+  { keywords: ['chame-chame'], coords: { lat: -13.0029, lng: -38.5229 } },
+  { keywords: ['amaralina'], coords: { lat: -13.0112, lng: -38.4712 } },
+  { keywords: ['são marcos', 'sao marcos'], coords: { lat: -12.9316, lng: -38.4315 } },
+  { keywords: ['undae', 'edf undae'], coords: { lat: -13.0108, lng: -38.5112 } },
   // São Paulo - SP (Fallback Mock Data)
   { keywords: ['oscar freire', 'jardins'], coords: { lat: -23.5616, lng: -46.6692 } },
   { keywords: ['bela cintra', 'consolação', 'consolacao'], coords: { lat: -23.5558, lng: -46.6615 } },
@@ -69,7 +149,7 @@ function getCacheKey(text: string): string {
 function loadCachedCoords(key: string): LatLng | null {
   if (memoryGeoCache.has(key)) return memoryGeoCache.get(key)!;
   try {
-    const raw = localStorage.getItem(`beju_geo_v4_${key}`);
+    const raw = localStorage.getItem(`beju_geo_v5_${key}`);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (typeof parsed.lat === 'number' && typeof parsed.lng === 'number') {
@@ -86,7 +166,7 @@ function loadCachedCoords(key: string): LatLng | null {
 function saveCachedCoords(key: string, coords: LatLng): void {
   memoryGeoCache.set(key, coords);
   try {
-    localStorage.setItem(`beju_geo_v4_${key}`, JSON.stringify(coords));
+    localStorage.setItem(`beju_geo_v5_${key}`, JSON.stringify(coords));
   } catch {
     // ignore quota errors
   }
@@ -120,6 +200,149 @@ function fetchWithTimeout(url: string, options: RequestInit = {}, timeoutMs = 35
   return fetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
+function parseAddressForGeocoding(rawAddress: string): {
+  embeddedCep: string;
+  street: string;
+  houseNumber: string;
+  buildingOrFallback: string;
+} {
+  if (!rawAddress || !rawAddress.trim()) {
+    return { embeddedCep: '', street: '', houseNumber: '', buildingOrFallback: '' };
+  }
+
+  const cepMatch = rawAddress.match(
+    /(?:cep[:\s-]*(\d{2}\.?\d{3}-?\d{3}))|(?:\b(\d{2}\.\d{3}-\d{3})\b)|(?:\b(\d{5}-\d{3})\b)/i
+  );
+  const embeddedCep = cepMatch
+    ? (cepMatch[1] || cepMatch[2] || cepMatch[3] || '').replace(/\D/g, '')
+    : '';
+
+  let normalized = rawAddress
+    .replace(/\u00a0/g, ' ')
+    .replace(/(?:cep[:\s-]*)?\d{2}\.?\d{3}-?\d{3}/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Strip descriptive prefix before a street name (e.g. "Dr. Álvaro Cruz - Rua Prof. Aristides Novis, 474")
+  const prefixStreetMatch = normalized.match(
+    /^[^,-]{2,45}\s*-\s*((?:rua|r\.?|av\.?|avenida|alameda|al\.?|travessa|tv\.?|largo|praça|praca|pç\.?|ladeira|estrada|rodovia)\b.+)$/i
+  );
+  if (prefixStreetMatch) {
+    normalized = prefixStreetMatch[1].trim();
+  }
+
+  const parts = normalized
+    .split(',')
+    .map(p => p.trim())
+    .filter(Boolean);
+
+  const buildingOrComplementRegex =
+    /^(?:edf\.?|edif[ií]cio|cond\.?|condom[ií]nio|apto?\.?|apartamento|bloco|bl\.?|torre|loja|sala|casa|lote|quadra|box|quiosque|andar)\b/i;
+
+  const firstPart = parts[0] || '';
+  const secondPart = parts[1] || '';
+
+  if (!firstPart) {
+    return { embeddedCep, street: '', houseNumber: '', buildingOrFallback: '' };
+  }
+
+  if (buildingOrComplementRegex.test(firstPart)) {
+    const cleanedParts = parts
+      .map(p =>
+        p
+          .replace(/\b(?:ap(?:to)?\.?|apartamento|torre|bloco|bl\.?|sala|loja|andar)\s*[a-z0-9º°-]*/gi, '')
+          .replace(/[-–]\s*$/, '')
+          .trim()
+      )
+      .filter(Boolean);
+    return {
+      embeddedCep,
+      street: '',
+      houseNumber: '',
+      buildingOrFallback: cleanedParts.slice(0, 2).join(', '),
+    };
+  }
+
+  let street = firstPart;
+  let houseNumber = '';
+
+  // Case 1: Inline number in first segment, e.g. "Rua Manoel Barreto 218" or "Rua Hilton Rodrigues nº46/1303"
+  const inlineWithLabel = street.match(/\s+n[º°o]?\.?\s*(\d{1,5})(?:\/\d+|[a-zA-Z])?(?:\s+.*)?$/i);
+  const inlineTrailingNum = street.match(/\s+(\d{1,5})(?:\/\d+|[a-zA-Z])?(?:\s+(?:edf\.?|edif[ií]cio|cond\.?|apto?\.?|ap\.?|mans[aã]o).*)?$/i);
+  if (inlineWithLabel) {
+    houseNumber = inlineWithLabel[1];
+    street = street.slice(0, inlineWithLabel.index).trim();
+  } else if (inlineTrailingNum) {
+    houseNumber = inlineTrailingNum[1];
+    street = street.slice(0, inlineTrailingNum.index).trim();
+  } else if (secondPart) {
+    // Case 2: Number in second segment, e.g. "Rua Waldemar Falcão, nº1449" or "Rua Anthenor Tupinambá, 136"
+    const secondNumMatch = secondPart.match(/^(?:n[º°o]?\.?\s*)?(\d{1,5})(?:\b|\/|[a-zA-Z])/i);
+    if (secondNumMatch) {
+      houseNumber = secondNumMatch[1];
+    }
+  }
+
+  street = street
+    .replace(/\s*[-–]\s*(?:edf\.?|edif[ií]cio|cond\.?|apto?\.?|ap\.?).*$/i, '')
+    .replace(/\s+n[º°o]?\.?\s*$/i, '')
+    .trim();
+
+  return {
+    embeddedCep,
+    street,
+    houseNumber,
+    buildingOrFallback: street,
+  };
+}
+
+async function queryPhoton(query: string): Promise<LatLng | null> {
+  if (!query.trim()) return null;
+  try {
+    const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=1`;
+    const res = await fetchWithTimeout(url);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const feat = data?.features?.[0];
+    const coordsArr = feat?.geometry?.coordinates;
+    const osmType = String(feat?.properties?.type || '').toLowerCase();
+    const isGenericCityHit = osmType === 'city' || osmType === 'state' || osmType === 'country';
+    if (Array.isArray(coordsArr) && coordsArr.length >= 2 && !isGenericCityHit) {
+      const lng = Number(coordsArr[0]);
+      const lat = Number(coordsArr[1]);
+      if (!Number.isNaN(lat) && !Number.isNaN(lng) && !isGenericCityCentroid(lat, lng)) {
+        return { lat, lng };
+      }
+    }
+  } catch {
+    // ignore transient geocoder error
+  }
+  return null;
+}
+
+async function queryBrasilApiCep(cleanCep: string): Promise<LatLng | null> {
+  if (cleanCep.length !== 8) return null;
+  try {
+    const res = await fetchWithTimeout(`https://brasilapi.com.br/api/cep/v2/${cleanCep}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const lat = Number(data?.location?.coordinates?.latitude);
+    const lng = Number(data?.location?.coordinates?.longitude);
+    if (
+      !Number.isNaN(lat) &&
+      !Number.isNaN(lng) &&
+      lat !== 0 &&
+      lng !== 0 &&
+      !isGenericCityCentroid(lat, lng)
+    ) {
+      return { lat, lng };
+    }
+  } catch {
+    // ignore transient CEP lookup error
+  }
+  return null;
+}
+
 export async function resolveCoordinates(
   rawAddress: string,
   cep?: string,
@@ -130,84 +353,73 @@ export async function resolveCoordinates(
   const cached = loadCachedCoords(cacheKey);
   if (cached) return cached;
 
-  // 1. Try Photon OpenStreetMap Geocoder (CORS-friendly, fast, no rate-limit blocks)
-  if (rawAddress && rawAddress.trim().length > 3) {
-    try {
-      const { street, numberPart } = extractStreetAndNumber(rawAddress);
-      const query = `${street}${numberPart ? ` ${numberPart}` : ''}, ${city}, ${state}, Brasil`;
-      const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=1`;
-      const res = await fetchWithTimeout(url);
-      if (res.ok) {
-        const data = await res.json();
-        const feat = data?.features?.[0];
-        const coordsArr = feat?.geometry?.coordinates;
-        const osmType = String(feat?.properties?.type || '').toLowerCase();
-        const isGenericCityHit = osmType === 'city' || osmType === 'state' || osmType === 'country';
-        if (Array.isArray(coordsArr) && coordsArr.length >= 2 && !isGenericCityHit) {
-          const lng = Number(coordsArr[0]);
-          const lat = Number(coordsArr[1]);
-          if (!Number.isNaN(lat) && !Number.isNaN(lng) && !isGenericCityCentroid(lat, lng)) {
-            const coords = { lat, lng };
-            saveCachedCoords(cacheKey, coords);
-            return coords;
-          }
-        }
+  const parsed = parseAddressForGeocoding(rawAddress);
+
+  // 1. Try Photon OpenStreetMap Geocoder (street + number, then street-only, then building)
+  if (parsed.street) {
+    if (parsed.houseNumber) {
+      const withNumber = await queryPhoton(
+        `${parsed.street} ${parsed.houseNumber}, ${city}, ${state}, Brasil`
+      );
+      if (withNumber) {
+        saveCachedCoords(cacheKey, withNumber);
+        return withNumber;
       }
-    } catch {
-      // continue to next strategy
+    }
+    const streetOnly = await queryPhoton(`${parsed.street}, ${city}, ${state}, Brasil`);
+    if (streetOnly) {
+      saveCachedCoords(cacheKey, streetOnly);
+      return streetOnly;
+    }
+  } else if (parsed.buildingOrFallback) {
+    const buildingHit = await queryPhoton(
+      `${parsed.buildingOrFallback}, ${city}, ${state}, Brasil`
+    );
+    if (buildingHit) {
+      saveCachedCoords(cacheKey, buildingHit);
+      return buildingHit;
     }
   }
 
-  // 2. Try BrasilAPI CEP v2 (rejecting generic city centroids)
-  const cleanCep = (cep || '').replace(/\D/g, '');
-  if (cleanCep.length === 8) {
-    try {
-      const res = await fetchWithTimeout(`https://brasilapi.com.br/api/cep/v2/${cleanCep}`);
-      if (res.ok) {
-        const data = await res.json();
-        const lat = Number(data?.location?.coordinates?.latitude);
-        const lng = Number(data?.location?.coordinates?.longitude);
-        if (
-          !Number.isNaN(lat) &&
-          !Number.isNaN(lng) &&
-          lat !== 0 &&
-          lng !== 0 &&
-          !isGenericCityCentroid(lat, lng)
-        ) {
-          const coords = { lat, lng };
-          saveCachedCoords(cacheKey, coords);
-          return coords;
-        }
-      }
-    } catch {
-      // continue to next strategy
+  // 2. Try BrasilAPI CEP v2 (explicit CEP or CEP extracted from address text)
+  const effectiveCep = (cep || '').replace(/\D/g, '') || parsed.embeddedCep;
+  if (effectiveCep.length === 8) {
+    const cepCoords = await queryBrasilApiCep(effectiveCep);
+    if (cepCoords) {
+      saveCachedCoords(cacheKey, cepCoords);
+      return cepCoords;
     }
   }
 
-  // 3. Match against known street/neighborhood coordinates (reliable offline/fallback)
-  const known = matchKnownLocation(rawAddress);
-  if (known) {
-    saveCachedCoords(cacheKey, known);
-    return known;
-  }
-
-  // 4. Try discovering CEP/neighborhood from street via ViaCEP
-  if (!cleanCep && rawAddress && rawAddress.trim().length > 3) {
+  // 3. Try discovering CEP/neighborhood from street via ViaCEP
+  if (!effectiveCep && parsed.street.length >= 3) {
     try {
-      const { street } = extractStreetAndNumber(rawAddress);
-      if (street.length >= 3) {
-        const cepMatches = await searchCepByAddress(state, city, street);
-        if (cepMatches.length > 0) {
-          const byBairro = matchKnownLocation(`${cepMatches[0].logradouro} ${cepMatches[0].bairro}`);
-          if (byBairro) {
-            saveCachedCoords(cacheKey, byBairro);
-            return byBairro;
+      const cepMatches = await searchCepByAddress(state, city, parsed.street);
+      if (cepMatches.length > 0) {
+        const discoveredCep = (cepMatches[0].cep || '').replace(/\D/g, '');
+        if (discoveredCep.length === 8) {
+          const discoveredCoords = await queryBrasilApiCep(discoveredCep);
+          if (discoveredCoords) {
+            saveCachedCoords(cacheKey, discoveredCoords);
+            return discoveredCoords;
           }
+        }
+        const byBairro = matchKnownLocation(`${cepMatches[0].logradouro} ${cepMatches[0].bairro}`);
+        if (byBairro) {
+          saveCachedCoords(cacheKey, byBairro);
+          return byBairro;
         }
       }
     } catch {
       // continue to fallback
     }
+  }
+
+  // 4. Match against known street/neighborhood coordinates (reliable offline/fallback)
+  const known = matchKnownLocation(rawAddress);
+  if (known) {
+    saveCachedCoords(cacheKey, known);
+    return known;
   }
 
   // Default city center fallback (Salvador or São Paulo)
@@ -284,33 +496,44 @@ async function buildDrivingMatrix(points: LatLng[]): Promise<{
 }
 
 /**
- * Solves for the open-ended tour starting at node 0 (Unidade) that visits all delivery nodes (1..N)
- * with the minimum total driving duration (Fastest Route).
+ * Solves for the fastest tour starting at node 0 (Unidade) that visits all given subsetNodes (1..N),
+ * optionally including the return leg back to node 0 (closed-loop round-trip).
  */
-function solveFastestOrder(durationsMin: number[][]): number[] {
-  const totalNodes = durationsMin.length;
-  const deliveryCount = totalNodes - 1;
-  if (deliveryCount <= 0) return [];
-  if (deliveryCount === 1) return [1];
+function solveFastestSubset(
+  durationsMin: number[][],
+  subsetNodes: number[],
+  includeReturnToOrigin = true
+): { order: number[]; cost: number } {
+  const count = subsetNodes.length;
+  if (count === 0) return { order: [], cost: 0 };
+  if (count === 1) {
+    const node = subsetNodes[0];
+    const cost =
+      durationsMin[0][node] + (includeReturnToOrigin ? durationsMin[node][0] : 0);
+    return { order: [node], cost };
+  }
 
-  // For up to 8 delivery stops, exact branch-and-bound / permutation search finds the global optimum in < 2ms
-  if (deliveryCount <= 8) {
-    const nodes = Array.from({ length: deliveryCount }, (_, i) => i + 1);
-    let bestOrder = [...nodes];
+  // Exact branch-and-bound for up to 8 stops per route (< 2ms)
+  if (count <= 8) {
+    let bestOrder = [...subsetNodes];
     let bestCost = Number.POSITIVE_INFINITY;
-    const used = new Array(deliveryCount).fill(false);
+    const used = new Array(count).fill(false);
     const current: number[] = [];
 
     const dfs = (lastNode: number, currentCost: number) => {
       if (currentCost >= bestCost) return;
-      if (current.length === deliveryCount) {
-        bestCost = currentCost;
-        bestOrder = [...current];
+      if (current.length === count) {
+        const totalCost =
+          currentCost + (includeReturnToOrigin ? durationsMin[lastNode][0] : 0);
+        if (totalCost < bestCost) {
+          bestCost = totalCost;
+          bestOrder = [...current];
+        }
         return;
       }
-      for (let i = 0; i < deliveryCount; i++) {
+      for (let i = 0; i < count; i++) {
         if (used[i]) continue;
-        const nextNode = nodes[i];
+        const nextNode = subsetNodes[i];
         used[i] = true;
         current.push(nextNode);
         dfs(nextNode, currentCost + durationsMin[lastNode][nextNode]);
@@ -320,11 +543,11 @@ function solveFastestOrder(durationsMin: number[][]): number[] {
     };
 
     dfs(0, 0);
-    return bestOrder;
+    return { order: bestOrder, cost: bestCost };
   }
 
-  // For > 8 stops: Nearest Neighbor from node 0 + 2-Opt local search refinement
-  const unvisited = new Set<number>(Array.from({ length: deliveryCount }, (_, i) => i + 1));
+  // For > 8 stops: Nearest Neighbor from node 0 + asymmetric 2-Opt refinement
+  const unvisited = new Set<number>(subsetNodes);
   const tour: number[] = [];
   let curr = 0;
   while (unvisited.size > 0) {
@@ -342,27 +565,24 @@ function solveFastestOrder(durationsMin: number[][]): number[] {
     curr = nearest;
   }
 
-  // 2-Opt refinement on open tour [0, ...tour]
-  const path = [0, ...tour];
+  const path = includeReturnToOrigin ? [0, ...tour, 0] : [0, ...tour];
+  const endIdx = includeReturnToOrigin ? path.length - 1 : path.length;
   let improved = true;
   while (improved) {
     improved = false;
-    for (let i = 1; i < path.length - 1; i++) {
-      for (let k = i + 1; k < path.length; k++) {
-        // Compute cost difference of reversing segment path[i..k]
-        const before =
-          durationsMin[path[i - 1]][path[i]] +
-          (k + 1 < path.length ? durationsMin[path[k]][path[k + 1]] : 0);
-        // Check if segment reversal is valid (for asymmetric matrices, compute full segment cost)
-        let oldSegCost = before;
+    for (let i = 1; i < endIdx - 1; i++) {
+      for (let k = i + 1; k < endIdx; k++) {
+        let oldSegCost = durationsMin[path[i - 1]][path[i]];
         for (let m = i; m < k; m++) oldSegCost += durationsMin[path[m]][path[m + 1]];
+        if (k + 1 < path.length) oldSegCost += durationsMin[path[k]][path[k + 1]];
 
         const reversed = path.slice(i, k + 1).reverse();
-        let newSegCost =
-          durationsMin[path[i - 1]][reversed[0]] +
-          (k + 1 < path.length ? durationsMin[reversed[reversed.length - 1]][path[k + 1]] : 0);
+        let newSegCost = durationsMin[path[i - 1]][reversed[0]];
         for (let m = 0; m < reversed.length - 1; m++) {
           newSegCost += durationsMin[reversed[m]][reversed[m + 1]];
+        }
+        if (k + 1 < path.length) {
+          newSegCost += durationsMin[reversed[reversed.length - 1]][path[k + 1]];
         }
 
         if (newSegCost + 0.01 < oldSegCost) {
@@ -373,56 +593,30 @@ function solveFastestOrder(durationsMin: number[][]): number[] {
     }
   }
 
-  return path.slice(1);
+  const finalOrder = includeReturnToOrigin ? path.slice(1, -1) : path.slice(1);
+  let totalCost = durationsMin[0][finalOrder[0]];
+  for (let i = 0; i < finalOrder.length - 1; i++) {
+    totalCost += durationsMin[finalOrder[i]][finalOrder[i + 1]];
+  }
+  if (includeReturnToOrigin) {
+    totalCost += durationsMin[finalOrder[finalOrder.length - 1]][0];
+  }
+  return { order: finalOrder, cost: totalCost };
 }
 
-export async function computeFastestDeliveryRoute(
-  originUnit: StoreUnit | undefined,
+function buildSubRouteFromNodes(
+  routeIndex: number,
+  orderedNodes: number[],
   deliveries: Order[],
-  customers: Customer[],
-  city = 'Salvador',
-  state = 'BA'
-): Promise<OptimizedRouteResult> {
-  const originCoords = await resolveCoordinates(
-    originUnit?.endereco || '',
-    originUnit?.cep,
-    city,
-    state
-  );
-
-  if (deliveries.length === 0) {
-    return {
-      originCoords,
-      stops: [],
-      totalDistanceKm: 0,
-      totalDurationMin: 0,
-      usedRoadNetwork: true
-    };
-  }
-
-  // Resolve coordinates for each delivery stop in parallel
-  const stopCoords = await Promise.all(
-    deliveries.map(order => {
-      const normPhone = (order.clienteTelefone || '').replace(/\D/g, '');
-      const matchedCustomer = customers.find(
-        c =>
-          c.telefone.replace(/\D/g, '') === normPhone ||
-          c.nome.trim().toLowerCase() === order.clienteNome.trim().toLowerCase()
-      );
-      const addr = order.enderecoEntrega || order.clienteEndereco || matchedCustomer?.endereco || '';
-      return resolveCoordinates(addr, matchedCustomer?.cep, city, state);
-    })
-  );
-
-  const allPoints: LatLng[] = [originCoords, ...stopCoords];
-  const { durationsMin, distancesKm, usedRoadNetwork } = await buildDrivingMatrix(allPoints);
-  const optimalNodeOrder = solveFastestOrder(durationsMin);
-
+  stopCoords: LatLng[],
+  durationsMin: number[][],
+  distancesKm: number[][]
+): OptimizedSubRoute {
   let cumulativeKm = 0;
   let cumulativeMin = 0;
   let prevNode = 0;
 
-  const stops: OptimizedStop[] = optimalNodeOrder.map((nodeIdx, idx) => {
+  const stops: OptimizedStop[] = orderedNodes.map((nodeIdx, idx) => {
     const order = deliveries[nodeIdx - 1];
     const coords = stopCoords[nodeIdx - 1];
     const legKm = distancesKm[prevNode][nodeIdx];
@@ -438,15 +632,309 @@ export async function computeFastestDeliveryRoute(
       distanceFromPrevKm: Number(legKm.toFixed(1)),
       durationFromPrevMin: legMin,
       cumulativeDistanceKm: Number(cumulativeKm.toFixed(1)),
-      cumulativeDurationMin: cumulativeMin
+      cumulativeDurationMin: cumulativeMin,
     };
   });
 
+  const lastNode = orderedNodes.length > 0 ? orderedNodes[orderedNodes.length - 1] : 0;
+  const returnKm = lastNode > 0 ? distancesKm[lastNode][0] : 0;
+  const returnMin = lastNode > 0 ? Math.max(1, Math.round(durationsMin[lastNode][0])) : 0;
+
+  const deliveryDistanceKm = Number(cumulativeKm.toFixed(1));
+  const deliveryDurationMin = Math.round(cumulativeMin);
+  const returnDistanceKm = Number(returnKm.toFixed(1));
+  const returnDurationMin = returnMin;
+
+  return {
+    routeIndex,
+    label: `Rota ${routeIndex}`,
+    color: ROUTE_COLOR_PALETTE[(routeIndex - 1) % ROUTE_COLOR_PALETTE.length],
+    stops,
+    deliveryDistanceKm,
+    deliveryDurationMin,
+    returnDistanceKm,
+    returnDurationMin,
+    totalDistanceKm: Number((cumulativeKm + returnKm).toFixed(1)),
+    totalDurationMin: deliveryDurationMin + returnDurationMin,
+  };
+}
+
+export function partitionAndOptimizeRoutesFromMatrix(params: {
+  originCoords: LatLng;
+  deliveries: Order[];
+  stopCoords: LatLng[];
+  durationsMin: number[][];
+  distancesKm: number[][];
+  maxStopsPerRoute: number;
+  usedRoadNetwork: boolean;
+  includeReturnToOrigin?: boolean;
+  routeCount?: number;
+  distributionMode?: RouteDistributionMode;
+}): OptimizedMultiRouteResult {
+  const {
+    originCoords,
+    deliveries,
+    stopCoords,
+    durationsMin,
+    distancesKm,
+    maxStopsPerRoute,
+    usedRoadNetwork,
+    includeReturnToOrigin = true,
+    routeCount: explicitRouteCount,
+    distributionMode = 'BALANCED',
+  } = params;
+
+  const n = deliveries.length;
+  if (n === 0) {
+    return {
+      originCoords,
+      routes: [],
+      totalDistanceKm: 0,
+      totalDurationMin: 0,
+      usedRoadNetwork,
+    };
+  }
+
+  const resolvedRouteCount =
+    explicitRouteCount && explicitRouteCount > 0
+      ? Math.max(1, Math.min(n, Math.round(explicitRouteCount)))
+      : maxStopsPerRoute > 0 && maxStopsPerRoute < n
+      ? Math.ceil(n / maxStopsPerRoute)
+      : 1;
+
+  const targetSizes = computeRouteSizes(
+    n,
+    resolvedRouteCount,
+    maxStopsPerRoute,
+    distributionMode
+  );
+
+  if (targetSizes.length <= 1) {
+    const allNodes = Array.from({ length: n }, (_, i) => i + 1);
+    const { order } = solveFastestSubset(durationsMin, allNodes, includeReturnToOrigin);
+    const singleRoute = buildSubRouteFromNodes(
+      1,
+      order,
+      deliveries,
+      stopCoords,
+      durationsMin,
+      distancesKm
+    );
+    return {
+      originCoords,
+      routes: [singleRoute],
+      totalDistanceKm: singleRoute.totalDistanceKm,
+      totalDurationMin: singleRoute.totalDurationMin,
+      usedRoadNetwork,
+    };
+  }
+
+  // Step 1: Radial angular sweep around origin
+  const angularNodes = Array.from({ length: n }, (_, i) => ({
+    nodeIdx: i + 1,
+    angle: Math.atan2(stopCoords[i].lat - originCoords.lat, stopCoords[i].lng - originCoords.lng),
+  }))
+    .sort((a, b) => a.angle - b.angle)
+    .map(item => item.nodeIdx);
+
+  let bestGroups: number[][] = [];
+  let bestOrders: number[][] = [];
+  let bestCosts: number[] = [];
+  let bestTotalCost = Number.POSITIVE_INFINITY;
+
+  for (let start = 0; start < n; start++) {
+    const rotated = [...angularNodes.slice(start), ...angularNodes.slice(0, start)];
+    const groups: number[][] = [];
+    const orders: number[][] = [];
+    const costs: number[] = [];
+    let offset = 0;
+    let totalCost = 0;
+
+    for (const size of targetSizes) {
+      const grp = rotated.slice(offset, offset + size);
+      offset += size;
+      const solved = solveFastestSubset(durationsMin, grp, includeReturnToOrigin);
+      groups.push(grp);
+      orders.push(solved.order);
+      costs.push(solved.cost);
+      totalCost += solved.cost;
+    }
+
+    if (totalCost < bestTotalCost) {
+      bestTotalCost = totalCost;
+      bestGroups = groups;
+      bestOrders = orders;
+      bestCosts = costs;
+    }
+  }
+
+  // Step 2: Inter-route pairwise swap local search to minimize total closed-loop time
+  const routeCount = bestGroups.length;
+  for (let pass = 0; pass < 60; pass++) {
+    let improved = false;
+    for (let r1 = 0; r1 < routeCount; r1++) {
+      for (let r2 = r1 + 1; r2 < routeCount; r2++) {
+        for (let i1 = 0; i1 < bestGroups[r1].length; i1++) {
+          for (let i2 = 0; i2 < bestGroups[r2].length; i2++) {
+            const g1 = [...bestGroups[r1]];
+            const g2 = [...bestGroups[r2]];
+            const tmp = g1[i1];
+            g1[i1] = g2[i2];
+            g2[i2] = tmp;
+
+            const s1 = solveFastestSubset(durationsMin, g1, includeReturnToOrigin);
+            const s2 = solveFastestSubset(durationsMin, g2, includeReturnToOrigin);
+
+            if (s1.cost + s2.cost + 0.05 < bestCosts[r1] + bestCosts[r2]) {
+              bestGroups[r1] = g1;
+              bestGroups[r2] = g2;
+              bestOrders[r1] = s1.order;
+              bestOrders[r2] = s2.order;
+              bestCosts[r1] = s1.cost;
+              bestCosts[r2] = s2.cost;
+              improved = true;
+            }
+          }
+        }
+      }
+    }
+    if (!improved) break;
+  }
+
+  const sortedOrders = [...bestOrders].sort((a, b) => b.length - a.length);
+  const routes = sortedOrders.map((orderedNodes, idx) =>
+    buildSubRouteFromNodes(
+      idx + 1,
+      orderedNodes,
+      deliveries,
+      stopCoords,
+      durationsMin,
+      distancesKm
+    )
+  );
+
+  const totalDistanceKm = Number(
+    routes.reduce((sum, r) => sum + r.totalDistanceKm, 0).toFixed(1)
+  );
+  const totalDurationMin = routes.reduce((sum, r) => sum + r.totalDurationMin, 0);
+
   return {
     originCoords,
-    stops,
-    totalDistanceKm: Number(cumulativeKm.toFixed(1)),
-    totalDurationMin: Math.round(cumulativeMin),
-    usedRoadNetwork
+    routes,
+    totalDistanceKm,
+    totalDurationMin,
+    usedRoadNetwork,
+  };
+}
+
+async function resolveOriginAndStopCoords(
+  originUnit: StoreUnit | undefined,
+  deliveries: Order[],
+  customers: Customer[],
+  city = 'Salvador',
+  state = 'BA'
+): Promise<{ originCoords: LatLng; stopCoords: LatLng[] }> {
+  const originCoords = await resolveCoordinates(
+    originUnit?.endereco || '',
+    originUnit?.cep,
+    city,
+    state
+  );
+
+  // Bounded concurrency (3 at a time) to prevent Photon geocoder rate-limiting/timeouts
+  const stopCoords: LatLng[] = new Array(deliveries.length);
+  const batchSize = 3;
+  for (let start = 0; start < deliveries.length; start += batchSize) {
+    const batch = deliveries.slice(start, start + batchSize);
+    const resolvedBatch = await Promise.all(
+      batch.map(order => {
+        const normPhone = (order.clienteTelefone || '').replace(/\D/g, '');
+        const matchedCustomer = customers.find(
+          c =>
+            c.telefone.replace(/\D/g, '') === normPhone ||
+            c.nome.trim().toLowerCase() === order.clienteNome.trim().toLowerCase()
+        );
+        const addr =
+          order.enderecoEntrega || order.clienteEndereco || matchedCustomer?.endereco || '';
+        return resolveCoordinates(addr, matchedCustomer?.cep, city, state);
+      })
+    );
+    resolvedBatch.forEach((coords, offset) => {
+      stopCoords[start + offset] = coords;
+    });
+  }
+
+  return { originCoords, stopCoords };
+}
+
+export async function computeMultiDeliveryRoutes(
+  originUnit: StoreUnit | undefined,
+  deliveries: Order[],
+  customers: Customer[],
+  maxStopsPerRoute: number,
+  city = 'Salvador',
+  state = 'BA',
+  options?: {
+    routeCount?: number;
+    distributionMode?: RouteDistributionMode;
+  }
+): Promise<OptimizedMultiRouteResult> {
+  const { originCoords, stopCoords } = await resolveOriginAndStopCoords(
+    originUnit,
+    deliveries,
+    customers,
+    city,
+    state
+  );
+
+  if (deliveries.length === 0) {
+    return {
+      originCoords,
+      routes: [],
+      totalDistanceKm: 0,
+      totalDurationMin: 0,
+      usedRoadNetwork: true,
+    };
+  }
+
+  const allPoints: LatLng[] = [originCoords, ...stopCoords];
+  const { durationsMin, distancesKm, usedRoadNetwork } = await buildDrivingMatrix(allPoints);
+
+  return partitionAndOptimizeRoutesFromMatrix({
+    originCoords,
+    deliveries,
+    stopCoords,
+    durationsMin,
+    distancesKm,
+    maxStopsPerRoute,
+    usedRoadNetwork,
+    includeReturnToOrigin: true,
+    routeCount: options?.routeCount,
+    distributionMode: options?.distributionMode,
+  });
+}
+
+export async function computeFastestDeliveryRoute(
+  originUnit: StoreUnit | undefined,
+  deliveries: Order[],
+  customers: Customer[],
+  city = 'Salvador',
+  state = 'BA'
+): Promise<OptimizedRouteResult> {
+  const multi = await computeMultiDeliveryRoutes(
+    originUnit,
+    deliveries,
+    customers,
+    deliveries.length,
+    city,
+    state
+  );
+  const first = multi.routes[0];
+  return {
+    originCoords: multi.originCoords,
+    stops: first?.stops || [],
+    totalDistanceKm: first?.totalDistanceKm || 0,
+    totalDurationMin: first?.totalDurationMin || 0,
+    usedRoadNetwork: multi.usedRoadNetwork,
   };
 }
