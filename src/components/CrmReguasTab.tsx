@@ -13,6 +13,7 @@ import {
   Product,
   StoreUnit,
   UserProfile,
+  WhatsAppConversation,
 } from '../types';
 import {
   PlaybookQueueEligibility,
@@ -28,6 +29,11 @@ import {
   resolveMetaTemplateForTrigger,
 } from '../services/crmWhatsAppAdapter';
 import { useExpandedGroups } from '../hooks/useExpandedGroups';
+import {
+  buildChatTagsLookup,
+  getChatTagColorClass,
+  resolveContactChatTags,
+} from '../utils/chatTags';
 import { formatCurrencyBR } from './CurrencyInput';
 import { SearchInput } from './SearchInput';
 import {
@@ -46,6 +52,7 @@ import {
   Send,
   ShieldOff,
   Star,
+  Tag,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -56,6 +63,7 @@ interface CrmReguasTabProps {
   products: Product[];
   units: StoreUnit[];
   interactions: CrmInteraction[];
+  whatsappConversations?: WhatsAppConversation[];
   reguasConfig: CrmReguasConfig;
   financialRecords: OrderFinancialRecord[];
   financialChannels: FinancialPaymentChannel[];
@@ -218,6 +226,7 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
   products,
   units,
   interactions,
+  whatsappConversations = [],
   reguasConfig,
   financialRecords,
   financialChannels,
@@ -238,6 +247,34 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
   const { isGroupExpanded, toggleGroup } = useExpandedGroups(groupBy);
   const [searchTerm, setSearchTerm] = useState('');
   const [activeSendItem, setActiveSendItem] = useState<PlaybookQueueItem | null>(null);
+
+  const chatTagsLookup = useMemo(
+    () => buildChatTagsLookup(whatsappConversations),
+    [whatsappConversations]
+  );
+
+  const renderCustomerChatTags = (customer: Customer) => {
+    const tags = resolveContactChatTags(chatTagsLookup, {
+      customerId: customer.id,
+      phone: customer.telefone,
+    });
+    if (tags.length === 0) return null;
+    return (
+      <div className="flex flex-wrap items-center gap-1 mt-1">
+        {tags.map(tag => (
+          <span
+            key={tag}
+            className={`inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded-full border font-semibold shrink-0 ${getChatTagColorClass(
+              tag
+            )}`}
+          >
+            <Tag className="w-2.5 h-2.5 shrink-0" />
+            <span>{tag}</span>
+          </span>
+        ))}
+      </div>
+    );
+  };
   const [draftMessage, setDraftMessage] = useState('');
   const [csatNota, setCsatNota] = useState<number | null>(null);
   const [copiedMessage, setCopiedMessage] = useState(false);
@@ -868,6 +905,7 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
             )}
           </div>
           <p className="text-[11px] font-mono text-slate-500 truncate leading-tight mt-0.5">{item.customer.telefone}</p>
+          {renderCustomerChatTags(item.customer)}
         </div>
 
         <div className="text-[11px] leading-snug text-slate-600 bg-slate-50 border border-slate-200/80 rounded-md px-2 py-1">
@@ -1175,6 +1213,7 @@ export const CrmReguasTab: React.FC<CrmReguasTabProps> = ({
                                     {item.customer.telefone}
                                     {unitCode ? ` • ${unitCode}` : ''}
                                   </div>
+                                  {renderCustomerChatTags(item.customer)}
                                 </td>
                                 {showRegraCol && (
                                   <td className="py-2 px-3">

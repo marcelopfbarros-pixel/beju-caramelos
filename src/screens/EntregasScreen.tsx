@@ -159,7 +159,7 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
   orders,
   products,
   units,
-  stock = [],
+  stock: _stock = [],
   customers = [],
   selectedDeliveryIds = [],
   onChangeSelectedDeliveryIds,

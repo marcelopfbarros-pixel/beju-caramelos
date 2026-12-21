@@ -25,6 +25,15 @@ import {
   normalizePhoneKey,
 } from '../utils/crmEngine';
 import { formatPhoneBR } from '../utils/phoneFormat';
+import {
+  CHAT_CUSTOM_TAGS_CONFIG_KEY,
+  CHAT_CUSTOM_TAGS_STORAGE_KEY,
+  DEFAULT_CHAT_CONTACT_TAGS,
+  DEFAULT_CHAT_TAG_KEYS,
+  getChatTagColorClass,
+  isDefaultChatTag,
+  normalizeTagKey,
+} from '../utils/chatTags';
 import { SearchInput } from './SearchInput';
 import { useCompactToolbar } from '../hooks/useCompactToolbar';
 import {
@@ -48,7 +57,7 @@ import {
   ShoppingBag,
   Smartphone,
   Sparkles,
-  Store,
+  Tag,
   UserCheck,
   UserMinus,
   UserPlus,
@@ -62,8 +71,10 @@ interface CrmWhatsAppChatDrawerProps {
   products: Product[];
   crmLeads: CrmLead[];
   userProfile: UserProfile;
+  activeUnitId?: string;
   whatsappConfig: CrmWhatsAppCloudConfig;
   messageRefreshNonce?: number;
+  manualRefreshNonce?: number;
   mode?: 'inline' | 'drawer';
   isOpen?: boolean;
   onClose?: () => void;
@@ -122,6 +133,15 @@ function clampMasterPct(value: number): number {
   return Math.min(MAX_MASTER_PCT, Math.max(MIN_MASTER_PCT, Math.round(value * 10) / 10));
 }
 
+const CHAT_TEMPLATE_HEIGHT_STORAGE_KEY = 'juju_crm_chat_template_height_pct';
+const MIN_TEMPLATE_HEIGHT_PCT = 22;
+const MAX_TEMPLATE_HEIGHT_PCT = 82;
+const DEFAULT_TEMPLATE_KEY_STEP_PCT = 45;
+
+function clampTemplateHeightPct(value: number): number {
+  return Math.min(MAX_TEMPLATE_HEIGHT_PCT, Math.max(MIN_TEMPLATE_HEIGHT_PCT, Math.round(value * 10) / 10));
+}
+
 export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   conversations,
   units,
@@ -129,8 +149,10 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   products,
   crmLeads,
   userProfile,
+  activeUnitId = 'TODAS',
   whatsappConfig,
   messageRefreshNonce = 0,
+  manualRefreshNonce = 0,
   mode = 'inline',
   isOpen = true,
   onClose,
@@ -143,8 +165,26 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   onRegisterCustomerFromChat,
   onImportParsedOrder,
 }) => {
-  const [unitFilter, setUnitFilter] = useState<string>('ALL');
   const [assigneeFilter, setAssigneeFilter] = useState<'ALL' | 'MINE' | 'UNASSIGNED'>('ALL');
+  const [tagFilter, setTagFilter] = useState<string>('TODAS');
+  const [customTags, setCustomTags] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(CHAT_CUSTOM_TAGS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.map(t => String(t || '').trim()).filter(Boolean);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  });
+  const [isTagPickerOpen, setIsTagPickerOpen] = useState(false);
+  const [newTagInput, setNewTagInput] = useState('');
+  const [updatingTags, setUpdatingTags] = useState(false);
+  const tagPickerRef = useRef<HTMLDivElement>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedConvId, setSelectedConvId] = useState<string>('');
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
@@ -163,6 +203,21 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
     return DEFAULT_MASTER_PCT;
   });
   const [isResizing, setIsResizing] = useState(false);
+  const [templateHeightPct, setTemplateHeightPct] = useState<number | null>(() => {
+    try {
+      const saved = window.localStorage.getItem(CHAT_TEMPLATE_HEIGHT_STORAGE_KEY);
+      if (saved !== null) {
+        const parsed = Number(saved);
+        if (Number.isFinite(parsed)) {
+          return clampTemplateHeightPct(parsed);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  });
+  const [isResizingTemplate, setIsResizingTemplate] = useState(false);
 
   const [messages, setMessages] = useState<WhatsAppMessage[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
@@ -185,6 +240,7 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
     previewUrl?: string | null;
   } | null>(null);
   const [claiming, setClaiming] = useState(false);
+  const [updatingUnit, setUpdatingUnit] = useState(false);
   const [refreshingConversations, setRefreshingConversations] = useState(false);
   const [creatingLead, setCreatingLead] = useState(false);
   const [parsingOrder, setParsingOrder] = useState(false);
@@ -204,6 +260,7 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   const sendLockRef = useRef(false);
   const lastMarkedReadKeyRef = useRef<string>('');
   const ackedMetaReadIdsRef = useRef<Set<string>>(new Set());
+  const lastManualRefreshNonceRef = useRef(manualRefreshNonce);
   const pendingPreviewUrlRef = useRef<string | null>(null);
   pendingPreviewUrlRef.current = pendingAttachment?.previewUrl || null;
 
@@ -271,6 +328,20 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const masterWidthPctRef = useRef(masterWidthPct);
   masterWidthPctRef.current = masterWidthPct;
+  const detailBodyRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const templateHeightPctRef = useRef<number | null>(templateHeightPct);
+  templateHeightPctRef.current = templateHeightPct;
+
+  const resetTemplateHeight = useCallback(() => {
+    setTemplateHeightPct(null);
+    templateHeightPctRef.current = null;
+    try {
+      window.localStorage.removeItem(CHAT_TEMPLATE_HEIGHT_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   useEffect(() => {
     if (!isResizing) return;
@@ -310,6 +381,50 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
       window.removeEventListener('pointercancel', handlePointerUp);
     };
   }, [isResizing]);
+
+  useEffect(() => {
+    if (!isResizingTemplate) return;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const container = detailBodyRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const pct = clampTemplateHeightPct(((rect.bottom - e.clientY) / rect.height) * 100);
+      templateHeightPctRef.current = pct;
+      setTemplateHeightPct(pct);
+    };
+
+    const handlePointerUp = () => {
+      setIsResizingTemplate(false);
+      if (templateHeightPctRef.current !== null) {
+        try {
+          window.localStorage.setItem(
+            CHAT_TEMPLATE_HEIGHT_STORAGE_KEY,
+            String(templateHeightPctRef.current)
+          );
+        } catch {
+          // ignore storage errors
+        }
+      }
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, [isResizingTemplate]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 60000);
@@ -397,10 +512,20 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
     [crmLeads]
   );
 
+  const allowedUnitIds = useMemo(() => new Set(allowedUnits.map(u => u.id)), [allowedUnits]);
+  const selectedTopBarUnitId =
+    activeUnitId && activeUnitId !== 'TODAS' && activeUnitId !== 'all' ? activeUnitId : null;
+
   const unitScopedConversations = useMemo(() => {
-    if (unitFilter === 'ALL') return conversations;
-    return conversations.filter(c => c.unidadeId === unitFilter);
-  }, [conversations, unitFilter]);
+    return conversations.filter(c => {
+      if (!c.unidadeId || !unitById.has(c.unidadeId)) return true;
+      if (userProfile.role !== 'ADMIN' && allowedUnitIds.size > 0 && !allowedUnitIds.has(c.unidadeId)) {
+        return false;
+      }
+      if (selectedTopBarUnitId) return c.unidadeId === selectedTopBarUnitId;
+      return true;
+    });
+  }, [conversations, unitById, userProfile.role, allowedUnitIds, selectedTopBarUnitId]);
 
   const assigneeCounts = useMemo(() => {
     let mine = 0;
@@ -419,12 +544,115 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
       if (assigneeFilter === 'UNASSIGNED' && (c.atribuidoParaEmail || c.atribuidoParaNome)) {
         return false;
       }
+      const convTags = c.tags || [];
+      if (tagFilter === '__NO_TAGS__' && convTags.length > 0) return false;
+      if (
+        tagFilter !== 'TODAS' &&
+        tagFilter !== '__NO_TAGS__' &&
+        !convTags.some(t => normalizeTagKey(t) === normalizeTagKey(tagFilter))
+      ) {
+        return false;
+      }
       if (!q) return true;
       const cust = resolveCustomer(c);
-      const hay = `${cust?.nome || ''} ${c.contatoNome || ''} ${c.clienteTelefone} ${c.atribuidoParaNome || ''}`.toLowerCase();
+      const hay = `${cust?.nome || ''} ${c.contatoNome || ''} ${c.clienteTelefone} ${c.atribuidoParaNome || ''} ${convTags.join(' ')}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [unitScopedConversations, assigneeFilter, isConversationMine, searchTerm, resolveCustomer]);
+  }, [unitScopedConversations, assigneeFilter, tagFilter, isConversationMine, searchTerm, resolveCustomer]);
+
+  useEffect(() => {
+    let active = true;
+    SupabaseService.getAppConfig<string[]>(CHAT_CUSTOM_TAGS_CONFIG_KEY)
+      .then(remote => {
+        if (!active || !Array.isArray(remote)) return;
+        const cleaned = remote.map(t => String(t || '').trim()).filter(Boolean);
+        setCustomTags(prev => {
+          const seen = new Set<string>(DEFAULT_CHAT_TAG_KEYS);
+          const merged: string[] = [];
+          for (const t of [...prev, ...cleaned]) {
+            const key = normalizeTagKey(t);
+            if (!key || seen.has(key)) continue;
+            seen.add(key);
+            merged.push(t);
+          }
+          try {
+            window.localStorage.setItem(CHAT_CUSTOM_TAGS_STORAGE_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore storage errors
+          }
+          return merged;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setIsTagPickerOpen(false);
+  }, [selectedConvId]);
+
+  useEffect(() => {
+    if (!isTagPickerOpen) return;
+    const handleMouseDown = (ev: MouseEvent) => {
+      if (tagPickerRef.current && !tagPickerRef.current.contains(ev.target as Node)) {
+        setIsTagPickerOpen(false);
+      }
+    };
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setIsTagPickerOpen(false);
+    };
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isTagPickerOpen]);
+
+  const availableTags = useMemo(() => {
+    const seen = new Set<string>(DEFAULT_CHAT_TAG_KEYS);
+    const extras: string[] = [];
+    for (const raw of customTags) {
+      const cleaned = raw.replace(/\s+/g, ' ').trim();
+      const key = normalizeTagKey(cleaned);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      extras.push(cleaned);
+    }
+    for (const conv of conversations) {
+      for (const raw of conv.tags || []) {
+        const cleaned = raw.replace(/\s+/g, ' ').trim();
+        const key = normalizeTagKey(cleaned);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        extras.push(cleaned);
+      }
+    }
+    extras.sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' }));
+    return [...DEFAULT_CHAT_CONTACT_TAGS, ...extras];
+  }, [customTags, conversations]);
+
+  const tagCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    let noTags = 0;
+    for (const conv of unitScopedConversations) {
+      const tags = conv.tags || [];
+      if (tags.length === 0) {
+        noTags += 1;
+        continue;
+      }
+      const convSeen = new Set<string>();
+      for (const t of tags) {
+        const key = normalizeTagKey(t);
+        if (!key || convSeen.has(key)) continue;
+        convSeen.add(key);
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+    }
+    return { counts, noTags };
+  }, [unitScopedConversations]);
 
   useEffect(() => {
     if (!selectedConvId && filteredConversations.length > 0) {
@@ -439,8 +667,8 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   }, [filteredConversations, selectedConvId]);
 
   const selectedConv = useMemo(
-    () => filteredConversations.find(c => c.id === selectedConvId) || conversations.find(c => c.id === selectedConvId) || null,
-    [filteredConversations, conversations, selectedConvId]
+    () => filteredConversations.find(c => c.id === selectedConvId) || null,
+    [filteredConversations, selectedConvId]
   );
 
   const loadMessagesForConversation = useCallback(async (conversaId: string, silent = false) => {
@@ -476,6 +704,12 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
     if (!selectedConv?.id || messageRefreshNonce <= 0) return;
     void loadMessagesForConversation(selectedConv.id, true);
   }, [selectedConv?.id, messageRefreshNonce, loadMessagesForConversation]);
+
+  useEffect(() => {
+    if (manualRefreshNonce <= lastManualRefreshNonceRef.current) return;
+    lastManualRefreshNonceRef.current = manualRefreshNonce;
+    setFeedback({ type: 'ok', text: 'Conversas e mensagens atualizadas!' });
+  }, [manualRefreshNonce]);
 
   const isViewingSelectedThread =
     isOpen && Boolean(selectedConv?.id) && (isDesktopViewport || mobileShowDetail) && isPageVisible;
@@ -641,11 +875,117 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
     }
   };
 
+  const handleChangeConversationUnit = async (nextUnitId: string) => {
+    if (!selectedConv || updatingUnit) return;
+    const normalizedNext = nextUnitId.trim() || null;
+    const currentUnitId = selectedConv.unidadeId || null;
+    if (normalizedNext === currentUnitId) return;
+    setUpdatingUnit(true);
+    try {
+      const updated = await SupabaseService.updateWhatsAppConversationUnit(
+        selectedConv.id,
+        normalizedNext
+      );
+      const nextConv: WhatsAppConversation = updated || {
+        ...selectedConv,
+        unidadeId: normalizedNext || undefined,
+      };
+      onConversationUpdated?.(nextConv);
+      setFeedback({
+        type: 'ok',
+        text: normalizedNext
+          ? `Unidade da conversa alterada para ${unitById.get(normalizedNext)?.nome || 'selecionada'}.`
+          : 'Conversa marcada como "Sem unidade" (visível em todas as unidades).',
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: 'err',
+        text: err?.message || 'Falha ao alterar a unidade da conversa.',
+      });
+    } finally {
+      setUpdatingUnit(false);
+    }
+  };
+
+  const persistCustomTags = useCallback((next: string[]) => {
+    setCustomTags(next);
+    try {
+      window.localStorage.setItem(CHAT_CUSTOM_TAGS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+    SupabaseService.saveAppConfig(CHAT_CUSTOM_TAGS_CONFIG_KEY, next).catch(err => {
+      console.warn('Falha ao salvar tags personalizadas:', err);
+    });
+  }, []);
+
+  const handleToggleConversationTag = async (tagLabel: string) => {
+    if (!selectedConv || updatingTags) return;
+    const targetKey = normalizeTagKey(tagLabel);
+    const currentTags = selectedConv.tags || [];
+    const exists = currentTags.some(t => normalizeTagKey(t) === targetKey);
+    const nextTags = exists
+      ? currentTags.filter(t => normalizeTagKey(t) !== targetKey)
+      : [...currentTags, tagLabel];
+
+    const previousConv = selectedConv;
+    onConversationUpdated?.({ ...selectedConv, tags: nextTags });
+    setUpdatingTags(true);
+    try {
+      const saved = await SupabaseService.updateWhatsAppConversationTags(
+        selectedConv.id,
+        nextTags
+      );
+      if (saved) {
+        onConversationUpdated?.(saved);
+      }
+    } catch (err: any) {
+      onConversationUpdated?.(previousConv);
+      setFeedback({
+        type: 'err',
+        text: err?.message || 'Falha ao atualizar tags do contato.',
+      });
+    } finally {
+      setUpdatingTags(false);
+    }
+  };
+
+  const handleCreateAndAssignCustomTag = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const cleaned = newTagInput.replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!cleaned || !selectedConv || updatingTags) return;
+
+    const targetKey = normalizeTagKey(cleaned);
+    const existingCanonical = availableTags.find(t => normalizeTagKey(t) === targetKey);
+    const finalLabel = existingCanonical || cleaned;
+
+    if (!existingCanonical && !isDefaultChatTag(finalLabel)) {
+      const nextCatalog = [...customTags, finalLabel];
+      persistCustomTags(nextCatalog);
+    }
+    setNewTagInput('');
+
+    const alreadyAssigned = (selectedConv.tags || []).some(
+      t => normalizeTagKey(t) === targetKey
+    );
+    if (!alreadyAssigned) {
+      await handleToggleConversationTag(finalLabel);
+    }
+  };
+
+  const handleRemoveCustomTagFromCatalog = (tagLabel: string) => {
+    if (isDefaultChatTag(tagLabel)) return;
+    const targetKey = normalizeTagKey(tagLabel);
+    const nextCatalog = customTags.filter(t => normalizeTagKey(t) !== targetKey);
+    persistCustomTags(nextCatalog);
+  };
+
   const handleCreateOpportunity = async () => {
     if (!selectedConv || !onCreateLeadFromChat || creatingLead) return;
     const cust = resolveCustomer(selectedConv);
     const defaultUnitId =
       selectedConv.unidadeId ||
+      selectedTopBarUnitId ||
       whatsappConfig.defaultUnitId ||
       userProfile.unidadePadraoId ||
       allowedUnits[0]?.id ||
@@ -1304,81 +1644,63 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
   const { ref: threadHeaderRef, isCompact: isThreadHeaderCompact } =
     useCompactToolbar<HTMLDivElement>({
       minViewportWidth: 0,
-      deps: [selectedConv?.id, Boolean(selectedOpenLead), selectedConv?.atribuidoParaNome, isSelectedMine],
+      deps: [
+        selectedConv?.id,
+        selectedConv?.unidadeId,
+        Boolean(selectedOpenLead),
+        selectedConv?.atribuidoParaNome,
+        isSelectedMine,
+      ],
     });
 
   const tplBlockedByOptOut = Boolean(
     selectedOptOut && activeApprovedTemplate?.category === 'MARKETING'
   );
+  const isTemplateComposerActive = !(
+    (selectedWindow.active || whatsappConfig.transportMode === 'MANUAL_WA_ME') &&
+    !showTemplateComposerOverride
+  );
 
   const chatContent = (
     <div className="flex-1 min-h-0 min-w-0 w-full max-w-full flex flex-col bg-white border-2 border-emerald-500/80 rounded-2xl overflow-hidden shadow-md">
-      {/* Chat Header */}
-      <div className="px-3.5 py-2.5 sm:px-5 bg-gradient-to-r from-emerald-50 via-teal-50/80 to-emerald-50/40 border-b-2 border-emerald-300 flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-emerald-600 text-white shadow-xs ring-2 ring-emerald-200 shrink-0">
-            <MessageCircle className="w-4 h-4" />
-          </span>
-          <div className="flex items-center gap-2 flex-wrap min-w-0">
-            <h2 className="text-sm font-bold text-slate-900">Chat</h2>
-            <span
-              className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${
-                whatsappConfig.transportMode === 'CLOUD_API'
-                  ? 'bg-emerald-100 border-emerald-400 text-emerald-900'
-                  : 'bg-amber-100 border-amber-400 text-amber-900'
-              }`}
-            >
-              {whatsappConfig.transportMode === 'CLOUD_API' ? 'Realtime Ativo' : 'Modo Manual'}
+      {/* Chat Header (Drawer mode only) */}
+      {mode === 'drawer' && (
+        <div className="px-3.5 py-2.5 sm:px-5 bg-gradient-to-r from-emerald-50 via-teal-50/80 to-emerald-50/40 border-b-2 border-emerald-300 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-emerald-600 text-white shadow-xs ring-2 ring-emerald-200 shrink-0">
+              <MessageCircle className="w-4 h-4" />
             </span>
-          </div>
-        </div>
-
-        <div className="flex flex-nowrap items-center gap-2 w-full sm:w-auto">
-          <div className="relative h-9 flex flex-1 sm:flex-initial sm:w-56 items-center gap-1.5 border-2 border-emerald-300 focus-within:border-emerald-500 rounded-lg bg-white pl-2.5 pr-7 min-w-0 shadow-2xs">
-            <Store className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-            <select
-              value={unitFilter}
-              onChange={e => setUnitFilter(e.target.value)}
-              aria-label="Filtrar conversas por unidade"
-              style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none', backgroundImage: 'none' }}
-              className="appearance-none bg-transparent py-1 pr-5 -mr-5 text-xs leading-normal font-semibold text-slate-800 focus:outline-none cursor-pointer min-w-0 flex-1 truncate"
-            >
-              <option value="ALL">Unidades Permitidas (Todas)</option>
-              {allowedUnits.map(u => (
-                <option key={u.id} value={u.id}>
-                  {u.nome}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-emerald-700 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+            <h2 className="text-sm font-bold text-slate-900">Chat</h2>
           </div>
 
-          {onRefreshConversations && (
-            <button
-              type="button"
-              disabled={refreshingConversations}
-              onClick={() => void handleRefreshAll()}
-              title="Atualizar conversas e mensagens"
-              aria-label="Atualizar conversas e mensagens"
-              className="h-9 w-9 rounded-lg border-2 border-emerald-300 bg-white hover:bg-emerald-50 inline-flex items-center justify-center text-emerald-700 cursor-pointer shrink-0 shadow-2xs disabled:opacity-60"
-            >
-              <RefreshCw className={`w-4 h-4 ${refreshingConversations ? 'animate-spin' : ''}`} />
-            </button>
-          )}
+          <div className="flex flex-nowrap items-center gap-2 shrink-0">
+            {onRefreshConversations && (
+              <button
+                type="button"
+                disabled={refreshingConversations}
+                onClick={() => void handleRefreshAll()}
+                title="Atualizar conversas e mensagens"
+                aria-label="Atualizar conversas e mensagens"
+                className="h-9 w-9 rounded-lg border-2 border-emerald-300 bg-white hover:bg-emerald-50 inline-flex items-center justify-center text-emerald-700 cursor-pointer shrink-0 shadow-2xs disabled:opacity-60"
+              >
+                <RefreshCw className={`w-4 h-4 ${refreshingConversations ? 'animate-spin' : ''}`} />
+              </button>
+            )}
 
-          {mode === 'drawer' && onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              title="Fechar Chat"
-              aria-label="Fechar Chat"
-              className="h-9 w-9 rounded-lg border-2 border-slate-300 bg-white hover:bg-slate-50 inline-flex items-center justify-center text-slate-600 cursor-pointer shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                title="Fechar Chat"
+                aria-label="Fechar Chat"
+                className="h-9 w-9 rounded-lg border-2 border-slate-300 bg-white hover:bg-slate-50 inline-flex items-center justify-center text-slate-600 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {feedback && (
         <div
@@ -1412,9 +1734,20 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
               <span className="text-[11px] font-extrabold uppercase tracking-wide text-emerald-950">
                 Conversas Recentes ({filteredConversations.length})
               </span>
-              <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-white border border-emerald-300 text-emerald-800">
-                Coexistence
-              </span>
+              <div className="flex flex-col items-end gap-1 shrink-0">
+                <span
+                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full border leading-tight ${
+                    whatsappConfig.transportMode === 'CLOUD_API'
+                      ? 'bg-emerald-100 border-emerald-400 text-emerald-900'
+                      : 'bg-amber-100 border-amber-400 text-amber-900'
+                  }`}
+                >
+                  {whatsappConfig.transportMode === 'CLOUD_API' ? 'Realtime Ativo' : 'Modo Manual'}
+                </span>
+                <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-white border border-emerald-300 text-emerald-800 leading-tight">
+                  Coexistence
+                </span>
+              </div>
             </div>
             <SearchInput
               value={searchTerm}
@@ -1444,6 +1777,30 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                   {tab.label}
                 </button>
               ))}
+            </div>
+            <div className="relative h-9 flex items-center bg-white border border-emerald-300 rounded-lg pl-7 pr-7 overflow-hidden">
+              <Tag className="w-3.5 h-3.5 text-emerald-700 pointer-events-none absolute left-2 top-1/2 -translate-y-1/2" />
+              <select
+                value={tagFilter}
+                onChange={e => setTagFilter(e.target.value)}
+                aria-label="Filtrar conversas por tag"
+                style={{
+                  WebkitAppearance: 'none',
+                  MozAppearance: 'none',
+                  appearance: 'none',
+                  backgroundImage: 'none',
+                }}
+                className="w-full appearance-none bg-transparent py-1 text-xs font-semibold text-slate-800 focus:outline-none cursor-pointer truncate"
+              >
+                <option value="TODAS">Todas as tags ({unitScopedConversations.length})</option>
+                <option value="__NO_TAGS__">Sem tags ({tagCounts.noTags})</option>
+                {availableTags.map(tag => (
+                  <option key={tag} value={tag}>
+                    {tag} ({tagCounts.counts.get(normalizeTagKey(tag)) || 0})
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-emerald-700 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
             </div>
           </div>
 
@@ -1498,13 +1855,21 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                     <span className="text-[11px] font-mono text-slate-600 shrink-0">
                       {formatPhoneBR(conv.clienteTelefone) || conv.clienteTelefone}
                     </span>
-                    {unit && (
+                    {unit ? (
                       <span
                         className={`text-[10px] px-1.5 py-0.5 rounded-full border font-bold shrink-0 ${getUnitBadgeClass(
                           unit.id
                         )}`}
                       >
                         {unit.nome}
+                      </span>
+                    ) : (
+                      <span
+                        title="Conversa sem unidade vinculada — visível em todas as unidades"
+                        className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-rose-600 text-white border border-rose-700 font-extrabold uppercase tracking-wide shadow-xs ring-2 ring-rose-300/80 animate-pulse shrink-0"
+                      >
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>Sem unidade</span>
                       </span>
                     )}
                     {conv.atribuidoParaNome && (
@@ -1538,6 +1903,17 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                         LGPD Opt-Out
                       </span>
                     )}
+                    {(conv.tags || []).map(tag => (
+                      <span
+                        key={tag}
+                        className={`inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded-full border font-semibold shrink-0 ${getChatTagColorClass(
+                          tag
+                        )}`}
+                      >
+                        <Tag className="w-2.5 h-2.5 shrink-0" />
+                        <span>{tag}</span>
+                      </span>
+                    ))}
                     <span className="ml-auto flex items-center gap-1.5 shrink-0">
                       {conv.naoLidasCount > 0 && (
                         <span className="px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shadow-xs">
@@ -1602,7 +1978,8 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
 
         {/* Detail Pane */}
         <div
-          className={`flex-1 flex flex-col bg-[#eef4f1] min-w-0 min-h-0 ${
+          style={{ containerType: 'size' }}
+          className={`flex-1 flex flex-col bg-[#eef4f1] min-w-0 min-h-0 overflow-hidden ${
             mobileShowDetail ? 'flex' : 'hidden md:flex'
           }`}
         >
@@ -1637,15 +2014,59 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                     <span className="text-[11px] text-slate-600 font-mono shrink-0">
                       {formatPhoneBR(selectedConv.clienteTelefone) || selectedConv.clienteTelefone}
                     </span>
-                    {selectedUnit && (
-                      <span
-                        className={`text-[11px] px-2 py-0.5 rounded-full border font-bold shrink-0 ${getUnitBadgeClass(
-                          selectedUnit.id
-                        )}`}
-                      >
-                        {selectedUnit.nome}
-                      </span>
-                    )}
+                    {(() => {
+                      const selectableUnits =
+                        selectedUnit && !allowedUnits.some(u => u.id === selectedUnit.id)
+                          ? [selectedUnit, ...allowedUnits]
+                          : allowedUnits;
+                      return (
+                        <div
+                          className={`relative inline-flex items-center rounded-full border h-6 pl-2 pr-5 shrink-0 transition-colors ${
+                            selectedUnit
+                              ? `${getUnitBadgeClass(selectedUnit.id)} font-bold text-[11px]`
+                              : 'bg-rose-600 text-white border-rose-700 font-extrabold uppercase tracking-wide text-[11px] shadow-xs ring-2 ring-rose-300/80'
+                          }`}
+                        >
+                          {!selectedUnit && <AlertTriangle className="w-3 h-3 shrink-0 mr-1" />}
+                          <select
+                            value={selectedUnit ? selectedUnit.id : ''}
+                            disabled={updatingUnit}
+                            onChange={e => void handleChangeConversationUnit(e.target.value)}
+                            aria-label="Alterar unidade da conversa"
+                            title={
+                              selectedUnit
+                                ? 'Clique para alterar a unidade desta conversa'
+                                : 'Conversa sem unidade vinculada — clique para atribuir uma unidade'
+                            }
+                            style={{
+                              WebkitAppearance: 'none',
+                              MozAppearance: 'none',
+                              appearance: 'none',
+                              backgroundImage: 'none',
+                            }}
+                            className="appearance-none bg-transparent py-0 pr-1 text-[11px] leading-tight focus:outline-none cursor-pointer disabled:cursor-wait"
+                          >
+                            <option value="" className="bg-white text-slate-900 font-medium normal-case">
+                              Sem unidade
+                            </option>
+                            {selectableUnits.map(u => (
+                              <option
+                                key={u.id}
+                                value={u.id}
+                                className="bg-white text-slate-900 font-medium normal-case"
+                              >
+                                {u.nome}
+                              </option>
+                            ))}
+                          </select>
+                          {updatingUnit ? (
+                            <Loader2 className="w-3 h-3 animate-spin pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3 opacity-80 pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2" />
+                          )}
+                        </div>
+                      );
+                    })()}
                     {selectedConv.atribuidoParaNome && (
                       <span className="text-[11px] px-2 py-0.5 rounded-full bg-sky-100 border border-sky-300 text-sky-900 font-medium shrink-0">
                         Em atendimento: <strong>{selectedConv.atribuidoParaNome}</strong>
@@ -1751,6 +2172,130 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                 </div>
               </div>
 
+              {/* Contact Tags Strip */}
+              <div className="px-3 sm:px-4 py-1.5 border-b border-slate-200 bg-white/95 flex flex-wrap items-center gap-1.5 shrink-0">
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 shrink-0">
+                  <Tag className="w-3.5 h-3.5" />
+                  <span>Tags:</span>
+                </span>
+                {(selectedConv.tags || []).map(tag => (
+                  <span
+                    key={tag}
+                    className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border font-semibold shrink-0 ${getChatTagColorClass(
+                      tag
+                    )}`}
+                  >
+                    <span>{tag}</span>
+                    <button
+                      type="button"
+                      disabled={updatingTags}
+                      onClick={() => void handleToggleConversationTag(tag)}
+                      title={`Remover tag ${tag}`}
+                      aria-label={`Remover tag ${tag}`}
+                      className="rounded-full hover:bg-black/10 p-0.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                ))}
+                <div ref={tagPickerRef} className="relative">
+                  <button
+                    type="button"
+                    disabled={updatingTags}
+                    onClick={() => setIsTagPickerOpen(prev => !prev)}
+                    aria-expanded={isTagPickerOpen}
+                    aria-label="Gerenciar tags do contato"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-dashed border-slate-300 hover:border-emerald-400 hover:bg-emerald-50 text-slate-700 text-[11px] font-semibold cursor-pointer disabled:opacity-50 transition-colors"
+                  >
+                    {updatingTags ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Plus className="w-3 h-3" />
+                    )}
+                    <span>Tag</span>
+                  </button>
+
+                  {isTagPickerOpen && (
+                    <div className="absolute left-0 top-full mt-1.5 z-30 w-64 sm:w-72 max-w-[calc(100vw-2rem)] bg-white rounded-xl border border-slate-300 shadow-xl p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+                        <span className="text-xs font-bold text-slate-800">Tags do contato</span>
+                        <button
+                          type="button"
+                          onClick={() => setIsTagPickerOpen(false)}
+                          aria-label="Fechar seletor de tags"
+                          className="p-0.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="max-h-48 overflow-y-auto space-y-1 pr-0.5">
+                        {availableTags.map(tag => {
+                          const assigned = (selectedConv.tags || []).some(
+                            t => normalizeTagKey(t) === normalizeTagKey(tag)
+                          );
+                          const isCustom = !isDefaultChatTag(tag);
+                          return (
+                            <div key={tag} className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={updatingTags}
+                                onClick={() => void handleToggleConversationTag(tag)}
+                                className={`flex-1 min-w-0 flex items-center justify-between gap-2 px-2 py-1 rounded-lg border text-left text-[11px] font-semibold cursor-pointer transition-colors ${
+                                  assigned
+                                    ? `${getChatTagColorClass(tag)} ring-1 ring-inset ring-black/10`
+                                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                <span className="truncate">{tag}</span>
+                                {assigned && <Check className="w-3.5 h-3.5 shrink-0" />}
+                              </button>
+                              {isCustom && !assigned && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveCustomTagFromCatalog(tag)}
+                                  title={`Excluir "${tag}" das sugestões`}
+                                  aria-label={`Excluir "${tag}" das sugestões`}
+                                  className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 pt-2 border-t border-slate-100">
+                        <input
+                          type="text"
+                          maxLength={40}
+                          value={newTagInput}
+                          onChange={e => setNewTagInput(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleCreateAndAssignCustomTag();
+                            }
+                          }}
+                          placeholder="Criar nova tag..."
+                          className="flex-1 min-w-0 h-8 px-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-500"
+                        />
+                        <button
+                          type="button"
+                          disabled={!newTagInput.trim() || updatingTags}
+                          onClick={() => void handleCreateAndAssignCustomTag()}
+                          className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Criar</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
               {/* Banners */}
               <div className="px-3 sm:px-4 py-2.5 bg-white border-b-2 border-slate-200 space-y-2 shrink-0">
                 {selectedWindow.active ? (
@@ -1846,8 +2391,10 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                 </div>
               )}
 
-              {/* Messages Timeline */}
-              <div className="flex-1 min-h-0 p-3 sm:p-4 space-y-3 overflow-y-auto">
+              {/* Messages Timeline + Resizable Composer */}
+              <div ref={detailBodyRef} className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                {/* Messages Timeline */}
+                <div className="flex-1 min-h-0 p-3 sm:p-4 space-y-3 overflow-y-auto">
                 {loadingMessages ? (
                   <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-600">
                     <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
@@ -1948,10 +2495,72 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                 <div ref={messagesEndRef} />
               </div>
 
+              {/* Resizable Horizontal Divider for Modelo Meta Aprovado */}
+              {isTemplateComposerActive && (
+                <div
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label="Redimensionar altura da seção Modelo Meta Aprovado"
+                  aria-valuemin={MIN_TEMPLATE_HEIGHT_PCT}
+                  aria-valuemax={MAX_TEMPLATE_HEIGHT_PCT}
+                  aria-valuenow={Math.round(templateHeightPct ?? DEFAULT_TEMPLATE_KEY_STEP_PCT)}
+                  tabIndex={0}
+                  title="Arraste para ajustar a altura (duplo clique para restaurar)"
+                  onPointerDown={e => {
+                    e.preventDefault();
+                    setIsResizingTemplate(true);
+                  }}
+                  onDoubleClick={resetTemplateHeight}
+                  onKeyDown={e => {
+                    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+                    e.preventDefault();
+                    let basePct = templateHeightPct;
+                    if (basePct === null) {
+                      const bodyRect = detailBodyRef.current?.getBoundingClientRect();
+                      const compRect = composerRef.current?.getBoundingClientRect();
+                      basePct =
+                        bodyRect && compRect && bodyRect.height > 0
+                          ? (compRect.height / bodyRect.height) * 100
+                          : DEFAULT_TEMPLATE_KEY_STEP_PCT;
+                    }
+                    const delta = e.key === 'ArrowUp' ? 3 : -3;
+                    const next = clampTemplateHeightPct(basePct + delta);
+                    setTemplateHeightPct(next);
+                    try {
+                      window.localStorage.setItem(CHAT_TEMPLATE_HEIGHT_STORAGE_KEY, String(next));
+                    } catch {
+                      // ignore storage errors
+                    }
+                  }}
+                  className={`flex items-center justify-center h-2 shrink-0 cursor-row-resize touch-none select-none transition-colors group focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                    isResizingTemplate ? 'bg-emerald-500' : 'bg-emerald-200/80 hover:bg-emerald-400'
+                  }`}
+                >
+                  <span
+                    className={`h-1 w-10 rounded-full transition-colors ${
+                      isResizingTemplate ? 'bg-white' : 'bg-emerald-600/60 group-hover:bg-white'
+                    }`}
+                  />
+                </div>
+              )}
+
               {/* Composer */}
-              <div className="p-3 sm:p-4 border-t-2 border-emerald-300 bg-white shadow-[0_-2px_8px_rgba(15,23,42,0.04)] shrink-0">
-                {(selectedWindow.active || whatsappConfig.transportMode === 'MANUAL_WA_ME') &&
-                !showTemplateComposerOverride ? (
+              <div
+                ref={composerRef}
+                style={
+                  isTemplateComposerActive && templateHeightPct !== null
+                    ? { height: `${templateHeightPct}%` }
+                    : undefined
+                }
+                className={`p-3 sm:p-4 bg-white shadow-[0_-2px_8px_rgba(15,23,42,0.04)] shrink-0 flex flex-col overflow-hidden ${
+                  isTemplateComposerActive
+                    ? templateHeightPct !== null
+                      ? 'border-t border-emerald-200'
+                      : 'border-t border-emerald-200 max-h-[70%]'
+                    : 'border-t-2 border-emerald-300'
+                }`}
+              >
+                {!isTemplateComposerActive ? (
                   <div className="space-y-2">
                     {pendingAttachment && pendingAttachment.conversaId === selectedConv.id && (
                       <div className="rounded-lg border border-emerald-300 bg-emerald-50/80 px-2.5 py-2 flex items-center justify-between gap-2">
@@ -2049,9 +2658,9 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                     </form>
                   </div>
                 ) : (
-                  <div className="space-y-2.5">
+                  <div className={`${templateHeightPct !== null ? 'flex-1' : 'flex-initial'} min-h-0 flex flex-col gap-2.5`}>
                     {/* Cabeçalho claro do seletor de Modelos Meta */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
                       <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                         <span className="text-[11px] font-extrabold uppercase tracking-wide text-slate-800">
                           Modelo Meta Aprovado
@@ -2103,13 +2712,13 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                     </div>
 
                     {metaTemplatesSyncError && (
-                      <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+                      <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900 shrink-0">
                         {metaTemplatesSyncError}
                       </div>
                     )}
 
                     {availableApprovedTemplates.length === 0 ? (
-                      <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                      <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2 shrink-0">
                         <span>
                           {loadingMetaTemplates
                             ? 'Consultando modelos aprovados na sua conta Meta...'
@@ -2118,7 +2727,7 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                       </div>
                     ) : (
                       <>
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
                           <div className="relative flex-1 h-9 flex items-center border-2 border-slate-300 focus-within:border-emerald-500 rounded-lg bg-white pl-2.5 pr-8 min-w-[200px] overflow-hidden">
                             <select
                               value={activeApprovedTemplate?.key || ''}
@@ -2158,7 +2767,7 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                         </div>
 
                         {activeApprovedTemplate && activeApprovedTemplate.paramCount > 0 && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 shrink-0 max-h-32 overflow-y-auto">
                             {Array.from({ length: activeApprovedTemplate.paramCount }).map(
                               (_, idx) => {
                                 const token = activeApprovedTemplate.paramTokens[idx];
@@ -2197,33 +2806,40 @@ export const CrmWhatsAppChatDrawer: React.FC<CrmWhatsAppChatDrawerProps> = ({
                         )}
 
                         {tplBlockedByOptOut ? (
-                          <div className="rounded-lg border border-rose-300 bg-rose-50 p-2.5 text-xs text-rose-800 font-bold">
+                          <div className="rounded-lg border border-rose-300 bg-rose-50 p-2.5 text-xs text-rose-800 font-bold shrink-0">
                             Bloqueado por LGPD Opt-Out: escolha um modelo UTILITY.
                           </div>
                         ) : (
-                          <div className="rounded-xl border border-emerald-300 bg-emerald-50/75 p-3 space-y-1">
-                            <span className="block text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-800">
-                              Prévia exata da mensagem que será enviada
+                          <div
+                            className={`rounded-xl border border-emerald-300 bg-emerald-50/75 flex flex-col flex-initial min-h-0 overflow-hidden ${
+                              templateHeightPct === null ? 'max-h-[50cqh]' : ''
+                            }`}
+                          >
+                            <span className="block shrink-0 px-3 pt-2.5 pb-1 text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-800">
+                              Prévia da mensagem
                             </span>
-                            {renderedMetaPreview.header && (
-                              <p className="text-xs font-bold text-slate-900 whitespace-pre-wrap">
-                                {renderedMetaPreview.header}
+                            <div className="min-h-0 px-3 pb-2.5 space-y-1 overflow-auto">
+                              {renderedMetaPreview.header && (
+                                <p className="text-xs font-bold text-slate-900 whitespace-pre-wrap">
+                                  {renderedMetaPreview.header}
+                                </p>
+                              )}
+                              <p className="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">
+                                {renderedMetaPreview.body}
                               </p>
-                            )}
-                            <p className="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">
-                              {renderedMetaPreview.body}
-                            </p>
-                            {renderedMetaPreview.footer && (
-                              <p className="text-[11px] text-slate-500 whitespace-pre-wrap pt-0.5">
-                                {renderedMetaPreview.footer}
-                              </p>
-                            )}
+                              {renderedMetaPreview.footer && (
+                                <p className="text-[11px] text-slate-500 whitespace-pre-wrap pt-0.5">
+                                  {renderedMetaPreview.footer}
+                                </p>
+                              )}
+                            </div>
                           </div>
                         )}
                       </>
                     )}
                   </div>
                 )}
+              </div>
               </div>
             </>
           )}

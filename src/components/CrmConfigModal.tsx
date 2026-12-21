@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CrmPlaybookConfig,
   CrmPlaybookTriggerType,
@@ -9,6 +9,9 @@ import {
   CrmStageConfig,
   CrmWhatsAppCloudConfig,
   MetaHealthcheckUnitResult,
+  MetaSyncedTemplate,
+  MetaTemplateCategory,
+  MetaTemplateMapping,
   StoreUnit,
 } from '../types';
 import { SupabaseService } from '../services/supabaseService';
@@ -46,6 +49,7 @@ import {
   MessageCircle,
   MessageSquare,
   Paperclip,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -130,6 +134,27 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
   const [healthcheckMessage, setHealthcheckMessage] = useState<string | null>(null);
   const [syncingTemplates, setSyncingTemplates] = useState(false);
   const [syncTemplatesMessage, setSyncTemplatesMessage] = useState<string | null>(null);
+  const [syncedMetaTemplates, setSyncedMetaTemplates] = useState<MetaSyncedTemplate[]>([]);
+  const [metaTemplatesLoadedOnce, setMetaTemplatesLoadedOnce] = useState(false);
+  const [editingMetaTemplate, setEditingMetaTemplate] = useState<{
+    triggerKey?: string | null;
+    templateId?: string | null;
+    existingStatus?: string | null;
+    name: string;
+    language: string;
+    category: MetaTemplateCategory;
+    headerText: string;
+    bodyText: string;
+    footerText: string;
+    exampleParams: string[];
+  } | null>(null);
+  const [submittingMetaTemplate, setSubmittingMetaTemplate] = useState(false);
+  const [deletingMetaTemplateName, setDeletingMetaTemplateName] = useState<string | null>(null);
+  const [metaTemplateEditorFeedback, setMetaTemplateEditorFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+  const metaBodyTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [migrateKeys, setMigrateKeys] = useState<Set<string>>(() => new Set());
   const [selectedPlaybookId, setSelectedPlaybookId] = useState<string>('');
@@ -154,6 +179,9 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
     setProspApiCostConfirmed(normWa.defaultProspectQueueMode === 'API');
     setHealthcheckMessage(null);
     setSyncTemplatesMessage(null);
+    setMetaTemplatesLoadedOnce(false);
+    setEditingMetaTemplate(null);
+    setMetaTemplateEditorFeedback(null);
     setCopiedWebhook(false);
     setMigrateKeys(new Set());
     setSelectedPlaybookId(reguasConfig.playbooks[0]?.id || '');
@@ -168,6 +196,122 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, onClose]);
+
+  const applySyncedMetaToMapping = useCallback(
+    (mapping: MetaTemplateMapping, match: MetaSyncedTemplate, nowIso: string): MetaTemplateMapping => {
+      const nextCategory: MetaTemplateCategory =
+        match.category === 'UTILITY' ? 'UTILITY' : 'MARKETING';
+      let nextParams = mapping.params;
+      if (typeof match.paramCount === 'number') {
+        if (match.paramCount === 0) {
+          nextParams = [];
+        } else {
+          const fallbackTokens = ['primeiro_nome', 'link_cardapio', 'unidade'];
+          nextParams = Array.from(
+            { length: match.paramCount },
+            (_, idx) => mapping.params[idx] || fallbackTokens[idx] || 'primeiro_nome'
+          );
+        }
+      }
+      return {
+        ...mapping,
+        language: match.language || mapping.language || 'pt_BR',
+        category: nextCategory,
+        params: nextParams,
+        status: match.status,
+        lastSyncedAt: nowIso,
+      };
+    },
+    []
+  );
+
+  const handleSyncMetaTemplates = useCallback(async () => {
+    setSyncingTemplates(true);
+    setSyncTemplatesMessage(null);
+    try {
+      const res = await SupabaseService.syncMetaTemplates();
+      if (!res.ok) {
+        setSyncTemplatesMessage(res.message || 'Não foi possível sincronizar modelos da WABA.');
+        return;
+      }
+      const synced = res.templates || [];
+      setSyncedMetaTemplates(synced);
+      const nowIso = new Date().toISOString();
+      setDraftWhatsApp(prev => {
+        const nextTemplates = { ...prev.metaTemplates };
+        for (const [k, mapping] of Object.entries(nextTemplates)) {
+          const match = synced.find(t => t.name === mapping.name);
+          if (match) {
+            nextTemplates[k] = applySyncedMetaToMapping(mapping, match, nowIso);
+          }
+        }
+        return { ...prev, metaTemplates: nextTemplates };
+      });
+      if (typeof res.marketingUsed === 'number') {
+        setLiveMarketingUsed(res.marketingUsed);
+      }
+      setSyncTemplatesMessage(`${synced.length} modelo(s) consultados na WABA Meta.`);
+    } catch (err: any) {
+      setSyncTemplatesMessage(err?.message || 'Erro ao sincronizar modelos Meta.');
+    } finally {
+      setSyncingTemplates(false);
+    }
+  }, [applySyncedMetaToMapping]);
+
+  useEffect(() => {
+    if (
+      !isOpen ||
+      activeTab !== 'CANAL_WHATSAPP' ||
+      draftWhatsApp.transportMode !== 'CLOUD_API' ||
+      metaTemplatesLoadedOnce
+    ) {
+      return;
+    }
+    setMetaTemplatesLoadedOnce(true);
+    void handleSyncMetaTemplates();
+  }, [isOpen, activeTab, draftWhatsApp.transportMode, metaTemplatesLoadedOnce, handleSyncMetaTemplates]);
+
+  const metaEditorAnalysis = useMemo(() => {
+    if (!editingMetaTemplate) {
+      return { maxParam: 0, errors: [] as string[], previewBody: '' };
+    }
+    const body = editingMetaTemplate.bodyText.trim();
+    const errors: string[] = [];
+    if (!body) {
+      errors.push('Digite o texto da mensagem.');
+    } else {
+      if (/^\{\{\d+\}\}/.test(body) || /\{\{\d+\}\}$/.test(body)) {
+        errors.push('O texto não pode começar nem terminar com uma variável ({{1}}, {{2}}).');
+      }
+    }
+    const found = new Set<number>();
+    let maxParam = 0;
+    const re = /\{\{(\d+)\}\}/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(body)) !== null) {
+      const idx = Number(m[1]);
+      if (!Number.isFinite(idx) || idx < 1) {
+        errors.push('Variáveis devem iniciar em {{1}}.');
+      } else {
+        found.add(idx);
+        if (idx > maxParam) maxParam = idx;
+      }
+    }
+    for (let i = 1; i <= maxParam; i++) {
+      if (!found.has(i)) {
+        errors.push(`Sequência inválida: falta {{${i}}} antes de {{${maxParam}}}.`);
+      }
+    }
+    if (!editingMetaTemplate.templateId && !editingMetaTemplate.name.trim()) {
+      errors.push('Informe o nome do modelo.');
+    }
+    const previewBody = body.replace(/\{\{(\d+)\}\}/g, (_, nStr) => {
+      const idx = Number(nStr) - 1;
+      const val = editingMetaTemplate.exampleParams[idx]?.trim();
+      return val || `[Exemplo ${nStr}]`;
+    });
+    return { maxParam, errors, previewBody };
+  }, [editingMetaTemplate]);
 
   if (!isOpen) return null;
 
@@ -419,39 +563,222 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
     }
   };
 
-  const handleSyncMetaTemplates = async () => {
-    setSyncingTemplates(true);
-    setSyncTemplatesMessage(null);
+  const openMetaTemplateEditor = (params: {
+    triggerKey?: string;
+    existing?: MetaSyncedTemplate;
+    defaultName?: string;
+    defaultCategory?: MetaTemplateCategory;
+    defaultLanguage?: string;
+  }) => {
+    setMetaTemplateEditorFeedback(null);
+    if (params.existing) {
+      const ex = params.existing;
+      const pCount = ex.paramCount || 0;
+      const samples = Array.from({ length: pCount }, (_, i) => ex.exampleParams?.[i] || '');
+      setEditingMetaTemplate({
+        triggerKey: params.triggerKey || null,
+        templateId: ex.id || null,
+        existingStatus: ex.status || null,
+        name: ex.name,
+        language: ex.language || 'pt_BR',
+        category: ex.category === 'UTILITY' ? 'UTILITY' : 'MARKETING',
+        headerText: ex.headerText || '',
+        bodyText: ex.bodyText || '',
+        footerText: ex.footerText || '',
+        exampleParams: samples,
+      });
+      return;
+    }
+
+    const starterByTrigger: Record<
+      string,
+      { bodyText: string; examples: string[]; category: MetaTemplateCategory }
+    > = {
+      pre_entrega: {
+        category: 'UTILITY',
+        bodyText:
+          'Olá {{1}}! Seu pedido da Beju Caramelos está confirmado para {{2}} na unidade {{3}}. Qualquer dúvida, estamos à disposição!',
+        examples: ['Maria', '21/12/2026', 'Horto'],
+      },
+      pos_entrega: {
+        category: 'UTILITY',
+        bodyText:
+          'Olá {{1}}! Esperamos que tenha adorado {{2}} da Beju Caramelos. Conte sempre com a gente!',
+        examples: ['Maria', 'Caramelo Tradicional 200g'],
+      },
+      aniversario: {
+        category: 'MARKETING',
+        bodyText:
+          'Feliz aniversário, {{1}}! Que seu dia seja muito doce. Confira nosso cardápio especial da Beju Caramelos: {{2}} — esperamos você!',
+        examples: ['Maria', 'https://juju-delivery-app.netlify.app/?cardapio=1'],
+      },
+      reativacao: {
+        category: 'MARKETING',
+        bodyText:
+          'Olá {{1}}! Sentimos sua falta na Beju Caramelos. Que tal pedir {{2}} novamente? Acesse nosso cardápio: {{3}} — estamos te esperando!',
+        examples: ['Maria', 'Caramelo de Café 200g', 'https://juju-delivery-app.netlify.app/?cardapio=1'],
+      },
+      prospeccao_inicial: {
+        category: 'MARKETING',
+        bodyText:
+          'Olá {{1}}! Tudo bem? Conheça os caramelos artesanais da Beju Caramelos. Veja nosso cardápio atualizado aqui: {{2}} — qualquer dúvida, estamos por aqui!',
+        examples: ['Maria', 'https://juju-delivery-app.netlify.app/?cardapio=1&campanha=PROSPECCAO'],
+      },
+    };
+    const starter = params.triggerKey ? starterByTrigger[params.triggerKey] : undefined;
+    setEditingMetaTemplate({
+      triggerKey: params.triggerKey || null,
+      templateId: null,
+      existingStatus: null,
+      name: params.defaultName || 'juju_novo_modelo_v1',
+      language: params.defaultLanguage || 'pt_BR',
+      category: starter?.category || params.defaultCategory || 'MARKETING',
+      headerText: '',
+      bodyText:
+        starter?.bodyText ||
+        'Olá {{1}}! Temos uma novidade especial da Beju Caramelos para você. Qualquer dúvida, estamos por aqui!',
+      footerText: '',
+      exampleParams: starter?.examples || ['Maria'],
+    });
+  };
+
+  const handleInsertMetaEditorVar = (varIndex: number) => {
+    if (!editingMetaTemplate) return;
+    const token = `{{${varIndex}}}`;
+    const ta = metaBodyTextareaRef.current;
+    if (ta && typeof ta.selectionStart === 'number') {
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd ?? start;
+      const nextBody =
+        editingMetaTemplate.bodyText.slice(0, start) +
+        token +
+        editingMetaTemplate.bodyText.slice(end);
+      setEditingMetaTemplate(prev => (prev ? { ...prev, bodyText: nextBody } : prev));
+      window.requestAnimationFrame(() => {
+        ta.focus();
+        const pos = start + token.length;
+        ta.setSelectionRange(pos, pos);
+      });
+    } else {
+      setEditingMetaTemplate(prev =>
+        prev ? { ...prev, bodyText: `${prev.bodyText} ${token}`.trim() } : prev
+      );
+    }
+  };
+
+  const handleSubmitMetaTemplate = async () => {
+    if (!editingMetaTemplate || submittingMetaTemplate) return;
+    if (metaEditorAnalysis.errors.length > 0) {
+      setMetaTemplateEditorFeedback({
+        type: 'err',
+        text: metaEditorAnalysis.errors[0],
+      });
+      return;
+    }
+
+    setSubmittingMetaTemplate(true);
+    setMetaTemplateEditorFeedback(null);
     try {
-      const res = await SupabaseService.syncMetaTemplates();
+      const allowCategoryEdit =
+        Boolean(editingMetaTemplate.templateId) &&
+        (editingMetaTemplate.existingStatus || '').toUpperCase() !== 'APPROVED';
+      const samples = Array.from(
+        { length: metaEditorAnalysis.maxParam },
+        (_, i) => editingMetaTemplate.exampleParams[i]?.trim() || `Exemplo ${i + 1}`
+      );
+      const res = await SupabaseService.upsertMetaTemplate({
+        templateId: editingMetaTemplate.templateId || null,
+        name: editingMetaTemplate.name,
+        language: editingMetaTemplate.language,
+        category: editingMetaTemplate.category,
+        headerText: editingMetaTemplate.headerText.trim() || null,
+        bodyText: editingMetaTemplate.bodyText.trim(),
+        footerText: editingMetaTemplate.footerText.trim() || null,
+        exampleParams: samples,
+        allowCategoryEdit,
+      });
+
       if (!res.ok) {
-        setSyncTemplatesMessage(res.message || 'Não foi possível sincronizar modelos da WABA.');
+        setMetaTemplateEditorFeedback({
+          type: 'err',
+          text: res.message || 'Erro ao enviar modelo para análise da Meta.',
+        });
         return;
       }
-      const synced = res.templates || [];
-      const nowIso = new Date().toISOString();
-      setDraftWhatsApp(prev => {
-        const nextTemplates = { ...prev.metaTemplates };
-        for (const [k, mapping] of Object.entries(nextTemplates)) {
-          const match = synced.find(t => t.name === mapping.name);
-          if (match) {
-            nextTemplates[k] = {
-              ...mapping,
-              status: match.status,
-              lastSyncedAt: nowIso,
-            };
-          }
-        }
-        return { ...prev, metaTemplates: nextTemplates };
-      });
-      if (typeof res.marketingUsed === 'number') {
-        setLiveMarketingUsed(res.marketingUsed);
+
+      const savedName = res.name || editingMetaTemplate.name;
+      const savedStatus = res.status || 'PENDING';
+      const tKey = editingMetaTemplate.triggerKey;
+      if (tKey) {
+        setDraftWhatsApp(prev => {
+          const current = prev.metaTemplates[tKey];
+          if (!current) return prev;
+          return {
+            ...prev,
+            metaTemplates: {
+              ...prev.metaTemplates,
+              [tKey]: {
+                ...current,
+                name: savedName,
+                category: editingMetaTemplate.category,
+                language: editingMetaTemplate.language,
+                status: savedStatus,
+                lastSyncedAt: new Date().toISOString(),
+              },
+            },
+          };
+        });
       }
-      setSyncTemplatesMessage(`${synced.length} modelo(s) consultados na WABA Meta.`);
+
+      setMetaTemplateEditorFeedback({
+        type: 'ok',
+        text: `Modelo "${savedName}" enviado para aprovação da Meta (status: ${savedStatus}).`,
+      });
+      setEditingMetaTemplate(null);
+      await handleSyncMetaTemplates();
     } catch (err: any) {
-      setSyncTemplatesMessage(err?.message || 'Erro ao sincronizar modelos Meta.');
+      setMetaTemplateEditorFeedback({
+        type: 'err',
+        text: err?.message || 'Erro inesperado ao enviar modelo para a Meta.',
+      });
     } finally {
-      setSyncingTemplates(false);
+      setSubmittingMetaTemplate(false);
+    }
+  };
+
+  const handleDeleteMetaTemplate = async (tpl: MetaSyncedTemplate) => {
+    if (deletingMetaTemplateName) return;
+    const confirmed = window.confirm(
+      `Excluir o modelo "${tpl.name}" na Meta WABA? Esta ação não pode ser desfeita.`
+    );
+    if (!confirmed) return;
+
+    setDeletingMetaTemplateName(tpl.name);
+    setMetaTemplateEditorFeedback(null);
+    try {
+      const res = await SupabaseService.deleteMetaTemplate({
+        name: tpl.name,
+        templateId: tpl.id,
+      });
+      if (!res.ok) {
+        setMetaTemplateEditorFeedback({
+          type: 'err',
+          text: res.message || 'Erro ao excluir modelo na Meta.',
+        });
+        return;
+      }
+      setMetaTemplateEditorFeedback({
+        type: 'ok',
+        text: `Modelo "${tpl.name}" excluído da conta Meta.`,
+      });
+      await handleSyncMetaTemplates();
+    } catch (err: any) {
+      setMetaTemplateEditorFeedback({
+        type: 'err',
+        text: err?.message || 'Erro inesperado ao excluir modelo na Meta.',
+      });
+    } finally {
+      setDeletingMetaTemplateName(null);
     }
   };
 
@@ -1377,7 +1704,7 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
                       2. Mapeamento Híbrido por Loja (empresas_unidades)
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Unidades sem ID próprio (ex.: Ateliê de Produção) usam o número padrão selecionado.
+                      Configure o Meta Phone Number ID de cada unidade. Unidades deixadas em branco usam o número padrão selecionado.
                     </p>
                   </div>
                   <button
@@ -1404,7 +1731,7 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <span>
-                    <strong>Regra Coexistence (13 dias):</strong> cada celular conectado (Horto / Paralela) deve abrir o app WhatsApp Business ao menos 1x a cada 13 dias.
+                    <strong>Regra Coexistence (13 dias):</strong> cada celular conectado deve abrir o app WhatsApp Business ao menos 1x a cada 13 dias.
                   </span>
                 </div>
 
@@ -1421,7 +1748,7 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
                     <tbody className="divide-y divide-slate-200/80">
                       {activeUnits.map(unit => {
                         const phoneId = draftWhatsApp.unitPhoneNumberIds[unit.id] || '';
-                        const isFallbackCentral = unit.tipo === 'CENTRAL' && !phoneId.trim();
+                        const hasPhoneId = Boolean(phoneId.trim());
                         const isDefault = draftWhatsApp.defaultUnitId === unit.id;
                         const hc = healthcheckResults[unit.id];
                         return (
@@ -1434,11 +1761,7 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
                               <input
                                 type="text"
                                 value={phoneId}
-                                placeholder={
-                                  unit.tipo === 'CENTRAL'
-                                    ? `Vazio = usa padrão (${defaultUnitObj?.nome || 'Horto'})`
-                                    : 'Ex.: 492817364501928'
-                                }
+                                placeholder="Ex.: 492817364501928"
                                 onChange={e => {
                                   const val = e.target.value;
                                   setDraftWhatsApp(prev => ({
@@ -1456,28 +1779,28 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
                               />
                             </td>
                             <td className="py-2 pr-3">
-                              {unit.tipo === 'CENTRAL' ? (
-                                <span className="text-slate-400">—</span>
-                              ) : (
-                                <input
-                                  type="radio"
-                                  name="wa_default_unit"
-                                  checked={isDefault}
-                                  onChange={() =>
-                                    setDraftWhatsApp(prev => ({
-                                      ...prev,
-                                      defaultUnitId: unit.id,
-                                      defaultPhoneNumberId:
-                                        (prev.unitPhoneNumberIds[unit.id] || '').trim() || null,
-                                    }))
-                                  }
-                                  className="accent-brand-600"
-                                />
-                              )}
+                              <input
+                                type="radio"
+                                name="wa_default_unit"
+                                checked={isDefault}
+                                onChange={() =>
+                                  setDraftWhatsApp(prev => ({
+                                    ...prev,
+                                    defaultUnitId: unit.id,
+                                    defaultPhoneNumberId:
+                                      (prev.unitPhoneNumberIds[unit.id] || '').trim() || null,
+                                  }))
+                                }
+                                className="accent-brand-600"
+                              />
                             </td>
                             <td className="py-2 whitespace-nowrap">
-                              {isFallbackCentral ? (
-                                <span className="text-xs text-slate-500">Fallback ativo</span>
+                              {!hasPhoneId ? (
+                                isDefault ? (
+                                  <span className="text-xs text-amber-700 font-medium">Pendente de ID</span>
+                                ) : (
+                                  <span className="text-xs text-slate-400">Sem ID (usa padrão)</span>
+                                )
                               ) : hc ? (
                                 hc.ok ? (
                                   <span className="text-xs font-semibold text-emerald-700">
@@ -1734,23 +2057,59 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
                       Sincronizados direto da WABA e compartilhados entre todas as lojas
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    disabled={syncingTemplates}
-                    onClick={() => void handleSyncMetaTemplates()}
-                    className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    {syncingTemplates ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="w-3.5 h-3.5" />
-                    )}
-                    <span>Sincronizar Modelos da Meta</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openMetaTemplateEditor({
+                          defaultName: 'juju_novo_modelo_v1',
+                          defaultCategory: 'MARKETING',
+                          defaultLanguage: 'pt_BR',
+                        })
+                      }
+                      className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Novo Modelo</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={syncingTemplates}
+                      onClick={() => void handleSyncMetaTemplates()}
+                      className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {syncingTemplates ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>Sincronizar Modelos da Meta</span>
+                    </button>
+                  </div>
                 </div>
 
                 {syncTemplatesMessage && (
                   <p className="text-xs font-semibold text-emerald-800">{syncTemplatesMessage}</p>
+                )}
+
+                {metaTemplateEditorFeedback && (
+                  <div
+                    className={`rounded-lg border px-3 py-2 text-xs font-semibold flex items-center justify-between gap-2 ${
+                      metaTemplateEditorFeedback.type === 'ok'
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                        : 'bg-rose-50 border-rose-300 text-rose-900'
+                    }`}
+                  >
+                    <span>{metaTemplateEditorFeedback.text}</span>
+                    <button
+                      type="button"
+                      onClick={() => setMetaTemplateEditorFeedback(null)}
+                      aria-label="Fechar aviso do editor de modelo"
+                      className="p-0.5 hover:opacity-75 cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 )}
 
                 <div className="overflow-x-auto max-w-full">
@@ -1760,7 +2119,8 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
                         <th className="py-2 pr-3 font-semibold">Gatilho CRM</th>
                         <th className="py-2 pr-3 font-semibold">Nome do Modelo Meta</th>
                         <th className="py-2 pr-3 font-semibold">Categoria</th>
-                        <th className="py-2 font-semibold">Status na Meta</th>
+                        <th className="py-2 pr-3 font-semibold">Status na Meta</th>
+                        <th className="py-2 font-semibold text-right">Ações</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200/80">
@@ -1772,7 +2132,9 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
                           reativacao: 'Reativação',
                           prospeccao_inicial: 'Prospecção',
                         };
-                        const st = (tpl.status || '').toUpperCase();
+                        const matchedSynced = syncedMetaTemplates.find(t => t.name === tpl.name);
+                        const rawStatus = matchedSynced?.status || tpl.status || '';
+                        const st = rawStatus.toUpperCase();
                         const stCls =
                           st === 'APPROVED' || st === 'APROVADO'
                             ? 'text-emerald-700'
@@ -1788,7 +2150,8 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
                             ? 'REJEITADO (Meta)'
                             : st === 'PENDING'
                             ? 'PENDENTE (Meta)'
-                            : tpl.status || 'Não sincronizado';
+                            : rawStatus || 'Não sincronizado';
+                        const isPendingReview = st === 'PENDING';
                         return (
                           <tr key={key}>
                             <td className="py-2 pr-3 font-semibold text-slate-900 whitespace-nowrap">
@@ -1798,15 +2161,32 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
                               <input
                                 type="text"
                                 value={tpl.name}
-                                onChange={e =>
-                                  setDraftWhatsApp(prev => ({
-                                    ...prev,
-                                    metaTemplates: {
-                                      ...prev.metaTemplates,
-                                      [key]: { ...tpl, name: e.target.value },
-                                    },
-                                  }))
-                                }
+                                onChange={e => {
+                                  const nextName = e.target.value;
+                                  const exactMatch = syncedMetaTemplates.find(
+                                    t => t.name === nextName.trim()
+                                  );
+                                  setDraftWhatsApp(prev => {
+                                    const baseMapping: MetaTemplateMapping = {
+                                      ...tpl,
+                                      name: nextName,
+                                    };
+                                    const updatedMapping = exactMatch
+                                      ? applySyncedMetaToMapping(
+                                          baseMapping,
+                                          exactMatch,
+                                          new Date().toISOString()
+                                        )
+                                      : baseMapping;
+                                    return {
+                                      ...prev,
+                                      metaTemplates: {
+                                        ...prev.metaTemplates,
+                                        [key]: updatedMapping,
+                                      },
+                                    };
+                                  });
+                                }}
                                 className="h-8 px-2 rounded border border-slate-300 bg-white text-xs font-mono w-full min-w-[160px]"
                               />
                             </td>
@@ -1815,15 +2195,375 @@ export const CrmConfigModal: React.FC<CrmConfigModalProps> = ({
                                 tpl.category === 'UTILITY' ? 'text-emerald-700' : 'text-amber-700'
                               }`}
                             >
-                              {tpl.category}
+                              <span>{tpl.category}</span>
+                              <span className="ml-1 text-[10px] font-mono text-slate-400">
+                                · {tpl.language || 'pt_BR'}
+                              </span>
                             </td>
-                            <td className={`py-2 font-bold whitespace-nowrap ${stCls}`}>{stLabel}</td>
+                            <td className={`py-2 pr-3 font-bold whitespace-nowrap ${stCls}`}>{stLabel}</td>
+                            <td className="py-2 text-right whitespace-nowrap">
+                              {matchedSynced ? (
+                                <button
+                                  type="button"
+                                  disabled={isPendingReview}
+                                  onClick={() =>
+                                    openMetaTemplateEditor({
+                                      triggerKey: key,
+                                      existing: matchedSynced,
+                                    })
+                                  }
+                                  title={
+                                    isPendingReview
+                                      ? 'Modelo em análise na Meta (aguarde a revisão para editar)'
+                                      : 'Editar texto e reenviar para aprovação da Meta'
+                                  }
+                                  className="h-7 px-2.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-45 text-[11px] font-bold text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  <span>Editar</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openMetaTemplateEditor({
+                                      triggerKey: key,
+                                      defaultName: tpl.name,
+                                      defaultCategory: tpl.category,
+                                      defaultLanguage: tpl.language,
+                                    })
+                                  }
+                                  title="Criar este modelo na conta Meta e enviar para aprovação"
+                                  className="h-7 px-2.5 rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-[11px] font-bold text-emerald-800 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Send className="w-3 h-3" />
+                                  <span>Criar na Meta</span>
+                                </button>
+                              )}
+                            </td>
                           </tr>
                         );
                       })}
                     </tbody>
                   </table>
                 </div>
+
+                {editingMetaTemplate && (
+                  <div className="rounded-xl border-2 border-emerald-400 bg-white p-3.5 space-y-3 shadow-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+                      <div>
+                        <h4 className="text-xs font-extrabold text-slate-900 uppercase tracking-wide">
+                          {editingMetaTemplate.templateId
+                            ? `Editar Modelo Meta: ${editingMetaTemplate.name}`
+                            : 'Novo Modelo para Aprovação da Meta'}
+                        </h4>
+                        <p className="text-[11px] text-slate-500">
+                          {editingMetaTemplate.templateId
+                            ? 'Ao enviar, o modelo volta para análise da Meta (limite de 1 edição a cada 24h para modelos aprovados).'
+                            : 'O modelo será criado na sua WABA e enviado para revisão automática da Meta.'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditingMetaTemplate(null)}
+                        aria-label="Fechar editor de modelo"
+                        className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-slate-700">
+                          Nome (minúsculas e _)
+                        </label>
+                        <input
+                          type="text"
+                          value={editingMetaTemplate.name}
+                          disabled={Boolean(editingMetaTemplate.templateId)}
+                          onChange={e => {
+                            const sanitized = e.target.value
+                              .toLowerCase()
+                              .replace(/[^a-z0-9_]/g, '_');
+                            setEditingMetaTemplate(prev =>
+                              prev ? { ...prev, name: sanitized } : prev
+                            );
+                          }}
+                          placeholder="ex: juju_prospeccao_v1"
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white disabled:bg-slate-100 text-xs font-mono text-slate-900"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-slate-700">Categoria</label>
+                        <div className="relative h-9 flex items-center border border-slate-300 rounded-lg bg-white px-2.5">
+                          <select
+                            value={editingMetaTemplate.category}
+                            disabled={
+                              Boolean(editingMetaTemplate.templateId) &&
+                              (editingMetaTemplate.existingStatus || '').toUpperCase() === 'APPROVED'
+                            }
+                            onChange={e =>
+                              setEditingMetaTemplate(prev =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      category: e.target.value === 'UTILITY' ? 'UTILITY' : 'MARKETING',
+                                    }
+                                  : prev
+                              )
+                            }
+                            style={{
+                              WebkitAppearance: 'none',
+                              MozAppearance: 'none',
+                              appearance: 'none',
+                              backgroundImage: 'none',
+                            }}
+                            className="h-9 w-full appearance-none bg-transparent pr-6 text-xs font-semibold text-slate-800 focus:outline-none cursor-pointer disabled:text-slate-500 disabled:cursor-not-allowed"
+                          >
+                            <option value="MARKETING">MARKETING (Prospecção / Promoções)</option>
+                            <option value="UTILITY">UTILITY (Avisos de Pedido)</option>
+                          </select>
+                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-slate-700">Idioma</label>
+                        <input
+                          type="text"
+                          value={editingMetaTemplate.language}
+                          disabled
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-slate-100 text-xs font-mono text-slate-600"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-slate-700">
+                          Cabeçalho de texto (opcional, máx. 60)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={60}
+                          value={editingMetaTemplate.headerText}
+                          onChange={e =>
+                            setEditingMetaTemplate(prev =>
+                              prev ? { ...prev, headerText: e.target.value } : prev
+                            )
+                          }
+                          placeholder="Ex.: Beju Caramelos"
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-slate-700">
+                          Rodapé (opcional, máx. 60)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={60}
+                          value={editingMetaTemplate.footerText}
+                          onChange={e =>
+                            setEditingMetaTemplate(prev =>
+                              prev ? { ...prev, footerText: e.target.value } : prev
+                            )
+                          }
+                          placeholder="Ex.: Responda SAIR para não receber novidades"
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="text-[11px] font-semibold text-slate-700">
+                          Texto da mensagem (use {'{{1}}'}, {'{{2}}'} para variáveis)
+                        </label>
+                        <div className="flex items-center gap-1">
+                          {[1, 2, 3].map(idx => (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => handleInsertMetaEditorVar(idx)}
+                              className="px-2 py-0.5 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-[10px] font-mono font-bold text-emerald-800 cursor-pointer"
+                            >
+                              + {`{{${idx}}}`}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <textarea
+                        ref={metaBodyTextareaRef}
+                        rows={3}
+                        value={editingMetaTemplate.bodyText}
+                        onChange={e =>
+                          setEditingMetaTemplate(prev =>
+                            prev ? { ...prev, bodyText: e.target.value } : prev
+                          )
+                        }
+                        placeholder="Olá {{1}}! Confira nosso cardápio..."
+                        className="w-full p-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+
+                    {metaEditorAnalysis.maxParam > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {Array.from({ length: metaEditorAnalysis.maxParam }).map((_, idx) => (
+                          <div key={`meta-sample-${idx}`} className="space-y-0.5">
+                            <label className="text-[10px] font-semibold text-slate-600">
+                              Exemplo para {`{{${idx + 1}}}`} (obrigatório para análise da Meta)
+                            </label>
+                            <input
+                              type="text"
+                              value={editingMetaTemplate.exampleParams[idx] || ''}
+                              onChange={e => {
+                                const val = e.target.value;
+                                setEditingMetaTemplate(prev => {
+                                  if (!prev) return prev;
+                                  const next = [...prev.exampleParams];
+                                  next[idx] = val;
+                                  return { ...prev, exampleParams: next };
+                                });
+                              }}
+                              placeholder={`Ex.: Exemplo ${idx + 1}`}
+                              className="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {metaEditorAnalysis.errors.length > 0 && (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900 flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>{metaEditorAnalysis.errors[0]}</span>
+                      </div>
+                    )}
+
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 space-y-1">
+                      <span className="block text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-800">
+                        Prévia da mensagem (com exemplos)
+                      </span>
+                      {editingMetaTemplate.headerText.trim() && (
+                        <p className="text-xs font-bold text-slate-900 whitespace-pre-wrap">
+                          {editingMetaTemplate.headerText.trim()}
+                        </p>
+                      )}
+                      <p className="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">
+                        {metaEditorAnalysis.previewBody || '—'}
+                      </p>
+                      {editingMetaTemplate.footerText.trim() && (
+                        <p className="text-[11px] text-slate-500 whitespace-pre-wrap">
+                          {editingMetaTemplate.footerText.trim()}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setEditingMetaTemplate(null)}
+                        className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={submittingMetaTemplate || metaEditorAnalysis.errors.length > 0}
+                        onClick={() => void handleSubmitMetaTemplate()}
+                        className="h-8 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      >
+                        {submittingMetaTemplate ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Send className="w-3.5 h-3.5" />
+                        )}
+                        <span>Enviar para aprovação da Meta</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {syncedMetaTemplates.length > 0 && (
+                  <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2">
+                    <div className="text-[11px] font-bold text-slate-700">
+                      Modelos sincronizados na conta Meta ({syncedMetaTemplates.length})
+                    </div>
+                    <div className="divide-y divide-slate-100 max-h-48 overflow-y-auto">
+                      {syncedMetaTemplates.map(stItem => {
+                        const statusUp = (stItem.status || '').toUpperCase();
+                        const badgeCls =
+                          statusUp === 'APPROVED'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : statusUp === 'REJECTED'
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : 'bg-amber-50 text-amber-800 border-amber-200';
+                        const isPending = statusUp === 'PENDING';
+                        return (
+                          <div
+                            key={`${stItem.id || stItem.name}-${stItem.language}`}
+                            className="py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono font-bold text-slate-900">
+                                  {stItem.name}
+                                </span>
+                                <span className="px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 font-mono text-[10px]">
+                                  {stItem.language}
+                                </span>
+                                <span className="px-1.5 py-0.2 rounded bg-slate-100 text-slate-700 font-semibold text-[10px]">
+                                  {stItem.category}
+                                </span>
+                                <span className={`px-1.5 py-0.2 rounded border font-bold text-[10px] ${badgeCls}`}>
+                                  {stItem.status}
+                                </span>
+                              </div>
+                              {stItem.rejectedReason && (
+                                <p className="text-[10px] text-rose-700">
+                                  Motivo Meta: {stItem.rejectedReason}
+                                </p>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isPending}
+                                onClick={() => openMetaTemplateEditor({ existing: stItem })}
+                                title={
+                                  isPending
+                                    ? 'Aguarde a conclusão da análise pela Meta para editar'
+                                    : 'Editar modelo na Meta'
+                                }
+                                className="h-7 px-2 rounded border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-45 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Editar</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingMetaTemplateName === stItem.name}
+                                onClick={() => void handleDeleteMetaTemplate(stItem)}
+                                title="Excluir modelo na Meta WABA"
+                                aria-label={`Excluir modelo ${stItem.name}`}
+                                className="h-7 w-7 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 disabled:opacity-45 text-rose-700 inline-flex items-center justify-center cursor-pointer"
+                              >
+                                {deletingMetaTemplateName === stItem.name ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3 h-3" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Webhook URL */}

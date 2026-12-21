@@ -238,7 +238,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
   orders,
   products,
   units,
-  categories,
+  categories: _categories,
   customers,
   stock = [],
   deliveryFeeZones = [],

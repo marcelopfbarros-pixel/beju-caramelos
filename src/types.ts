@@ -663,6 +663,7 @@ export interface WhatsAppConversation {
   atribuidoParaEmail?: string;
   atribuidoParaNome?: string;
   atribuidoEm?: string;
+  tags?: string[];
   createdAt?: string;
 }
 
@@ -709,6 +710,7 @@ export interface MetaHealthcheckUnitResult {
 }
 
 export interface MetaSyncedTemplate {
+  id?: string;
   name: string;
   status: string;
   category: string;
@@ -719,4 +721,5 @@ export interface MetaSyncedTemplate {
   footerText?: string | null;
   paramCount?: number;
   exampleParams?: string[];
+  rejectedReason?: string | null;
 }

@@ -208,7 +208,7 @@ function computeExcelColWidths(data: PedidosReportData): Array<{ wch: number }> 
 
     if (excess > 0.5) {
       const scale = budget / sum;
-      cols.forEach((c, i) => {
+      cols.forEach((_c, i) => {
         desired[i] = Math.max(6, Math.round(desired[i] * scale));
       });
     }

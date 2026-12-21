@@ -54,7 +54,9 @@ import {
   Sparkles,
   FileSpreadsheet,
   Layers,
+  RefreshCw,
   RotateCcw,
+  Tag,
 } from 'lucide-react';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
@@ -81,6 +83,11 @@ import {
 } from '../services/whatsappAutomationService';
 import { formatDeliveryTimeRange } from '../utils/deliveryTimeRange';
 import { extractNeighborhoodFromAddress } from '../utils/orderRegion';
+import {
+  buildChatTagsLookup,
+  getChatTagColorClass,
+  resolveContactChatTags,
+} from '../utils/chatTags';
 import { canAccessCrm, canConfigureCrm, canDeleteCrmRecords } from '../utils/permissions';
 import {
   DEFAULT_CRM_PROSPECCAO_CONFIG,
@@ -178,6 +185,7 @@ interface ClientesScreenProps {
   onWhatsAppConversationUpdated?: (updated: WhatsAppConversation) => void;
   onRefreshWhatsAppConversations?: () => Promise<void> | void;
   onRefreshCrmInteractions?: () => Promise<void> | void;
+  onRefreshProspectingQueue?: () => Promise<void> | void;
   onImportParsedOrderFromChat?: (parsed: ParsedWhatsAppOrder) => void;
 }
 
@@ -267,6 +275,7 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
   onWhatsAppConversationUpdated,
   onRefreshWhatsAppConversations,
   onRefreshCrmInteractions,
+  onRefreshProspectingQueue,
   onImportParsedOrderFromChat,
 }) => {
   const crmAllowed = canAccessCrm(userProfile);
@@ -282,9 +291,29 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
     leadId: string;
     nonce: number;
   } | null>(null);
+  const [refreshingChatConversations, setRefreshingChatConversations] = useState(false);
+  const [chatManualRefreshNonce, setChatManualRefreshNonce] = useState(0);
+
+  const handleRefreshChatConversations = async () => {
+    if (refreshingChatConversations) return;
+    setRefreshingChatConversations(true);
+    try {
+      if (onRefreshWhatsAppConversations) {
+        await onRefreshWhatsAppConversations();
+      }
+      setChatManualRefreshNonce(n => n + 1);
+    } finally {
+      setRefreshingChatConversations(false);
+    }
+  };
 
   const totalUnreadWhatsApp = useMemo(
     () => whatsappConversations.reduce((acc, c) => acc + (c.naoLidasCount || 0), 0),
+    [whatsappConversations]
+  );
+
+  const chatTagsLookup = useMemo(
+    () => buildChatTagsLookup(whatsappConversations),
     [whatsappConversations]
   );
 
@@ -1358,6 +1387,19 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
             </button>
           )}
 
+          {crmAllowed && activeSection === 'CHAT' && onRefreshWhatsAppConversations && (
+            <button
+              type="button"
+              disabled={refreshingChatConversations}
+              onClick={() => void handleRefreshChatConversations()}
+              title="Atualizar conversas e mensagens"
+              aria-label="Atualizar conversas e mensagens"
+              className="flex items-center justify-center h-8 w-8 p-0 text-xs font-semibold text-emerald-700 bg-white border border-emerald-300 rounded-lg hover:bg-emerald-50 transition-colors shadow-xs cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-4 h-4 ${refreshingChatConversations ? 'animate-spin' : ''}`} />
+            </button>
+          )}
+
           {crmAllowed && canConfigCrm && (
             <button
               type="button"
@@ -1389,6 +1431,7 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           prospects={crmProspects}
           queueItems={crmProspectQueue}
           customers={customers}
+          whatsappConversations={whatsappConversations}
           config={crmProspeccaoConfig}
           userProfile={effectiveUserProfile}
           viewMode={prospeccaoViewMode}
@@ -1404,6 +1447,7 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           onBulkUpdateQueueStatus={onBulkUpdateProspectQueueStatus || (async () => undefined)}
           onDeleteQueueItems={onDeleteProspectQueueItems}
           onPromoteToFunnel={onPromoteProspectToLead || (async () => undefined)}
+          onRefreshProspectingQueue={onRefreshProspectingQueue}
         />
       ) : crmAllowed && activeSection === 'KANBAN' ? (
         <CrmKanbanTab
@@ -1413,6 +1457,7 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           customers={customers}
           orders={orders}
           interactions={crmInteractions}
+          whatsappConversations={whatsappConversations}
           userProfile={effectiveUserProfile}
           activeUnitId={activeUnitId}
           viewMode={kanbanViewMode}
@@ -1437,6 +1482,7 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           products={products}
           units={units}
           interactions={crmInteractions}
+          whatsappConversations={whatsappConversations}
           reguasConfig={crmReguasConfig}
           financialRecords={financialRecords}
           financialChannels={financialChannels}
@@ -1459,8 +1505,10 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
           products={products}
           crmLeads={crmLeads}
           userProfile={effectiveUserProfile}
+          activeUnitId={activeUnitId}
           whatsappConfig={crmWhatsAppConfig}
-          messageRefreshNonce={whatsappMessageRefreshNonce}
+          messageRefreshNonce={whatsappMessageRefreshNonce + chatManualRefreshNonce}
+          manualRefreshNonce={chatManualRefreshNonce}
           mode="inline"
           canConfigCrm={canConfigCrm}
           onOpenWhatsAppConfig={() => {
@@ -1741,34 +1789,65 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
                             {customer.observacoes && (
                               <p className="text-[11px] text-slate-500 italic">{customer.observacoes}</p>
                             )}
-                            {crmAllowed && (() => {
-                              const stats = computeCustomerStats(customer, orders, financialRecords, financialChannels);
-                              const seg = stats.ordersCount > 0 ? classifyCustomerRfm(stats, crmReguasConfig) : null;
-                              const bday = getUpcomingBirthdayDays(customer.dataNascimento, customer.datasEspeciais);
+                            {(() => {
+                              const chatTags = resolveContactChatTags(chatTagsLookup, {
+                                customerId: customer.id,
+                                phone: customer.telefone,
+                              });
+                              const stats = crmAllowed
+                                ? computeCustomerStats(customer, orders, financialRecords, financialChannels)
+                                : null;
+                              const seg =
+                                stats && stats.ordersCount > 0
+                                  ? classifyCustomerRfm(stats, crmReguasConfig)
+                                  : null;
+                              const bday = crmAllowed
+                                ? getUpcomingBirthdayDays(customer.dataNascimento, customer.datasEspeciais)
+                                : null;
+                              const hasCrmBadges =
+                                crmAllowed &&
+                                (seg === 'VIP' ||
+                                  seg === 'EM_RISCO' ||
+                                  Boolean(bday && bday.daysUntil <= 7) ||
+                                  Boolean(customer.aceitaCampanhasWhatsapp && !customer.optoutMarketingEm));
+                              if (!hasCrmBadges && chatTags.length === 0) return null;
                               return (
                                 <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                  {seg === 'VIP' && (
+                                  {crmAllowed && seg === 'VIP' && (
                                     <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200">
                                       <Sparkles className="w-2.5 h-2.5" />
                                       VIP
                                     </span>
                                   )}
-                                  {seg === 'EM_RISCO' && (
+                                  {crmAllowed && seg === 'EM_RISCO' && (
                                     <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
                                       Em Risco
                                     </span>
                                   )}
-                                  {bday && bday.daysUntil <= 7 && (
+                                  {crmAllowed && bday && bday.daysUntil <= 7 && (
                                     <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-pink-100 text-pink-800 border border-pink-200">
                                       <Cake className="w-2.5 h-2.5" />
                                       {bday.isToday ? 'Hoje!' : `Em ${bday.daysUntil}d`}
                                     </span>
                                   )}
-                                  {customer.aceitaCampanhasWhatsapp && !customer.optoutMarketingEm && (
-                                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                      Aceita Campanhas
+                                  {crmAllowed &&
+                                    customer.aceitaCampanhasWhatsapp &&
+                                    !customer.optoutMarketingEm && (
+                                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                        Aceita Campanhas
+                                      </span>
+                                    )}
+                                  {chatTags.map(tag => (
+                                    <span
+                                      key={tag}
+                                      className={`inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full border ${getChatTagColorClass(
+                                        tag
+                                      )}`}
+                                    >
+                                      <Tag className="w-2.5 h-2.5 shrink-0" />
+                                      <span>{tag}</span>
                                     </span>
-                                  )}
+                                  ))}
                                 </div>
                               );
                             })()}
@@ -1972,6 +2051,28 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
                               </span>
                             )}
                           </div>
+                          {(() => {
+                            const chatTags = resolveContactChatTags(chatTagsLookup, {
+                              customerId: customer.id,
+                              phone: customer.telefone,
+                            });
+                            if (chatTags.length === 0) return null;
+                            return (
+                              <div className="flex flex-wrap items-center gap-1 mt-1 pl-5">
+                                {chatTags.map(tag => (
+                                  <span
+                                    key={tag}
+                                    className={`inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full border ${getChatTagColorClass(
+                                      tag
+                                    )}`}
+                                  >
+                                    <Tag className="w-2.5 h-2.5 shrink-0" />
+                                    <span>{tag}</span>
+                                  </span>
+                                ))}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="py-3.5 px-4 font-mono text-slate-700">
                           {normalizePhoneForWhatsApp(customer.telefone) ? (
@@ -2094,6 +2195,34 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
                   className="w-full bg-white border border-slate-300 rounded-lg p-1.5 sm:p-2.5"
                 />
               </div>
+
+              <label className="flex items-start gap-2 p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editingCustomer.aceitaCampanhasWhatsapp) && !editingCustomer.optoutMarketingEm}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    const nowIso = new Date().toISOString();
+                    setEditingCustomer(prev => ({
+                      ...prev,
+                      aceitaCampanhasWhatsapp: checked,
+                      optinMarketingEm: checked ? prev.optinMarketingEm || nowIso : prev.optinMarketingEm,
+                      optinMarketingOrigem: checked ? prev.optinMarketingOrigem || 'MANUAL_OPERADOR' : prev.optinMarketingOrigem,
+                      optoutMarketingEm: checked ? undefined : nowIso,
+                    }));
+                  }}
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600"
+                />
+                <span className="text-[11px] text-slate-700 leading-snug">
+                  <strong className="text-emerald-900">Aceita Campanhas no WhatsApp</strong>
+                  {editingCustomer.optinMarketingEm && (
+                    <span className="block text-[10px] text-slate-500 font-mono">
+                      Aceite em {new Date(editingCustomer.optinMarketingEm).toLocaleDateString('pt-BR')}
+                      {editingCustomer.optinMarketingOrigem ? ` (${editingCustomer.optinMarketingOrigem})` : ''}
+                    </span>
+                  )}
+                </span>
+              </label>
 
               <div>
                 <label className="font-semibold text-slate-700 block mb-0.5 sm:mb-1">Telefone / WhatsApp *</label>
@@ -2335,34 +2464,6 @@ export const ClientesScreen: React.FC<ClientesScreenProps> = ({
                       </button>
                     </div>
                   </div>
-
-                  <label className="flex items-start gap-2 p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(editingCustomer.aceitaCampanhasWhatsapp) && !editingCustomer.optoutMarketingEm}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        const nowIso = new Date().toISOString();
-                        setEditingCustomer(prev => ({
-                          ...prev,
-                          aceitaCampanhasWhatsapp: checked,
-                          optinMarketingEm: checked ? prev.optinMarketingEm || nowIso : prev.optinMarketingEm,
-                          optinMarketingOrigem: checked ? prev.optinMarketingOrigem || 'MANUAL_OPERADOR' : prev.optinMarketingOrigem,
-                          optoutMarketingEm: checked ? undefined : nowIso,
-                        }));
-                      }}
-                      className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600"
-                    />
-                    <span className="text-[11px] text-slate-700 leading-snug">
-                      <strong className="text-emerald-900">Aceita Campanhas no WhatsApp</strong>
-                      {editingCustomer.optinMarketingEm && (
-                        <span className="block text-[10px] text-slate-500 font-mono">
-                          Aceite em {new Date(editingCustomer.optinMarketingEm).toLocaleDateString('pt-BR')}
-                          {editingCustomer.optinMarketingOrigem ? ` (${editingCustomer.optinMarketingOrigem})` : ''}
-                        </span>
-                      )}
-                    </span>
-                  </label>
 
                   {editingCustomer.id && (
                     <CrmInteractionsTimeline

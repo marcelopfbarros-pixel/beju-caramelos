@@ -12,6 +12,7 @@ import {
   OrderStatus,
   StoreUnit,
   UserProfile,
+  WhatsAppConversation,
 } from '../types';
 import {
   FIXED_STAGE_LOST,
@@ -21,6 +22,11 @@ import {
   normalizePhoneKey,
 } from '../utils/crmEngine';
 import { canDeleteCrmRecords } from '../utils/permissions';
+import {
+  buildChatTagsLookup,
+  getChatTagColorClass,
+  resolveContactChatTags,
+} from '../utils/chatTags';
 import { dispatchCrmMessage, dispatchCrmMessageAsync } from '../services/crmWhatsAppAdapter';
 import { formatPhoneBR } from '../utils/phoneFormat';
 import { CurrencyInput, formatCurrencyBR } from './CurrencyInput';
@@ -40,6 +46,7 @@ import {
   RotateCcw,
   ShoppingBag,
   Snowflake,
+  Tag,
   Thermometer,
   Trash2,
   X,
@@ -52,6 +59,7 @@ interface CrmKanbanTabProps {
   customers: Customer[];
   orders?: Order[];
   interactions?: CrmInteraction[];
+  whatsappConversations?: WhatsAppConversation[];
   userProfile: UserProfile;
   activeUnitId: string;
   viewMode?: 'BOARD' | 'CARDS' | 'TABLE';
@@ -244,6 +252,7 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
   customers,
   orders = [],
   interactions = [],
+  whatsappConversations = [],
   userProfile,
   activeUnitId,
   viewMode = 'BOARD',
@@ -288,6 +297,30 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
     }
     return units.map(u => u.id);
   }, [userProfile, units]);
+
+  const chatTagsLookup = useMemo(
+    () => buildChatTagsLookup(whatsappConversations),
+    [whatsappConversations]
+  );
+
+  const renderLeadChatTags = (lead: CrmLead) => {
+    const tags = resolveContactChatTags(chatTagsLookup, {
+      customerId: lead.clienteId,
+      phone: lead.clienteTelefone,
+    });
+    if (tags.length === 0) return null;
+    return tags.map(tag => (
+      <span
+        key={tag}
+        className={`inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded-full border font-semibold shrink-0 ${getChatTagColorClass(
+          tag
+        )}`}
+      >
+        <Tag className="w-2.5 h-2.5 shrink-0" />
+        <span>{tag}</span>
+      </span>
+    ));
+  };
 
   const selectableUnits = useMemo(
     () => units.filter(u => u.ativo && allowedUnitIds.includes(u.id)),
@@ -845,6 +878,7 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
                                 {linkedOrder.numeroPedido} • {ORDER_STATUS_LABELS[linkedOrder.status]}
                               </span>
                             )}
+                            {renderLeadChatTags(lead)}
                           </div>
 
                           {/* Card Actions (stopPropagation) */}
@@ -1009,6 +1043,7 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
                           {linkedOrder.numeroPedido} • {ORDER_STATUS_LABELS[linkedOrder.status]}
                         </span>
                       )}
+                      {renderLeadChatTags(lead)}
                     </div>
 
                     <div
@@ -1127,6 +1162,12 @@ export const CrmKanbanTab: React.FC<CrmKanbanTabProps> = ({
                               {linkedOrder.numeroPedido} • {ORDER_STATUS_LABELS[linkedOrder.status]}
                             </span>
                           )}
+                          {(() => {
+                            const tags = renderLeadChatTags(lead);
+                            return tags ? (
+                              <div className="flex flex-wrap items-center gap-1 mt-1">{tags}</div>
+                            ) : null;
+                          })()}
                         </td>
                         <td className="py-2 px-3">
                           <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${theme.countBadge}`}>

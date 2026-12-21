@@ -308,7 +308,7 @@ Deno.serve(async (req: Request) => {
         return json({ ok: false, code: "META_SECRETS_MISSING", message: "META_WHATSAPP_ACCESS_TOKEN ou META_WABA_ID não configurado." }, 200, h);
       }
       const res = await fetch(
-        `https://graph.facebook.com/${GRAPH_VERSION}/${wabaId}/message_templates?fields=name,status,category,language,components&limit=100`,
+        `https://graph.facebook.com/${GRAPH_VERSION}/${wabaId}/message_templates?fields=id,name,status,category,language,components,rejected_reason&limit=100`,
         { headers: { Authorization: `Bearer ${accessToken}` } }
       );
       const data = await res.json();
@@ -345,6 +345,7 @@ Deno.serve(async (req: Request) => {
           : [];
 
         return {
+          id: t.id ? String(t.id) : undefined,
           name: t.name,
           status: t.status,
           category: t.category,
@@ -355,10 +356,223 @@ Deno.serve(async (req: Request) => {
           footerText,
           paramCount,
           exampleParams,
+          rejectedReason: t.rejected_reason ? String(t.rejected_reason) : null,
         };
       });
       const marketingUsed = await getMonthlyMarketingUsage(admin);
       return json({ ok: true, templates, marketingUsed }, 200, h);
+    }
+
+    // Action 2b: upsert_template (create or edit a Meta template and submit for review)
+    if (action === "upsert_template") {
+      if (!accessToken || !wabaId) {
+        return json(
+          {
+            ok: false,
+            code: "META_SECRETS_MISSING",
+            message: "META_WHATSAPP_ACCESS_TOKEN ou META_WABA_ID não configurado.",
+          },
+          200,
+          h
+        );
+      }
+
+      const templateId = body?.templateId ? String(body.templateId).trim() : "";
+      const rawName = String(body?.name || "")
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, "_")
+        .replace(/_+/g, "_")
+        .replace(/^_+|_+$/g, "");
+      const language = String(body?.language || "pt_BR").trim() || "pt_BR";
+      const categoryRaw = String(body?.category || "MARKETING").trim().toUpperCase();
+      const category = categoryRaw === "UTILITY" ? "UTILITY" : "MARKETING";
+      const headerText = body?.headerText ? String(body.headerText).trim() : "";
+      const bodyText = String(body?.bodyText || "").trim();
+      const footerText = body?.footerText ? String(body.footerText).trim() : "";
+      const rawSamples = Array.isArray(body?.exampleParams)
+        ? body.exampleParams.map((v: unknown) => String(v ?? "").trim())
+        : [];
+      const allowCategoryEdit = Boolean(body?.allowCategoryEdit);
+
+      if (!templateId && !/^[a-z0-9_]{1,512}$/.test(rawName)) {
+        return json(
+          {
+            ok: false,
+            message: "Nome do modelo inválido. Use apenas letras minúsculas, números e underline (_).",
+          },
+          400,
+          h
+        );
+      }
+      if (!bodyText) {
+        return json({ ok: false, message: "O texto da mensagem é obrigatório." }, 400, h);
+      }
+      if (/^\{\{\d+\}\}/.test(bodyText) || /\{\{\d+\}\}$/.test(bodyText)) {
+        return json(
+          {
+            ok: false,
+            message: "O texto do modelo não pode começar nem terminar com uma variável ({{1}}, {{2}}).",
+          },
+          400,
+          h
+        );
+      }
+      if (headerText.length > 60) {
+        return json({ ok: false, message: "O cabeçalho deve ter no máximo 60 caracteres." }, 400, h);
+      }
+      if (footerText.length > 60) {
+        return json({ ok: false, message: "O rodapé deve ter no máximo 60 caracteres." }, 400, h);
+      }
+
+      const foundIndices = new Set<number>();
+      let maxParam = 0;
+      const paramRe = /\{\{(\d+)\}\}/g;
+      let match: RegExpExecArray | null;
+      while ((match = paramRe.exec(bodyText)) !== null) {
+        const idx = Number(match[1]);
+        if (!Number.isFinite(idx) || idx < 1) {
+          return json(
+            { ok: false, message: "Variáveis devem iniciar em {{1}} e usar apenas números positivos." },
+            400,
+            h
+          );
+        }
+        foundIndices.add(idx);
+        if (idx > maxParam) maxParam = idx;
+      }
+      for (let i = 1; i <= maxParam; i++) {
+        if (!foundIndices.has(i)) {
+          return json(
+            {
+              ok: false,
+              message: `Sequência de variáveis inválida: falta {{${i}}} antes de {{${maxParam}}}.`,
+            },
+            400,
+            h
+          );
+        }
+      }
+
+      const components: Array<Record<string, unknown>> = [];
+      if (headerText) {
+        components.push({
+          type: "HEADER",
+          format: "TEXT",
+          text: headerText,
+        });
+      }
+
+      const bodyComponent: Record<string, unknown> = {
+        type: "BODY",
+        text: bodyText,
+      };
+      if (maxParam > 0) {
+        const samples = Array.from({ length: maxParam }, (_, i) => rawSamples[i] || `Exemplo ${i + 1}`);
+        bodyComponent.example = { body_text: [samples] };
+      }
+      components.push(bodyComponent);
+
+      if (footerText) {
+        components.push({
+          type: "FOOTER",
+          text: footerText,
+        });
+      }
+
+      const endpoint = templateId
+        ? `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(templateId)}`
+        : `https://graph.facebook.com/${GRAPH_VERSION}/${wabaId}/message_templates`;
+
+      const metaPayload: Record<string, unknown> = templateId
+        ? {
+            components,
+            ...(allowCategoryEdit ? { category } : {}),
+          }
+        : {
+            name: rawName,
+            language,
+            category,
+            components,
+          };
+
+      const metaRes = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(metaPayload),
+      });
+      const metaJson = await metaRes.json().catch(() => ({}));
+      if (!metaRes.ok) {
+        return json(
+          {
+            ok: false,
+            message:
+              metaJson?.error?.error_user_msg ||
+              metaJson?.error?.message ||
+              "Erro ao enviar modelo para análise da Meta.",
+          },
+          400,
+          h
+        );
+      }
+
+      return json(
+        {
+          ok: true,
+          id: metaJson?.id ? String(metaJson.id) : templateId || null,
+          status: metaJson?.status ? String(metaJson.status) : "PENDING",
+          category: metaJson?.category ? String(metaJson.category) : category,
+          name: rawName,
+          language,
+        },
+        200,
+        h
+      );
+    }
+
+    // Action 2c: delete_template
+    if (action === "delete_template") {
+      if (!accessToken || !wabaId) {
+        return json(
+          {
+            ok: false,
+            code: "META_SECRETS_MISSING",
+            message: "META_WHATSAPP_ACCESS_TOKEN ou META_WABA_ID não configurado.",
+          },
+          200,
+          h
+        );
+      }
+      const name = String(body?.name || "").trim();
+      const templateId = body?.templateId ? String(body.templateId).trim() : "";
+      if (!name) {
+        return json({ ok: false, message: "Nome do modelo obrigatório para exclusão." }, 400, h);
+      }
+      const url = `https://graph.facebook.com/${GRAPH_VERSION}/${wabaId}/message_templates?name=${encodeURIComponent(
+        name
+      )}${templateId ? `&hsm_id=${encodeURIComponent(templateId)}` : ""}`;
+      const metaRes = await fetch(url, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      const metaJson = await metaRes.json().catch(() => ({}));
+      if (!metaRes.ok) {
+        return json(
+          {
+            ok: false,
+            message:
+              metaJson?.error?.error_user_msg ||
+              metaJson?.error?.message ||
+              "Erro ao excluir modelo na Meta.",
+          },
+          400,
+          h
+        );
+      }
+      return json({ ok: true }, 200, h);
     }
 
     // Action 6: mark_read (does not require 24h window or outbound phone validation)

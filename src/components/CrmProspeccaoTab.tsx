@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useCompactToolbar } from '../hooks/useCompactToolbar';
 import { normalizeSearchText } from '../utils/textSearch';
 import {
@@ -12,7 +12,9 @@ import {
   CrmProspeccaoConfig,
   CrmWhatsAppCloudConfig,
   Customer,
+  MetaSyncedTemplate,
   UserProfile,
+  WhatsAppConversation,
 } from '../types';
 import { formatCurrencyBR } from './CurrencyInput';
 import {
@@ -23,6 +25,11 @@ import { SupabaseService } from '../services/supabaseService';
 import { normalizePhoneForWhatsApp, openWhatsAppUrl } from '../services/whatsappAutomationService';
 import { canDeleteCrmRecords } from '../utils/permissions';
 import { getTodayLocalYyyyMmDd } from '../utils/crmEngine';
+import {
+  buildChatTagsLookup,
+  getChatTagColorClass,
+  resolveContactChatTags,
+} from '../utils/chatTags';
 import { formatPhoneBR } from '../utils/phoneFormat';
 import {
   ACCEPTED_PROSPECT_ATTACHMENT_ATTR,
@@ -38,6 +45,7 @@ import { SearchInput } from './SearchInput';
 import {
   ArrowLeft,
   ArrowRight,
+  Ban,
   Bell,
   ChevronDown,
   ChevronLeft,
@@ -52,17 +60,57 @@ import {
   Paperclip,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
+  Send,
   Sparkles,
+  Tag,
   Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
 
+function encodeMetaQueueTemplateId(tpl: MetaSyncedTemplate): string {
+  const category = tpl.category === 'UTILITY' ? 'UTILITY' : 'MARKETING';
+  const paramCount = typeof tpl.paramCount === 'number' ? tpl.paramCount : 0;
+  return `meta::${tpl.name}::${tpl.language || 'pt_BR'}::${category}::${paramCount}`;
+}
+
+function parseMetaQueueTemplateName(templateId?: string): string | null {
+  if (!templateId || !templateId.startsWith('meta::')) return null;
+  const parts = templateId.split('::');
+  return parts[1]?.trim() || null;
+}
+
+function parseMetaQueueTemplateKey(templateId?: string): string | null {
+  if (!templateId || !templateId.startsWith('meta::')) return null;
+  const parts = templateId.split('::');
+  const name = parts[1]?.trim();
+  const language = parts[2]?.trim();
+  return name && language ? `${name}::${language}` : null;
+}
+
+function renderMetaTemplateMessage(
+  tpl: MetaSyncedTemplate,
+  prospect?: CrmProspect,
+  campanhaCodigo = 'PROSPECCAO'
+): string {
+  const bodyRaw = tpl.bodyText || `[Modelo ${tpl.name}]`;
+  const bodyWithTokens = bodyRaw
+    .replace(/\{\{1\}\}/g, '{primeiro_nome}')
+    .replace(/\{\{2\}\}/g, '{link_cardapio}')
+    .replace(/\{\{3\}\}/g, '{cliente}');
+  return renderCrmTemplate(bodyWithTokens, {
+    cliente: prospect?.nome || 'Cliente',
+    linkCardapio: buildTrackedCardapioUrl(campanhaCodigo),
+  });
+}
+
 interface CrmProspeccaoTabProps {
   prospects: CrmProspect[];
   queueItems: CrmProspectQueueItem[];
   customers?: Customer[];
+  whatsappConversations?: WhatsAppConversation[];
   config: CrmProspeccaoConfig;
   userProfile: UserProfile;
   viewMode: 'BOARD' | 'CARDS' | 'TABLE';
@@ -81,11 +129,12 @@ interface CrmProspeccaoTabProps {
   onBulkUpdateQueueStatus: (ids: string[], status: CrmProspectQueueStatus) => Promise<void>;
   onDeleteQueueItems?: (ids: string[]) => Promise<void>;
   onPromoteToFunnel: (prospect: CrmProspect) => Promise<void>;
+  onRefreshProspectingQueue?: () => Promise<void> | void;
 }
 
-type KanbanStage = 'AGUARDANDO' | 'FILA' | 'CONTACTADOS';
+type KanbanStage = 'AGUARDANDO' | 'FILA' | 'CONTACTADOS' | 'NO_FUNIL' | 'NAO_CONTATAR';
 type ContactedStatusKey = 'CONTATADO' | 'RESPONDEU' | 'PROMOVIDO' | 'NAO_CONTATAR';
-type ContactedFilterOption = 'TODOS' | 'CONTATADO' | 'RESPONDEU' | 'NAO_CONTATAR';
+type ContactedFilterOption = 'TODOS' | 'CONTATADO' | 'RESPONDEU';
 
 const CONTACTED_STATUS_META: Record<
   ContactedStatusKey,
@@ -144,6 +193,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
   prospects,
   queueItems,
   customers = [],
+  whatsappConversations = [],
   config,
   userProfile,
   viewMode,
@@ -159,20 +209,26 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
   onBulkUpdateQueueStatus,
   onDeleteQueueItems,
   onPromoteToFunnel,
+  onRefreshProspectingQueue,
 }) => {
   const [loteFilter, setLoteFilter] = useState<string>('TODOS');
   const [searchTerm, setSearchTerm] = useState('');
   const [batchTemplateChoice, setBatchTemplateChoice] = useState<string>('ROTATE');
   const [contactedStatusFilter, setContactedStatusFilter] = useState<ContactedFilterOption>('TODOS');
+  const [showNaoContatar, setShowNaoContatar] = useState(false);
 
   // Independent selections per Kanban column
   const [selectedAguardandoIds, setSelectedAguardandoIds] = useState<Set<string>>(() => new Set());
   const [selectedFilaIds, setSelectedFilaIds] = useState<Set<string>>(() => new Set());
   const [selectedContactadosIds, setSelectedContactadosIds] = useState<Set<string>>(() => new Set());
+  const [selectedFunilIds, setSelectedFunilIds] = useState<Set<string>>(() => new Set());
+  const [selectedNaoContatarIds, setSelectedNaoContatarIds] = useState<Set<string>>(() => new Set());
 
   // Pagination per large list
   const [aguardandoPage, setAguardandoPage] = useState(1);
   const [contactadosPage, setContactadosPage] = useState(1);
+  const [funilPage, setFunilPage] = useState(1);
+  const [naoContatarPage, setNaoContatarPage] = useState(1);
   const [flatPage, setFlatPage] = useState(1);
 
   const [bulkDeleting, setBulkDeleting] = useState(false);
@@ -208,6 +264,8 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
 
   // Edit Queue Item Modal
   const [editingQueueItem, setEditingQueueItem] = useState<CrmProspectQueueItem | null>(null);
+  const [editQueueMode, setEditQueueMode] = useState<CrmProspectQueueMode>('ASSISTIDO');
+  const [editQueueMetaKey, setEditQueueMetaKey] = useState<string>('');
   const [editQueueDate, setEditQueueDate] = useState('');
   const [editQueueTime, setEditQueueTime] = useState('');
   const [editQueueTemplateId, setEditQueueTemplateId] = useState('');
@@ -250,7 +308,16 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scheduleQueueMode, setScheduleQueueMode] = useState<CrmProspectQueueMode>('ASSISTIDO');
   const [scheduleConfirmApiCost, setScheduleConfirmApiCost] = useState(false);
+  const [approvedMetaTemplates, setApprovedMetaTemplates] = useState<MetaSyncedTemplate[]>([]);
+  const [loadingMetaTemplates, setLoadingMetaTemplates] = useState(false);
+  const [metaTemplatesError, setMetaTemplatesError] = useState<string | null>(null);
+  const [selectedScheduleMetaKey, setSelectedScheduleMetaKey] = useState<string>('');
   const scheduleFileInputRef = useRef<HTMLInputElement>(null);
+  const [processingApiQueue, setProcessingApiQueue] = useState(false);
+  const [apiQueueFeedback, setApiQueueFeedback] = useState<{
+    type: 'ok' | 'warn' | 'err';
+    text: string;
+  } | null>(null);
 
   const activeTemplates = useMemo(
     () => config.templates.filter(t => t.active),
@@ -286,6 +353,21 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
     for (const q of sorted) {
       if (q.templateId && !map.has(q.prospectId)) {
         map.set(q.prospectId, q.templateId);
+      }
+    }
+    return map;
+  }, [queueItems]);
+
+  const latestSentAtByProspectId = useMemo(() => {
+    const map = new Map<string, string>();
+    const sorted = [...queueItems].sort((a, b) => {
+      const ta = new Date(a.enviadoEm || 0).getTime();
+      const tb = new Date(b.enviadoEm || 0).getTime();
+      return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+    });
+    for (const q of sorted) {
+      if (q.status === 'ENVIADO' && q.enviadoEm && !map.has(q.prospectId)) {
+        map.set(q.prospectId, q.enviadoEm);
       }
     }
     return map;
@@ -327,6 +409,31 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
     () => new Map(prospects.map(p => [p.id, p])),
     [prospects]
   );
+
+  const chatTagsLookup = useMemo(
+    () => buildChatTagsLookup(whatsappConversations),
+    [whatsappConversations]
+  );
+
+  const renderChatTagPills = (phone?: string, customerId?: string) => {
+    const tags = resolveContactChatTags(chatTagsLookup, { customerId, phone });
+    if (tags.length === 0) return null;
+    return (
+      <>
+        {tags.map(tag => (
+          <span
+            key={tag}
+            className={`inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded-full border font-semibold shrink-0 ${getChatTagColorClass(
+              tag
+            )}`}
+          >
+            <Tag className="w-2.5 h-2.5 shrink-0" />
+            <span>{tag}</span>
+          </span>
+        ))}
+      </>
+    );
+  };
 
   const lotes = useMemo(() => {
     const set = new Set<string>();
@@ -422,12 +529,213 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
   );
 
   const allFilaPaused = activeFilaItems.length > 0 && pendingFilaIds.length === 0 && pausedFilaIds.length > 0;
+  const canUseApiQueue = Boolean(
+    whatsappConfig?.transportMode === 'CLOUD_API' && whatsappConfig?.enableApiProspectingQueue
+  );
 
-  // Column 3: Contactados
+  const loadApprovedMetaTemplatesForSchedule = useCallback(async () => {
+    setLoadingMetaTemplates(true);
+    setMetaTemplatesError(null);
+    try {
+      const res = await SupabaseService.syncMetaTemplates();
+      if (!res.ok) {
+        setMetaTemplatesError(res.message || 'Falha ao consultar modelos aprovados da Meta.');
+        return;
+      }
+      const approved = (res.templates || []).filter(
+        t => String(t.status || '').toUpperCase() === 'APPROVED'
+      );
+      setApprovedMetaTemplates(approved);
+      const preferredName = whatsappConfig?.metaTemplates?.prospeccao_inicial?.name;
+      const preferred =
+        approved.find(t => t.name === preferredName) || approved[0] || null;
+      if (preferred) {
+        const preferredKey = `${preferred.name}::${preferred.language}`;
+        setSelectedScheduleMetaKey(prev =>
+          prev && approved.some(t => `${t.name}::${t.language}` === prev)
+            ? prev
+            : preferredKey
+        );
+      } else {
+        setSelectedScheduleMetaKey('');
+      }
+    } catch (err: any) {
+      setMetaTemplatesError(err?.message || 'Erro ao sincronizar modelos da Meta.');
+    } finally {
+      setLoadingMetaTemplates(false);
+    }
+  }, [whatsappConfig?.metaTemplates?.prospeccao_inicial?.name]);
+
+  useEffect(() => {
+    const isModalActive = isScheduleOpen || Boolean(editingQueueItem);
+    const needsMetaTemplates = canUseApiQueue || editingQueueItem?.modoEnvio === 'API';
+    if (!isModalActive || !needsMetaTemplates) return;
+    void loadApprovedMetaTemplatesForSchedule();
+  }, [isScheduleOpen, editingQueueItem, canUseApiQueue, loadApprovedMetaTemplatesForSchedule]);
+
+  const selectedScheduleMetaTemplate = useMemo(
+    () =>
+      approvedMetaTemplates.find(t => `${t.name}::${t.language}` === selectedScheduleMetaKey) ||
+      approvedMetaTemplates[0] ||
+      null,
+    [approvedMetaTemplates, selectedScheduleMetaKey]
+  );
+
+  const selectedEditMetaTemplate = useMemo(() => {
+    if (approvedMetaTemplates.length === 0) return null;
+    const savedName = parseMetaQueueTemplateName(editQueueTemplateId);
+    const defaultName = whatsappConfig?.metaTemplates?.prospeccao_inicial?.name;
+    return (
+      approvedMetaTemplates.find(t => `${t.name}::${t.language}` === editQueueMetaKey) ||
+      (savedName ? approvedMetaTemplates.find(t => t.name === savedName) : undefined) ||
+      (defaultName ? approvedMetaTemplates.find(t => t.name === defaultName) : undefined) ||
+      approvedMetaTemplates[0] ||
+      null
+    );
+  }, [
+    approvedMetaTemplates,
+    editQueueMetaKey,
+    editQueueTemplateId,
+    whatsappConfig?.metaTemplates?.prospeccao_inicial?.name,
+  ]);
+
+  const editMetaPreviewMessage = useMemo(() => {
+    if (!selectedEditMetaTemplate || !editingQueueItem) return '';
+    return renderMetaTemplateMessage(
+      selectedEditMetaTemplate,
+      prospectById.get(editingQueueItem.prospectId),
+      editQueueCampanha.trim() || 'PROSPECCAO'
+    );
+  }, [selectedEditMetaTemplate, editingQueueItem, prospectById, editQueueCampanha]);
+
+  useEffect(() => {
+    if (!editingQueueItem || approvedMetaTemplates.length === 0) return;
+    const explicitKey = parseMetaQueueTemplateKey(editingQueueItem.templateId);
+    const explicitName = parseMetaQueueTemplateName(editingQueueItem.templateId);
+    const defaultName = whatsappConfig?.metaTemplates?.prospeccao_inicial?.name;
+    const preferred =
+      (explicitKey
+        ? approvedMetaTemplates.find(t => `${t.name}::${t.language}` === explicitKey)
+        : undefined) ||
+      (explicitName ? approvedMetaTemplates.find(t => t.name === explicitName) : undefined) ||
+      (defaultName ? approvedMetaTemplates.find(t => t.name === defaultName) : undefined) ||
+      approvedMetaTemplates[0];
+    if (!preferred) return;
+    const preferredKey = `${preferred.name}::${preferred.language}`;
+    setEditQueueMetaKey(prev =>
+      prev && approvedMetaTemplates.some(t => `${t.name}::${t.language}` === prev)
+        ? prev
+        : preferredKey
+    );
+  }, [
+    editingQueueItem,
+    approvedMetaTemplates,
+    whatsappConfig?.metaTemplates?.prospeccao_inicial?.name,
+  ]);
+  const pendingApiFilaItems = useMemo(
+    () =>
+      activeFilaItems.filter(
+        q => q.modoEnvio === 'API' && (q.status === 'PENDENTE' || q.status === 'PRONTO')
+      ),
+    [activeFilaItems]
+  );
+  const dueApiFilaItems = useMemo(
+    () =>
+      pendingApiFilaItems.filter(q => {
+        const ts = new Date(q.agendadoPara).getTime();
+        return !Number.isNaN(ts) && ts <= nowMs;
+      }),
+    [pendingApiFilaItems, nowMs]
+  );
+
+  useEffect(() => {
+    if (!onRefreshProspectingQueue || dueApiFilaItems.length === 0) return;
+    const timer = window.setInterval(() => {
+      void onRefreshProspectingQueue();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [onRefreshProspectingQueue, dueApiFilaItems.length]);
+
+  const handleProcessApiQueueNow = async () => {
+    if (processingApiQueue) return;
+    if (pendingApiFilaItems.length === 0) {
+      setApiQueueFeedback({
+        type: 'warn',
+        text: 'Não há itens pendentes no modo API na fila para processar.',
+      });
+      return;
+    }
+
+    let ignoreSchedule = false;
+    if (dueApiFilaItems.length === 0) {
+      const confirmed = window.confirm(
+        `Há ${pendingApiFilaItems.length} item(ns) na fila API agendados para horário futuro. Deseja disparar agora mesmo (até 10 contatos)?`
+      );
+      if (!confirmed) return;
+      ignoreSchedule = true;
+    }
+
+    setProcessingApiQueue(true);
+    setApiQueueFeedback(null);
+    try {
+      const res = await SupabaseService.processWhatsAppProspectingQueueNow({ ignoreSchedule });
+      await onRefreshProspectingQueue?.();
+
+      if (!res.ok) {
+        setApiQueueFeedback({
+          type: 'err',
+          text: res.message || 'Falha ao processar a fila API agora.',
+        });
+        return;
+      }
+
+      if (res.skipped) {
+        const reasonMap: Record<string, string> = {
+          'API prospecting queue disabled': 'Fila API desabilitada em Configurar CRM → Canal WhatsApp.',
+          'Monthly MARKETING limit reached': 'Teto mensal de mensagens MARKETING atingido.',
+          'No default Phone Number ID configured': 'Nenhum Meta Phone Number ID configurado.',
+          'Missing Supabase/Meta secrets': 'Segredos da Meta ausentes no servidor.',
+        };
+        setApiQueueFeedback({
+          type: 'warn',
+          text: (res.reason && reasonMap[res.reason]) || res.reason || 'Processamento ignorado pelo servidor.',
+        });
+        return;
+      }
+
+      const processed = res.processed ?? 0;
+      const sent = res.sent ?? 0;
+      const failed = res.failed ?? 0;
+      const canceled = res.canceled ?? 0;
+
+      if (processed === 0) {
+        setApiQueueFeedback({
+          type: 'warn',
+          text: 'Nenhum item elegível foi encontrado para disparo agora.',
+        });
+      } else {
+        setApiQueueFeedback({
+          type: failed > 0 && sent === 0 ? 'err' : 'ok',
+          text: `Fila processada: ${sent} enviado(s), ${failed} falha(s), ${canceled} cancelado(s) (de ${processed} processado(s)).`,
+        });
+      }
+    } catch (err: any) {
+      setApiQueueFeedback({
+        type: 'err',
+        text: err?.message || 'Erro inesperado ao processar a fila API.',
+      });
+    } finally {
+      setProcessingApiQueue(false);
+    }
+  };
+
+  // Column 3: Contatados (CONTATADO / RESPONDEU)
   const allContactedProspects = useMemo(() => {
     return prospects
       .filter(p => {
-        if (!isContactedStatusKey(p.status) || !matchesSearchAndLote(p)) return false;
+        if ((p.status !== 'CONTATADO' && p.status !== 'RESPONDEU') || !matchesSearchAndLote(p)) {
+          return false;
+        }
         const resolvedTplId = p.templateId || latestQueueTemplateByProspectId.get(p.id);
         return matchesSelectedModelo(resolvedTplId);
       })
@@ -444,15 +752,48 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
     return allContactedProspects.filter(p => p.status === contactedStatusFilter);
   }, [allContactedProspects, contactedStatusFilter]);
 
+  // Column 4: No Funil (PROMOVIDO)
+  const funilProspects = useMemo(() => {
+    return prospects
+      .filter(p => {
+        if (p.status !== 'PROMOVIDO' || !matchesSearchAndLote(p)) return false;
+        const resolvedTplId = p.templateId || latestQueueTemplateByProspectId.get(p.id);
+        return matchesSelectedModelo(resolvedTplId);
+      })
+      .sort((a, b) => {
+        const ta = new Date(a.ultimoContatoEm || a.updatedAt).getTime();
+        const tb = new Date(b.ultimoContatoEm || b.updatedAt).getTime();
+        return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prospects, loteFilter, searchTerm, batchTemplateChoice, selectedTemplate, latestQueueTemplateByProspectId]);
+
+  // Column 5: Não Contatar (NAO_CONTATAR) - hidden by default
+  const naoContatarProspects = useMemo(() => {
+    return prospects
+      .filter(p => {
+        if (p.status !== 'NAO_CONTATAR' || !matchesSearchAndLote(p)) return false;
+        const resolvedTplId = p.templateId || latestQueueTemplateByProspectId.get(p.id);
+        return matchesSelectedModelo(resolvedTplId);
+      })
+      .sort((a, b) => {
+        const ta = new Date(a.updatedAt || a.ultimoContatoEm || 0).getTime();
+        const tb = new Date(b.updatedAt || b.ultimoContatoEm || 0).getTime();
+        return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prospects, loteFilter, searchTerm, batchTemplateChoice, selectedTemplate, latestQueueTemplateByProspectId]);
+
   // Unified filtered list for CARDS / TABLE views
   const unifiedFilteredProspects = useMemo(() => {
     return prospects.filter(p => {
+      if (!showNaoContatar && p.status === 'NAO_CONTATAR') return false;
       if (!matchesSearchAndLote(p)) return false;
       const resolvedTplId = p.templateId || latestQueueTemplateByProspectId.get(p.id);
       return matchesSelectedModelo(resolvedTplId);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prospects, loteFilter, searchTerm, batchTemplateChoice, selectedTemplate, latestQueueTemplateByProspectId]);
+  }, [prospects, showNaoContatar, loteFilter, searchTerm, batchTemplateChoice, selectedTemplate, latestQueueTemplateByProspectId]);
 
   const aguardandoCleanupAnalysis = useMemo(
     () => analyzeExistingProspectsQuality(aguardandoProspects, prospects, customers),
@@ -469,8 +810,10 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
   useEffect(() => {
     setAguardandoPage(1);
     setContactadosPage(1);
+    setFunilPage(1);
+    setNaoContatarPage(1);
     setFlatPage(1);
-  }, [loteFilter, searchTerm, contactedStatusFilter, batchTemplateChoice]);
+  }, [loteFilter, searchTerm, contactedStatusFilter, batchTemplateChoice, showNaoContatar]);
 
   const aguardandoTotalPages = Math.max(1, Math.ceil(aguardandoProspects.length / PAGE_SIZE));
   const safeAguardandoPage = Math.min(aguardandoPage, aguardandoTotalPages);
@@ -485,6 +828,20 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
     const start = (safeContactadosPage - 1) * PAGE_SIZE;
     return filteredContactedProspects.slice(start, start + PAGE_SIZE);
   }, [filteredContactedProspects, safeContactadosPage]);
+
+  const funilTotalPages = Math.max(1, Math.ceil(funilProspects.length / PAGE_SIZE));
+  const safeFunilPage = Math.min(funilPage, funilTotalPages);
+  const pagedFunil = useMemo(() => {
+    const start = (safeFunilPage - 1) * PAGE_SIZE;
+    return funilProspects.slice(start, start + PAGE_SIZE);
+  }, [funilProspects, safeFunilPage]);
+
+  const naoContatarTotalPages = Math.max(1, Math.ceil(naoContatarProspects.length / PAGE_SIZE));
+  const safeNaoContatarPage = Math.min(naoContatarPage, naoContatarTotalPages);
+  const pagedNaoContatar = useMemo(() => {
+    const start = (safeNaoContatarPage - 1) * PAGE_SIZE;
+    return naoContatarProspects.slice(start, start + PAGE_SIZE);
+  }, [naoContatarProspects, safeNaoContatarPage]);
 
   const flatTotalPages = Math.max(1, Math.ceil(unifiedFilteredProspects.length / PAGE_SIZE));
   const safeFlatPage = Math.min(flatPage, flatTotalPages);
@@ -689,6 +1046,16 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
       movedIds.forEach(id => next.delete(id));
       return next;
     });
+    setSelectedFunilIds(prev => {
+      const next = new Set(prev);
+      movedIds.forEach(id => next.delete(id));
+      return next;
+    });
+    setSelectedNaoContatarIds(prev => {
+      const next = new Set(prev);
+      movedIds.forEach(id => next.delete(id));
+      return next;
+    });
   };
 
   const handleOpenScheduleModalFor = (list: CrmProspect[]) => {
@@ -729,6 +1096,37 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
 
   const schedulePreview: ScheduledProspectDraft[] = useMemo(() => {
     if (!isScheduleOpen || scheduleTargets.length === 0) return [];
+    if (scheduleQueueMode === 'API') {
+      if (!selectedScheduleMetaTemplate) return [];
+      const bodyRaw =
+        selectedScheduleMetaTemplate.bodyText || `[Modelo ${selectedScheduleMetaTemplate.name}]`;
+      const bodyWithTokens = bodyRaw
+        .replace(/\{\{1\}\}/g, '{primeiro_nome}')
+        .replace(/\{\{2\}\}/g, '{link_cardapio}')
+        .replace(/\{\{3\}\}/g, '{cliente}');
+      const supportsMediaHeader =
+        selectedScheduleMetaTemplate.headerFormat === 'IMAGE' ||
+        selectedScheduleMetaTemplate.headerFormat === 'DOCUMENT';
+      const metaTemplateAsProspectTemplate: CrmProspectTemplate = {
+        id: encodeMetaQueueTemplateId(selectedScheduleMetaTemplate),
+        nome: selectedScheduleMetaTemplate.name,
+        campanhaCodigo: 'PROSPECCAO',
+        mensagem: bodyWithTokens,
+        active: true,
+      };
+      return buildProspectSchedule(scheduleTargets, [metaTemplateAsProspectTemplate], {
+        mode: scheduleMode,
+        startDateYyyyMmDd: scheduleDate,
+        windowStartHHmm: windowStart,
+        windowEndHHmm: windowEnd,
+        minIntervalMin: minInterval,
+        maxIntervalMin: maxInterval,
+        dailyCap,
+        alreadySentTodayCount: sentTodayCount,
+        skipSundays,
+        attachmentOverride: supportsMediaHeader ? scheduleAttachment : null,
+      });
+    }
     const chosenTemplates = usableTemplates.filter(t => scheduleTemplateIds.includes(t.id));
     const tpls = chosenTemplates.length > 0 ? chosenTemplates : usableTemplates.slice(0, 1);
     return buildProspectSchedule(scheduleTargets, tpls, {
@@ -746,6 +1144,8 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
   }, [
     isScheduleOpen,
     scheduleTargets,
+    scheduleQueueMode,
+    selectedScheduleMetaTemplate,
     usableTemplates,
     scheduleTemplateIds,
     scheduleMode,
@@ -762,7 +1162,9 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
 
   const handleConfirmSchedule = async () => {
     if (schedulePreview.length === 0) return;
-    if (scheduleQueueMode === 'API' && !scheduleConfirmApiCost) return;
+    if (scheduleQueueMode === 'API' && (!selectedScheduleMetaTemplate || !scheduleConfirmApiCost)) {
+      return;
+    }
     setSavingSchedule(true);
     try {
       const loteEnvioId = `lote-${Date.now()}`;
@@ -939,6 +1341,16 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
       idSet.forEach(id => next.delete(id));
       return next;
     });
+    setSelectedFunilIds(prev => {
+      const next = new Set(prev);
+      idSet.forEach(id => next.delete(id));
+      return next;
+    });
+    setSelectedNaoContatarIds(prev => {
+      const next = new Set(prev);
+      idSet.forEach(id => next.delete(id));
+      return next;
+    });
   };
 
   const handleChangeContactedStatus = async (
@@ -1005,6 +1417,16 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
         return next;
       });
       setSelectedContactadosIds(prev => {
+        const next = new Set(prev);
+        ids.forEach(id => next.delete(id));
+        return next;
+      });
+      setSelectedFunilIds(prev => {
+        const next = new Set(prev);
+        ids.forEach(id => next.delete(id));
+        return next;
+      });
+      setSelectedNaoContatarIds(prev => {
         const next = new Set(prev);
         ids.forEach(id => next.delete(id));
         return next;
@@ -1161,7 +1583,20 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
     const hh = String(validDt.getHours()).padStart(2, '0');
     const min = String(validDt.getMinutes()).padStart(2, '0');
 
+    const initialMode: CrmProspectQueueMode = item.modoEnvio === 'API' ? 'API' : 'ASSISTIDO';
+    const explicitKey = parseMetaQueueTemplateKey(item.templateId);
+    const explicitName = parseMetaQueueTemplateName(item.templateId);
+    const matchedMeta =
+      (explicitKey
+        ? approvedMetaTemplates.find(t => `${t.name}::${t.language}` === explicitKey)
+        : undefined) ||
+      (explicitName ? approvedMetaTemplates.find(t => t.name === explicitName) : undefined);
+
     setEditingQueueItem(item);
+    setEditQueueMode(initialMode);
+    setEditQueueMetaKey(
+      matchedMeta ? `${matchedMeta.name}::${matchedMeta.language}` : explicitKey || ''
+    );
     setEditQueueDate(`${yyyy}-${mm}-${dd}`);
     setEditQueueTime(`${hh}:${min}`);
     setEditQueueTemplateId(item.templateId || '');
@@ -1179,6 +1614,34 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
         : null
     );
     setEditQueueError(null);
+  };
+
+  const handleEditQueueModeChange = (nextMode: CrmProspectQueueMode) => {
+    setEditQueueMode(nextMode);
+    setEditQueueError(null);
+    if (nextMode === 'API') {
+      if (approvedMetaTemplates.length === 0 && !loadingMetaTemplates) {
+        void loadApprovedMetaTemplatesForSchedule();
+      }
+      return;
+    }
+
+    if (!editQueueTemplateId || editQueueTemplateId.startsWith('meta::')) {
+      const firstTpl = usableTemplates[0];
+      if (firstTpl) {
+        setEditQueueTemplateId(firstTpl.id);
+        setEditQueueCampanha(firstTpl.campanhaCodigo);
+        const prospect = editingQueueItem ? prospectById.get(editingQueueItem.prospectId) : undefined;
+        if (
+          prospect &&
+          (!editQueueMessage.trim() ||
+            editQueueMessage.trim() === editMetaPreviewMessage.trim() ||
+            editingQueueItem?.templateId?.startsWith('meta::'))
+        ) {
+          setEditQueueMessage(renderMessageForTemplate(prospect, firstTpl));
+        }
+      }
+    }
   };
 
   const handleApplyTemplateToEditQueue = (tplId: string) => {
@@ -1229,15 +1692,48 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
       setEditQueueError('Data ou horário inválido.');
       return;
     }
-    const trimmedMsg = editQueueMessage.trim();
-    if (!trimmedMsg) {
-      setEditQueueError('A mensagem não pode ficar vazia.');
-      return;
-    }
 
-    const finalMessage = editQueueAttachment
-      ? applyAttachmentToMessage(trimmedMsg, editQueueAttachment)
-      : trimmedMsg;
+    let nextTemplateId = '';
+    let finalMessage = '';
+    let finalAttachment: CrmProspectAttachment | null = editQueueAttachment;
+
+    if (editQueueMode === 'API') {
+      if (selectedEditMetaTemplate) {
+        nextTemplateId = encodeMetaQueueTemplateId(selectedEditMetaTemplate);
+        finalMessage =
+          editMetaPreviewMessage.trim() ||
+          selectedEditMetaTemplate.bodyText ||
+          selectedEditMetaTemplate.name;
+        const supportsMediaHeader =
+          selectedEditMetaTemplate.headerFormat === 'IMAGE' ||
+          selectedEditMetaTemplate.headerFormat === 'DOCUMENT';
+        finalAttachment = supportsMediaHeader ? editQueueAttachment : null;
+      } else if (editingQueueItem.templateId?.startsWith('meta::')) {
+        nextTemplateId = editingQueueItem.templateId;
+        finalMessage =
+          editingQueueItem.mensagemRenderizada ||
+          editQueueMessage.trim() ||
+          parseMetaQueueTemplateName(editingQueueItem.templateId) ||
+          'Modelo Meta';
+      } else {
+        setEditQueueError('Selecione um modelo aprovado pela Meta para salvar um envio no modo API.');
+        return;
+      }
+    } else {
+      const trimmedMsg = editQueueMessage.trim();
+      if (!trimmedMsg) {
+        setEditQueueError('A mensagem não pode ficar vazia.');
+        return;
+      }
+      nextTemplateId =
+        editQueueTemplateId && !editQueueTemplateId.startsWith('meta::')
+          ? editQueueTemplateId
+          : usableTemplates[0]?.id || 'manual';
+      finalAttachment = editQueueAttachment;
+      finalMessage = finalAttachment
+        ? applyAttachmentToMessage(trimmedMsg, finalAttachment)
+        : trimmedMsg;
+    }
 
     setSavingEditQueue(true);
     setEditQueueError(null);
@@ -1246,7 +1742,8 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
       const updatedItem: CrmProspectQueueItem = {
         ...editingQueueItem,
         agendadoPara: localDt.toISOString(),
-        templateId: editQueueTemplateId || editingQueueItem.templateId,
+        modoEnvio: editQueueMode,
+        templateId: nextTemplateId || editingQueueItem.templateId,
         campanhaCodigo: editQueueCampanha.trim().toUpperCase() || editingQueueItem.campanhaCodigo,
         mensagemRenderizada: finalMessage,
         status: editQueueStatus,
@@ -1254,9 +1751,10 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
           editQueueStatus === 'ENVIADO'
             ? editingQueueItem.enviadoEm || nowIso
             : undefined,
-        anexoUrl: editQueueAttachment?.url,
-        anexoNome: editQueueAttachment?.nome,
-        anexoMime: editQueueAttachment?.mime,
+        erroUltimo: editQueueStatus === 'PENDENTE' ? undefined : editingQueueItem.erroUltimo,
+        anexoUrl: finalAttachment?.url,
+        anexoNome: finalAttachment?.nome,
+        anexoMime: finalAttachment?.mime,
       };
       await onUpdateQueueItem(updatedItem);
 
@@ -1292,34 +1790,70 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
     setDragPayload(null);
     if (sourceStage === targetStage) return;
 
+    const queueItem = sourceStage === 'FILA' ? activeFilaItems.find(q => q.id === id) : undefined;
+    const sourceProspect =
+      sourceStage === 'FILA'
+        ? queueItem
+          ? prospectById.get(queueItem.prospectId)
+          : undefined
+        : prospectById.get(id);
+
     if (sourceStage === 'AGUARDANDO' && targetStage === 'FILA') {
-      const prospect = prospectById.get(id);
-      if (prospect) await handleQuickEnqueueProspects([prospect]);
+      if (sourceProspect) await handleQuickEnqueueProspects([sourceProspect]);
       return;
     }
 
     if (sourceStage === 'FILA' && targetStage === 'AGUARDANDO') {
-      const item = activeFilaItems.find(q => q.id === id);
-      if (item) await handleRemoveQueueItems([item]);
+      if (queueItem) await handleRemoveQueueItems([queueItem]);
       return;
     }
 
     if (sourceStage === 'AGUARDANDO' && targetStage === 'CONTACTADOS') {
-      const prospect = prospectById.get(id);
-      if (prospect) openGuidedSender([prospect]);
+      if (sourceProspect) openGuidedSender([sourceProspect]);
       return;
     }
 
     if (sourceStage === 'FILA' && targetStage === 'CONTACTADOS') {
-      const item = activeFilaItems.find(q => q.id === id);
-      if (item) await handleDispatchQueueItem(item);
+      if (queueItem) await handleDispatchQueueItem(queueItem);
       return;
     }
 
-    if (sourceStage === 'CONTACTADOS' && (targetStage === 'AGUARDANDO' || targetStage === 'FILA')) {
-      const prospect = prospectById.get(id);
-      if (prospect) {
-        setReturnConfirmState({ prospects: [prospect], explicitTarget: targetStage });
+    if (targetStage === 'NO_FUNIL') {
+      if (sourceProspect) await handleConfirmPromoteToFunnel(sourceProspect);
+      return;
+    }
+
+    if (targetStage === 'NAO_CONTATAR') {
+      if (!sourceProspect) return;
+      if (sourceStage === 'NO_FUNIL' || sourceProspect.status === 'PROMOVIDO') {
+        setLeaveFunilConfirmState({ prospect: sourceProspect, nextStatus: 'NAO_CONTATAR' });
+        return;
+      }
+      if (sourceStage === 'FILA' && queueItem) {
+        await handleRemoveQueueItems([queueItem]);
+      }
+      await handleChangeContactedStatus(sourceProspect, 'NAO_CONTATAR');
+      return;
+    }
+
+    if (targetStage === 'CONTACTADOS') {
+      if (!sourceProspect) return;
+      if (sourceStage === 'NO_FUNIL' || sourceProspect.status === 'PROMOVIDO') {
+        setLeaveFunilConfirmState({ prospect: sourceProspect, nextStatus: 'CONTATADO' });
+        return;
+      }
+      if (sourceStage === 'NAO_CONTATAR') {
+        await handleChangeContactedStatus(sourceProspect, 'CONTATADO');
+      }
+      return;
+    }
+
+    if (
+      (sourceStage === 'CONTACTADOS' || sourceStage === 'NO_FUNIL' || sourceStage === 'NAO_CONTATAR') &&
+      (targetStage === 'AGUARDANDO' || targetStage === 'FILA')
+    ) {
+      if (sourceProspect) {
+        setReturnConfirmState({ prospects: [sourceProspect], explicitTarget: targetStage });
       }
     }
   };
@@ -1394,14 +1928,14 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
     const canRight = isAguardando || isFila || (isContacted && p.status !== 'PROMOVIDO');
 
     const leftTitle = isFila
-      ? 'Voltar para Contatos Aguardando'
+      ? 'Voltar para Aguardando'
       : isContacted
-        ? 'Retornar para Fila ou Contatos Aguardando'
+        ? 'Retornar para Fila ou Aguardando'
         : '';
     const rightTitle = isAguardando
       ? 'Mover para Fila'
       : isFila
-        ? 'Enviar e mover para Contactados'
+        ? 'Enviar e mover para Contatados'
         : isContacted && p.status !== 'PROMOVIDO'
           ? 'Enviar para o Funil'
           : 'Já está no Funil';
@@ -1470,6 +2004,14 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
     () => filteredContactedProspects.filter(p => selectedContactadosIds.has(p.id)),
     [filteredContactedProspects, selectedContactadosIds]
   );
+  const selectedFunilList = useMemo(
+    () => funilProspects.filter(p => selectedFunilIds.has(p.id)),
+    [funilProspects, selectedFunilIds]
+  );
+  const selectedNaoContatarList = useMemo(
+    () => naoContatarProspects.filter(p => selectedNaoContatarIds.has(p.id)),
+    [naoContatarProspects, selectedNaoContatarIds]
+  );
 
   const allAguardandoSelected =
     aguardandoProspects.length > 0 && selectedAguardandoList.length === aguardandoProspects.length;
@@ -1505,10 +2047,34 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
     }
   };
 
+  const allFunilSelected =
+    funilProspects.length > 0 && selectedFunilList.length === funilProspects.length;
+  const someFunilSelected = selectedFunilList.length > 0 && !allFunilSelected;
+  const handleToggleSelectAllFunil = () => {
+    if (allFunilSelected) {
+      setSelectedFunilIds(new Set());
+    } else {
+      setSelectedFunilIds(new Set(funilProspects.map(p => p.id)));
+    }
+  };
+
+  const allNaoContatarSelected =
+    naoContatarProspects.length > 0 &&
+    selectedNaoContatarList.length === naoContatarProspects.length;
+  const someNaoContatarSelected =
+    selectedNaoContatarList.length > 0 && !allNaoContatarSelected;
+  const handleToggleSelectAllNaoContatar = () => {
+    if (allNaoContatarSelected) {
+      setSelectedNaoContatarIds(new Set());
+    } else {
+      setSelectedNaoContatarIds(new Set(naoContatarProspects.map(p => p.id)));
+    }
+  };
+
   const { ref: prospToolbarRef, isCompact: isProspToolbarCompact } =
     useCompactToolbar<HTMLDivElement>({
       minViewportWidth: 768,
-      deps: [viewMode, batchTemplateChoice, lotes.length, aguardandoProspects.length],
+      deps: [viewMode, batchTemplateChoice, lotes.length, aguardandoProspects.length, showNaoContatar, naoContatarProspects.length],
     });
 
   return (
@@ -1635,12 +2201,71 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
             </button>
           )}
 
+          <button
+            type="button"
+            onClick={() => setShowNaoContatar(prev => !prev)}
+            title={
+              showNaoContatar
+                ? 'Ocultar coluna Não Contatar'
+                : 'Mostrar coluna Não Contatar'
+            }
+            aria-label={
+              showNaoContatar
+                ? 'Ocultar coluna Não Contatar'
+                : 'Mostrar coluna Não Contatar'
+            }
+            className={`toolbar-btn-h9 h-9 px-2.5 sm:px-3 rounded-lg text-xs font-semibold border cursor-pointer transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              showNaoContatar
+                ? 'bg-rose-600 text-white border-rose-600'
+                : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <Ban className="w-3.5 h-3.5 shrink-0" />
+            <span className="toolbar-btn-label">
+              {showNaoContatar ? 'Ocultar Não Contatar' : 'Ver Não Contatar'}
+            </span>
+            {naoContatarProspects.length > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none ${
+                  showNaoContatar
+                    ? 'bg-white/20 text-white'
+                    : 'bg-rose-100 text-rose-800 border border-rose-200'
+                }`}
+              >
+                {naoContatarProspects.length}
+              </span>
+            )}
+          </button>
+
+          {viewMode !== 'BOARD' && canUseApiQueue && (
+            <button
+              type="button"
+              disabled={processingApiQueue || pendingApiFilaItems.length === 0}
+              onClick={() => void handleProcessApiQueueNow()}
+              title="Processar até 10 contatos da Fila API agora (para testes ou disparo imediato)"
+              aria-label="Processar Fila API Agora"
+              className="toolbar-btn-h9 h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border border-emerald-400 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-45 text-emerald-900 text-xs font-bold shadow-xs cursor-pointer shrink-0"
+            >
+              {processingApiQueue ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <Send className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="toolbar-btn-label">Processar Fila API Agora</span>
+              {pendingApiFilaItems.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-emerald-700 text-white text-[10px] font-mono">
+                  {pendingApiFilaItems.length}
+                </span>
+              )}
+            </button>
+          )}
+
           {viewMode !== 'BOARD' && (
             <button
               type="button"
               disabled={aguardandoProspects.length === 0}
               onClick={() => setIsCleanupModalOpen(true)}
-              title="Analisar e limpar contatos não-PF, já clientes, nomes estranhos e normalizar WhatsApp em Contatos Aguardando"
+              title="Analisar e limpar contatos não-PF, já clientes, nomes estranhos e normalizar WhatsApp em Aguardando"
               aria-label="Higienizar contatos"
               className={`toolbar-btn-h9 h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border text-xs font-bold shadow-xs cursor-pointer shrink-0 disabled:opacity-45 ${
                 higienizarBadgeCount > 0
@@ -1661,11 +2286,33 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
         </div>
       </div>
 
-      {/* Main Content: BOARD (3 side-by-side Kanban columns) | CARDS | TABLE */}
+      {apiQueueFeedback && (
+        <div
+          className={`mx-2.5 sm:mx-3 mt-2 px-3 py-2 rounded-lg border text-xs font-semibold flex items-center justify-between gap-2 shrink-0 ${
+            apiQueueFeedback.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+              : apiQueueFeedback.type === 'warn'
+              ? 'bg-amber-50 border-amber-300 text-amber-900'
+              : 'bg-rose-50 border-rose-300 text-rose-900'
+          }`}
+        >
+          <span>{apiQueueFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setApiQueueFeedback(null)}
+            aria-label="Fechar aviso"
+            className="p-0.5 hover:opacity-75 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Main Content: BOARD (4 or 5 side-by-side Kanban columns) | CARDS | TABLE */}
       {viewMode === 'BOARD' ? (
-        <div className="flex-1 min-h-0 min-w-0 w-full max-w-full overflow-x-auto overflow-y-hidden p-2.5 sm:p-3">
-          <div className="grid grid-cols-3 gap-2.5 min-w-[780px] h-full">
-            {/* COLUNA 1: Contatos Aguardando */}
+        <div className="flex-1 min-h-0 min-w-0 w-full max-w-full overflow-y-auto md:overflow-y-hidden md:overflow-x-auto p-2.5 sm:p-3">
+          <div className="flex flex-col md:flex-row gap-2 md:h-full w-full min-w-0">
+            {/* COLUNA 1: Aguardando */}
             <section
               onDragOver={e => {
                 e.preventDefault();
@@ -1673,7 +2320,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
               }}
               onDragLeave={() => setDragOverStage(prev => (prev === 'AGUARDANDO' ? null : prev))}
               onDrop={() => void handleDropOnStage('AGUARDANDO')}
-              className={`bg-white border border-blue-200 rounded-xl flex flex-col h-full min-h-[420px] overflow-hidden shadow-2xs transition-shadow ${
+              className={`bg-white border border-blue-200 rounded-xl flex flex-col w-full md:flex-1 md:min-w-0 md:h-full min-h-[320px] md:min-h-0 overflow-hidden shadow-2xs transition-shadow ${
                 dragOverStage === 'AGUARDANDO' ? 'ring-2 ring-blue-400' : ''
               }`}
             >
@@ -1690,20 +2337,20 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                       onChange={handleToggleSelectAllAguardando}
                       title={
                         allAguardandoSelected
-                          ? 'Desmarcar todos de Contatos Aguardando'
-                          : 'Selecionar todos de Contatos Aguardando'
+                          ? 'Desmarcar todos de Aguardando'
+                          : 'Selecionar todos de Aguardando'
                       }
                       aria-label={
                         allAguardandoSelected
-                          ? 'Desmarcar todos de Contatos Aguardando'
-                          : 'Selecionar todos de Contatos Aguardando'
+                          ? 'Desmarcar todos de Aguardando'
+                          : 'Selecionar todos de Aguardando'
                       }
                       className="rounded border-blue-300 text-blue-600 shrink-0 cursor-pointer disabled:opacity-40"
                     />
                     <span className="w-5 h-5 rounded-full bg-blue-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
                       1
                     </span>
-                    <h3 className="text-xs font-bold text-slate-900 truncate">Contatos Aguardando</h3>
+                    <h3 className="text-xs font-bold text-slate-900 truncate">Aguardando</h3>
                   </div>
                   <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-white border border-blue-200 text-blue-800 shrink-0">
                     {aguardandoProspects.length.toLocaleString('pt-BR')}
@@ -1736,7 +2383,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                     disabled={aguardandoProspects.length === 0}
                     onClick={() => setIsCleanupModalOpen(true)}
                     title="Analisar e eliminar contatos não-PF, já clientes, nomes estranhos e normalizar WhatsApp"
-                    aria-label="Higienizar Contatos Aguardando"
+                    aria-label="Higienizar Aguardando"
                     className={`ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border cursor-pointer transition-colors disabled:opacity-45 shrink-0 ${
                       higienizarBadgeCount > 0
                         ? 'bg-amber-100 hover:bg-amber-200 border-amber-300 text-amber-900'
@@ -1849,12 +2496,18 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                               {p.telefone}
                               {p.observacoes ? ` · ${p.observacoes}` : ''}
                             </p>
+                            {(() => {
+                              const pills = renderChatTagPills(p.telefone, p.clienteExistenteId);
+                              return pills ? (
+                                <div className="flex flex-wrap items-center gap-1 mt-1">{pills}</div>
+                              ) : null;
+                            })()}
                           </div>
                         </div>
 
                         <div
                           onClick={e => e.stopPropagation()}
-                          className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1"
+                          className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1"
                         >
                           {renderProspectArrows(p)}
                           <div className="flex items-center gap-1">
@@ -1918,7 +2571,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
               }}
               onDragLeave={() => setDragOverStage(prev => (prev === 'FILA' ? null : prev))}
               onDrop={() => void handleDropOnStage('FILA')}
-              className={`bg-white border border-amber-200 rounded-xl flex flex-col h-full min-h-[420px] overflow-hidden shadow-2xs transition-shadow ${
+              className={`bg-white border border-amber-200 rounded-xl flex flex-col w-full md:flex-1 md:min-w-0 md:h-full min-h-[320px] md:min-h-0 overflow-hidden shadow-2xs transition-shadow ${
                 dragOverStage === 'FILA' ? 'ring-2 ring-amber-400' : ''
               }`}
             >
@@ -1947,8 +2600,8 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                   </span>
                 </div>
 
-                {/* Natural-width Pausar Fila / Retomar Fila button in place of Selecionar */}
-                <div className="flex items-center min-h-[2rem]">
+                {/* Natural-width Pausar Fila / Retomar Fila + Processar Fila API Agora */}
+                <div className="flex flex-wrap items-center gap-1.5 min-h-[2rem]">
                   {allFilaPaused ? (
                     <button
                       type="button"
@@ -1967,6 +2620,29 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                     >
                       <Pause className="w-3.5 h-3.5" />
                       <span>Pausar Fila</span>
+                    </button>
+                  )}
+
+                  {canUseApiQueue && (
+                    <button
+                      type="button"
+                      disabled={processingApiQueue || pendingApiFilaItems.length === 0}
+                      onClick={() => void handleProcessApiQueueNow()}
+                      title="Disparar agora até 10 contatos pendentes da Fila API (para testes ou envio imediato)"
+                      aria-label="Processar Fila API Agora"
+                      className="w-auto inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-emerald-400 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white text-xs font-bold cursor-pointer transition-colors shadow-2xs"
+                    >
+                      {processingApiQueue ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>Processar Fila API Agora</span>
+                      {pendingApiFilaItems.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-mono leading-none">
+                          {pendingApiFilaItems.length}
+                        </span>
+                      )}
                     </button>
                   )}
                 </div>
@@ -2118,7 +2794,9 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
 
                         <div className="flex flex-wrap items-center gap-1 text-[10px]">
                           <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-semibold text-slate-700 truncate max-w-[160px]">
-                            {templateById.get(item.templateId)?.nome || item.campanhaCodigo}
+                            {parseMetaQueueTemplateName(item.templateId)
+                              ? `Meta: ${parseMetaQueueTemplateName(item.templateId)}`
+                              : templateById.get(item.templateId)?.nome || item.campanhaCodigo}
                           </span>
                           {item.anexoNome && (
                             <a
@@ -2132,6 +2810,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                               <span className="truncate">{item.anexoNome}</span>
                             </a>
                           )}
+                          {renderChatTagPills(prospect?.telefone, prospect?.clienteExistenteId)}
                         </div>
                         <p className="text-[11px] text-slate-600 line-clamp-1" title={item.mensagemRenderizada}>
                           {item.mensagemRenderizada}
@@ -2145,8 +2824,8 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleRemoveQueueItems([item])}
-                              title="Voltar para Contatos Aguardando"
-                              aria-label="Voltar para Contatos Aguardando"
+                              title="Voltar para Aguardando"
+                              aria-label="Voltar para Aguardando"
                               className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
                             >
                               <ArrowLeft className="w-3.5 h-3.5" />
@@ -2154,8 +2833,8 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleDispatchQueueItem(item)}
-                              title="Enviar e mover para Contactados"
-                              aria-label="Enviar e mover para Contactados"
+                              title="Enviar e mover para Contatados"
+                              aria-label="Enviar e mover para Contatados"
                               className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
                             >
                               <ArrowRight className="w-3.5 h-3.5" />
@@ -2215,7 +2894,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
               }}
               onDragLeave={() => setDragOverStage(prev => (prev === 'CONTACTADOS' ? null : prev))}
               onDrop={() => void handleDropOnStage('CONTACTADOS')}
-              className={`bg-white border border-emerald-200 rounded-xl flex flex-col h-full min-h-[420px] overflow-hidden shadow-2xs transition-shadow ${
+              className={`bg-white border border-emerald-200 rounded-xl flex flex-col w-full md:flex-1 md:min-w-0 md:h-full min-h-[320px] md:min-h-0 overflow-hidden shadow-2xs transition-shadow ${
                 dragOverStage === 'CONTACTADOS' ? 'ring-2 ring-emerald-400' : ''
               }`}
             >
@@ -2232,20 +2911,20 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                       onChange={handleToggleSelectAllContactados}
                       title={
                         allContactadosSelected
-                          ? 'Desmarcar todos de Contactados'
-                          : 'Selecionar todos de Contactados'
+                          ? 'Desmarcar todos de Contatados'
+                          : 'Selecionar todos de Contatados'
                       }
                       aria-label={
                         allContactadosSelected
-                          ? 'Desmarcar todos de Contactados'
-                          : 'Selecionar todos de Contactados'
+                          ? 'Desmarcar todos de Contatados'
+                          : 'Selecionar todos de Contatados'
                       }
                       className="rounded border-emerald-300 text-emerald-600 shrink-0 cursor-pointer disabled:opacity-40"
                     />
                     <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
                       3
                     </span>
-                    <h3 className="text-xs font-bold text-slate-900 truncate">Contactados</h3>
+                    <h3 className="text-xs font-bold text-slate-900 truncate">Contatados</h3>
                   </div>
                   <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-white border border-emerald-200 text-emerald-800 shrink-0">
                     {filteredContactedProspects.length}
@@ -2257,19 +2936,18 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                   <label htmlFor="prospeccao-contacted-status-filter" className="text-[11px] font-semibold text-slate-600 shrink-0">
                     Status:
                   </label>
-                  <div className="relative flex-1 min-w-0">
+                  <div className="relative flex-1 min-w-0 h-9 flex items-center bg-white border border-slate-300 rounded-lg pl-2.5 pr-7 overflow-hidden">
                     <select
                       id="prospeccao-contacted-status-filter"
                       value={contactedStatusFilter}
                       onChange={e =>
                         setContactedStatusFilter(e.target.value as ContactedFilterOption)
                       }
-                      className="w-full h-8 appearance-none bg-white border border-slate-300 rounded-lg pl-2.5 pr-7 text-xs font-semibold text-slate-800 cursor-pointer focus:outline-none"
+                      className="w-full h-9 appearance-none bg-transparent text-xs font-semibold text-slate-800 cursor-pointer focus:outline-none truncate"
                     >
                       <option value="TODOS">Todos os status</option>
                       <option value="CONTATADO">Contatado</option>
                       <option value="RESPONDEU">Respondeu</option>
-                      <option value="NAO_CONTATAR">Não Contatar</option>
                     </select>
                     <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
                   </div>
@@ -2374,18 +3052,28 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                           <span className="truncate max-w-[150px]">{p.loteOrigem}</span>
                           {(() => {
                             const tplId = p.templateId || latestQueueTemplateByProspectId.get(p.id);
+                            const metaName = parseMetaQueueTemplateName(tplId);
                             const tpl = tplId ? templateById.get(tplId) : undefined;
-                            return tpl ? (
-                              <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700 truncate max-w-[120px]">
-                                {tpl.nome}
+                            const label = metaName ? `Meta: ${metaName}` : tpl?.nome;
+                            return label ? (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700 truncate max-w-[140px]">
+                                {label}
                               </span>
                             ) : null;
                           })()}
-                          {p.ultimoContatoEm && (
-                            <span className="font-mono shrink-0">
-                              {formatDateTimeShortBR(p.ultimoContatoEm)}
-                            </span>
-                          )}
+                          {(() => {
+                            const sentAtIso = p.ultimoContatoEm || latestSentAtByProspectId.get(p.id);
+                            return sentAtIso ? (
+                              <span
+                                title={`Enviado em ${formatDateTimeShortBR(sentAtIso)}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 font-mono shrink-0"
+                              >
+                                <Send className="w-2.5 h-2.5 shrink-0" />
+                                <span>Enviado · {formatDateTimeShortBR(sentAtIso)}</span>
+                              </span>
+                            ) : null;
+                          })()}
+                          {renderChatTagPills(p.telefone, p.clienteExistenteId)}
                         </div>
                         {p.observacoes && (
                           <p className="text-[11px] text-slate-600 truncate" title={p.observacoes}>
@@ -2395,7 +3083,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
 
                         <div
                           onClick={e => e.stopPropagation()}
-                          className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1"
+                          className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1"
                         >
                           {renderProspectArrows(p)}
                           <div className="flex items-center gap-1.5">
@@ -2439,7 +3127,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                       type="button"
                       disabled={safeContactadosPage <= 1}
                       onClick={() => setContactadosPage(p => Math.max(1, p - 1))}
-                      aria-label="Página anterior Contactados"
+                      aria-label="Página anterior Contatados"
                       className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
@@ -2448,7 +3136,7 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                       type="button"
                       disabled={safeContactadosPage >= contactadosTotalPages}
                       onClick={() => setContactadosPage(p => Math.min(contactadosTotalPages, p + 1))}
-                      aria-label="Próxima página Contactados"
+                      aria-label="Próxima página Contatados"
                       className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
                     >
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -2457,6 +3145,445 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                 </div>
               )}
             </section>
+
+            {/* COLUNA 4: No Funil */}
+            <section
+              onDragOver={e => {
+                e.preventDefault();
+                setDragOverStage('NO_FUNIL');
+              }}
+              onDragLeave={() => setDragOverStage(prev => (prev === 'NO_FUNIL' ? null : prev))}
+              onDrop={() => void handleDropOnStage('NO_FUNIL')}
+              className={`bg-white border border-purple-200 rounded-xl flex flex-col w-full md:flex-1 md:min-w-0 md:h-full min-h-[320px] md:min-h-0 overflow-hidden shadow-2xs transition-shadow ${
+                dragOverStage === 'NO_FUNIL' ? 'ring-2 ring-purple-400' : ''
+              }`}
+            >
+              <div className="bg-purple-50/90 px-3 py-2 border-b border-purple-200 space-y-1.5 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={allFunilSelected}
+                      ref={el => {
+                        if (el) el.indeterminate = someFunilSelected;
+                      }}
+                      disabled={funilProspects.length === 0}
+                      onChange={handleToggleSelectAllFunil}
+                      title={
+                        allFunilSelected
+                          ? 'Desmarcar todos de No Funil'
+                          : 'Selecionar todos de No Funil'
+                      }
+                      aria-label={
+                        allFunilSelected
+                          ? 'Desmarcar todos de No Funil'
+                          : 'Selecionar todos de No Funil'
+                      }
+                      className="rounded border-purple-300 text-purple-600 shrink-0 cursor-pointer disabled:opacity-40"
+                    />
+                    <span className="w-5 h-5 rounded-full bg-purple-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                      4
+                    </span>
+                    <h3 className="text-xs font-bold text-slate-900 truncate">No Funil</h3>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-white border border-purple-200 text-purple-800 shrink-0">
+                    {funilProspects.length}
+                  </span>
+                </div>
+                <div className="flex items-center min-h-[2rem] min-w-0 text-[11px] text-purple-900/80 font-medium">
+                  <span className="truncate">Oportunidades já enviadas ao Funil</span>
+                </div>
+              </div>
+
+              {selectedFunilList.length > 0 && (
+                <div className="bg-purple-100/70 border-b border-purple-200 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-purple-900">
+                      {selectedFunilList.length} sel.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFunilIds(new Set())}
+                      className="text-[11px] text-rose-600 hover:underline font-semibold cursor-pointer"
+                    >
+                      Limpar
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setReturnConfirmState({ prospects: selectedFunilList })}
+                      className="px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                    >
+                      ← Retornar
+                    </button>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        disabled={bulkDeleting}
+                        onClick={() => void handleBulkDeleteIds(selectedFunilList.map(p => p.id))}
+                        title="Excluir selecionados"
+                        aria-label="Excluir selecionados"
+                        className="p-1.5 rounded-md bg-rose-100 hover:bg-rose-200 text-rose-700 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="p-2 space-y-2 flex-1 min-h-0 overflow-y-auto bg-purple-50/25">
+                {pagedFunil.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-slate-400 italic">
+                    Nenhum contato no Funil.
+                  </div>
+                ) : (
+                  pagedFunil.map(p => {
+                    const isChecked = selectedFunilIds.has(p.id);
+                    const isEditing = editingProspect?.id === p.id;
+                    return (
+                      <div
+                        key={p.id}
+                        draggable
+                        onDragStart={() => setDragPayload({ stage: 'NO_FUNIL', id: p.id })}
+                        onClick={() => openEditProspect(p)}
+                        className={`rounded-xl border border-l-4 border-l-purple-500 p-2.5 space-y-2 cursor-pointer transition-colors ${
+                          isEditing
+                            ? 'border-brand-500 ring-2 ring-brand-500 bg-purple-50/60'
+                            : isChecked
+                              ? 'border-purple-500 bg-purple-50/40'
+                              : 'border-slate-200 bg-white hover:border-purple-300'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onClick={e => e.stopPropagation()}
+                            onChange={() => toggleIdInSet(setSelectedFunilIds, p.id)}
+                            aria-label={`Selecionar ${p.nome}`}
+                            className="mt-0.5 rounded border-slate-300 text-purple-600 shrink-0 cursor-pointer"
+                          />
+                          <div className="flex-1 min-w-0 flex items-start justify-between gap-1.5">
+                            <div className="min-w-0">
+                              <h4 title={p.nome} className="text-xs font-bold text-slate-900 truncate">
+                                {p.nome}
+                              </h4>
+                              <p className="text-[11px] font-mono text-slate-500 truncate">
+                                {p.telefone}
+                              </p>
+                            </div>
+                            {renderClickableStatusBadge(p)}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500">
+                          <span className="truncate max-w-[150px]">{p.loteOrigem}</span>
+                          {(() => {
+                            const tplId = p.templateId || latestQueueTemplateByProspectId.get(p.id);
+                            const metaName = parseMetaQueueTemplateName(tplId);
+                            const tpl = tplId ? templateById.get(tplId) : undefined;
+                            const label = metaName ? `Meta: ${metaName}` : tpl?.nome;
+                            return label ? (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700 truncate max-w-[140px]">
+                                {label}
+                              </span>
+                            ) : null;
+                          })()}
+                          {(() => {
+                            const sentAtIso = p.ultimoContatoEm || latestSentAtByProspectId.get(p.id);
+                            return sentAtIso ? (
+                              <span
+                                title={`Enviado em ${formatDateTimeShortBR(sentAtIso)}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 font-mono shrink-0"
+                              >
+                                <Send className="w-2.5 h-2.5 shrink-0" />
+                                <span>Enviado · {formatDateTimeShortBR(sentAtIso)}</span>
+                              </span>
+                            ) : null;
+                          })()}
+                          {renderChatTagPills(p.telefone, p.clienteExistenteId)}
+                        </div>
+                        {p.observacoes && (
+                          <p className="text-[11px] text-slate-600 truncate" title={p.observacoes}>
+                            {p.observacoes}
+                          </p>
+                        )}
+
+                        <div
+                          onClick={e => e.stopPropagation()}
+                          className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1"
+                        >
+                          {renderProspectArrows(p)}
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openGuidedSender([p])}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold cursor-pointer"
+                            >
+                              <MessageCircle className="w-3 h-3 shrink-0" />
+                              <span>Reenviar</span>
+                            </button>
+                            <span className="text-[11px] font-bold text-purple-700 px-1">
+                              ✓ No Funil
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {funilTotalPages > 1 && (
+                <div className="px-2.5 py-1.5 border-t border-purple-200 bg-white flex items-center justify-between gap-2 text-[11px] shrink-0">
+                  <span className="text-slate-500 font-mono">
+                    Pág. {safeFunilPage}/{funilTotalPages}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={safeFunilPage <= 1}
+                      onClick={() => setFunilPage(p => Math.max(1, p - 1))}
+                      aria-label="Página anterior No Funil"
+                      className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safeFunilPage >= funilTotalPages}
+                      onClick={() => setFunilPage(p => Math.min(funilTotalPages, p + 1))}
+                      aria-label="Próxima página No Funil"
+                      className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* COLUNA 5: Não Contatar (escondida por default) */}
+            {showNaoContatar && (
+              <section
+                onDragOver={e => {
+                  e.preventDefault();
+                  setDragOverStage('NAO_CONTATAR');
+                }}
+                onDragLeave={() => setDragOverStage(prev => (prev === 'NAO_CONTATAR' ? null : prev))}
+                onDrop={() => void handleDropOnStage('NAO_CONTATAR')}
+                className={`bg-white border border-rose-200 rounded-xl flex flex-col w-full md:flex-1 md:min-w-0 md:h-full min-h-[320px] md:min-h-0 overflow-hidden shadow-2xs transition-shadow ${
+                  dragOverStage === 'NAO_CONTATAR' ? 'ring-2 ring-rose-400' : ''
+                }`}
+              >
+                <div className="bg-rose-50/90 px-3 py-2 border-b border-rose-200 space-y-1.5 shrink-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={allNaoContatarSelected}
+                        ref={el => {
+                          if (el) el.indeterminate = someNaoContatarSelected;
+                        }}
+                        disabled={naoContatarProspects.length === 0}
+                        onChange={handleToggleSelectAllNaoContatar}
+                        title={
+                          allNaoContatarSelected
+                            ? 'Desmarcar todos de Não Contatar'
+                            : 'Selecionar todos de Não Contatar'
+                        }
+                        aria-label={
+                          allNaoContatarSelected
+                            ? 'Desmarcar todos de Não Contatar'
+                            : 'Selecionar todos de Não Contatar'
+                        }
+                        className="rounded border-rose-300 text-rose-600 shrink-0 cursor-pointer disabled:opacity-40"
+                      />
+                      <span className="w-5 h-5 rounded-full bg-rose-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                        5
+                      </span>
+                      <h3 className="text-xs font-bold text-slate-900 truncate">Não Contatar</h3>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-white border border-rose-200 text-rose-800">
+                        {naoContatarProspects.length}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowNaoContatar(false)}
+                        title="Ocultar coluna Não Contatar"
+                        aria-label="Ocultar coluna Não Contatar"
+                        className="p-0.5 rounded text-rose-500 hover:text-rose-800 hover:bg-rose-100 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center min-h-[2rem] min-w-0 text-[11px] text-rose-900/80 font-medium">
+                    <span className="truncate">Contatos bloqueados / opt-out</span>
+                  </div>
+                </div>
+
+                {selectedNaoContatarList.length > 0 && (
+                  <div className="bg-rose-100/70 border-b border-rose-200 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-bold text-rose-900">
+                        {selectedNaoContatarList.length} sel.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedNaoContatarIds(new Set())}
+                        className="text-[11px] text-rose-700 hover:underline font-semibold cursor-pointer"
+                      >
+                        Limpar
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setReturnConfirmState({ prospects: selectedNaoContatarList })}
+                        className="px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                      >
+                        ← Retornar
+                      </button>
+                      {canDelete && (
+                        <button
+                          type="button"
+                          disabled={bulkDeleting}
+                          onClick={() =>
+                            void handleBulkDeleteIds(selectedNaoContatarList.map(p => p.id))
+                          }
+                          title="Excluir selecionados"
+                          aria-label="Excluir selecionados"
+                          className="p-1.5 rounded-md bg-rose-200 hover:bg-rose-300 text-rose-800 cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="p-2 space-y-2 flex-1 min-h-0 overflow-y-auto bg-rose-50/25">
+                  {pagedNaoContatar.length === 0 ? (
+                    <div className="py-10 text-center text-xs text-slate-400 italic">
+                      Nenhum contato bloqueado.
+                    </div>
+                  ) : (
+                    pagedNaoContatar.map(p => {
+                      const isChecked = selectedNaoContatarIds.has(p.id);
+                      const isEditing = editingProspect?.id === p.id;
+                      return (
+                        <div
+                          key={p.id}
+                          draggable
+                          onDragStart={() => setDragPayload({ stage: 'NAO_CONTATAR', id: p.id })}
+                          onClick={() => openEditProspect(p)}
+                          className={`rounded-xl border border-l-4 border-l-rose-500 p-2.5 space-y-2 cursor-pointer transition-colors ${
+                            isEditing
+                              ? 'border-brand-500 ring-2 ring-brand-500 bg-rose-50/60'
+                              : isChecked
+                                ? 'border-rose-500 bg-rose-50/40'
+                                : 'border-slate-200 bg-white hover:border-rose-300'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onClick={e => e.stopPropagation()}
+                              onChange={() => toggleIdInSet(setSelectedNaoContatarIds, p.id)}
+                              aria-label={`Selecionar ${p.nome}`}
+                              className="mt-0.5 rounded border-slate-300 text-rose-600 shrink-0 cursor-pointer"
+                            />
+                            <div className="flex-1 min-w-0 flex items-start justify-between gap-1.5">
+                              <div className="min-w-0">
+                                <h4 title={p.nome} className="text-xs font-bold text-slate-900 truncate">
+                                  {p.nome}
+                                </h4>
+                                <p className="text-[11px] font-mono text-slate-500 truncate">
+                                  {p.telefone}
+                                </p>
+                              </div>
+                              {renderClickableStatusBadge(p)}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500">
+                            <span className="truncate max-w-[150px]">{p.loteOrigem}</span>
+                            {(() => {
+                              const sentAtIso = p.ultimoContatoEm || latestSentAtByProspectId.get(p.id);
+                              return sentAtIso ? (
+                                <span
+                                  title={`Enviado em ${formatDateTimeShortBR(sentAtIso)}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 font-mono shrink-0"
+                                >
+                                  <Send className="w-2.5 h-2.5 shrink-0" />
+                                  <span>Enviado · {formatDateTimeShortBR(sentAtIso)}</span>
+                                </span>
+                              ) : null;
+                            })()}
+                            {renderChatTagPills(p.telefone, p.clienteExistenteId)}
+                          </div>
+                          {p.observacoes && (
+                            <p className="text-[11px] text-slate-600 truncate" title={p.observacoes}>
+                              {p.observacoes}
+                            </p>
+                          )}
+
+                          <div
+                            onClick={e => e.stopPropagation()}
+                            className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1"
+                          >
+                            {renderProspectArrows(p)}
+                            <button
+                              type="button"
+                              onClick={() => void handleConfirmPromoteToFunnel(p)}
+                              title="Enviar para o Funil"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-100 hover:bg-purple-100 text-slate-700 hover:text-purple-800 border border-slate-200 text-[11px] font-bold cursor-pointer"
+                            >
+                              <span>Funil →</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {naoContatarTotalPages > 1 && (
+                  <div className="px-2.5 py-1.5 border-t border-rose-200 bg-white flex items-center justify-between gap-2 text-[11px] shrink-0">
+                    <span className="text-slate-500 font-mono">
+                      Pág. {safeNaoContatarPage}/{naoContatarTotalPages}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={safeNaoContatarPage <= 1}
+                        onClick={() => setNaoContatarPage(p => Math.max(1, p - 1))}
+                        aria-label="Página anterior Não Contatar"
+                        className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={safeNaoContatarPage >= naoContatarTotalPages}
+                        onClick={() =>
+                          setNaoContatarPage(p => Math.min(naoContatarTotalPages, p + 1))
+                        }
+                        aria-label="Próxima página Não Contatar"
+                        className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
           </div>
         </div>
       ) : (
@@ -2505,16 +3632,31 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                       {renderUnifiedStatusBadge(p)}
                     </div>
 
-                    <div className="flex items-center justify-between text-[10px] text-slate-500">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500">
                       <span className="truncate">Lote: {p.loteOrigem}</span>
-                      {p.ultimoContatoEm && (
-                        <span className="font-mono shrink-0">{formatDateTimeShortBR(p.ultimoContatoEm)}</span>
-                      )}
+                      {(() => {
+                        const sentAtIso = p.ultimoContatoEm || latestSentAtByProspectId.get(p.id);
+                        return sentAtIso ? (
+                          <span
+                            title={`Enviado em ${formatDateTimeShortBR(sentAtIso)}`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 font-mono shrink-0"
+                          >
+                            <Send className="w-2.5 h-2.5 shrink-0" />
+                            <span>Enviado · {formatDateTimeShortBR(sentAtIso)}</span>
+                          </span>
+                        ) : null;
+                      })()}
                     </div>
+                    {(() => {
+                      const pills = renderChatTagPills(p.telefone, p.clienteExistenteId);
+                      return pills ? (
+                        <div className="flex flex-wrap items-center gap-1">{pills}</div>
+                      ) : null;
+                    })()}
 
                     <div
                       onClick={e => e.stopPropagation()}
-                      className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1"
+                      className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1"
                     >
                       {renderProspectArrows(p)}
                       <div className="flex items-center gap-1">
@@ -2566,12 +3708,33 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                           isEditingRow ? 'bg-emerald-100/70' : 'hover:bg-slate-50/70'
                         }`}
                       >
-                        <td className="py-2 px-3 font-bold text-slate-900">{p.nome}</td>
+                        <td className="py-2 px-3 font-bold text-slate-900">
+                          <div>{p.nome}</div>
+                          {(() => {
+                            const pills = renderChatTagPills(p.telefone, p.clienteExistenteId);
+                            return pills ? (
+                              <div className="flex flex-wrap items-center gap-1 mt-1 font-normal">{pills}</div>
+                            ) : null;
+                          })()}
+                        </td>
                         <td className="py-2 px-3 font-mono text-emerald-700 whitespace-nowrap">{p.telefone}</td>
                         <td className="py-2 px-3 text-slate-600">{p.loteOrigem}</td>
                         <td className="py-2 px-3 text-center">{renderUnifiedStatusBadge(p)}</td>
                         <td className="py-2 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
-                          {formatDateTimeShortBR(p.ultimoContatoEm)}
+                          {(() => {
+                            const sentAtIso = p.ultimoContatoEm || latestSentAtByProspectId.get(p.id);
+                            return sentAtIso ? (
+                              <span
+                                title={`Enviado em ${formatDateTimeShortBR(sentAtIso)}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 font-mono shrink-0"
+                              >
+                                <Send className="w-2.5 h-2.5 shrink-0" />
+                                <span>Enviado · {formatDateTimeShortBR(sentAtIso)}</span>
+                              </span>
+                            ) : (
+                              '—'
+                            );
+                          })()}
                         </td>
                         <td className="py-2 px-3 text-right whitespace-nowrap" onClick={e => e.stopPropagation()}>
                           <div className="inline-flex items-center gap-1.5">
@@ -2650,8 +3813,8 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                   {returnConfirmState.explicitTarget === 'FILA'
                     ? 'Mover para a Fila?'
                     : returnConfirmState.explicitTarget === 'AGUARDANDO'
-                      ? 'Mover para Contatos Aguardando?'
-                      : `Retornar ${returnConfirmState.prospects.length > 1 ? `${returnConfirmState.prospects.length} contatos` : 'contato'} de Contactados?`}
+                      ? 'Mover para Aguardando?'
+                      : `Retornar ${returnConfirmState.prospects.length > 1 ? `${returnConfirmState.prospects.length} contatos` : 'contato'}?`}
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
                   {returnConfirmState.prospects.length === 1
@@ -3024,6 +4187,53 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
             </div>
 
             <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5 text-xs">
+              {canUseApiQueue && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800">1. Modo de Envio deste Lote</span>
+                    <span className="text-[11px] font-mono text-slate-500">
+                      Teto MARKETING: {monthlyMarketingUsed} / {whatsappConfig?.monthlyMarketingLimit ?? 200}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setScheduleQueueMode('ASSISTIDO')}
+                      className={`text-left rounded-lg p-2.5 bg-white cursor-pointer ${
+                        scheduleQueueMode === 'ASSISTIDO'
+                          ? 'border-2 border-brand-600'
+                          : 'border border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-bold text-slate-900">Envio Assistido</span>
+                        <span className="font-bold text-emerald-700">R$ 0,00</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Usa modelos de texto livre (disparo manual no WhatsApp Web/App).
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setScheduleQueueMode('API')}
+                      className={`text-left rounded-lg p-2.5 bg-white cursor-pointer ${
+                        scheduleQueueMode === 'API'
+                          ? 'border-2 border-brand-600'
+                          : 'border border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-bold text-slate-900">API Oficial Meta</span>
+                        <span className="font-semibold text-amber-700">Modelos Meta</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Usa apenas modelos aprovados pela Meta (envio automático).
+                      </p>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -3124,176 +4334,228 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                 <span>Pular domingos se o lote passar para os próximos dias</span>
               </label>
 
-              <div className="space-y-1.5">
-                <label className="font-semibold text-slate-700 block">
-                  Modelos para usar / rotacionar neste lote:
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {usableTemplates.map(t => {
-                    const checked = scheduleTemplateIds.includes(t.id);
-                    return (
-                      <label
-                        key={t.id}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
-                          checked
-                            ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                            : 'bg-white border-slate-200 text-slate-600'
-                        }`}
+              {scheduleQueueMode === 'API' ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="font-bold text-slate-800">
+                      Modelo Aprovado pela Meta para este lote:
+                    </label>
+                    <button
+                      type="button"
+                      disabled={loadingMetaTemplates}
+                      onClick={() => void loadApprovedMetaTemplatesForSchedule()}
+                      className="h-7 px-2.5 rounded-md border border-emerald-300 bg-white hover:bg-emerald-50 text-[11px] font-bold text-emerald-800 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loadingMetaTemplates ? 'animate-spin' : ''}`} />
+                      <span>{loadingMetaTemplates ? 'Sincronizando...' : 'Sincronizar'}</span>
+                    </button>
+                  </div>
+
+                  {metaTemplatesError && (
+                    <p className="text-[11px] text-rose-700 font-semibold">{metaTemplatesError}</p>
+                  )}
+
+                  {approvedMetaTemplates.length === 0 ? (
+                    <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950">
+                      {loadingMetaTemplates
+                        ? 'Consultando modelos aprovados na sua conta Meta...'
+                        : 'Nenhum modelo aprovado encontrado na Meta WABA. Crie ou aprove um modelo em Configurar CRM → Canal WhatsApp.'}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="relative h-9 flex items-center border border-slate-300 focus-within:border-emerald-500 rounded-lg bg-white pl-2.5 pr-8 overflow-hidden">
+                        <select
+                          value={
+                            selectedScheduleMetaTemplate
+                              ? `${selectedScheduleMetaTemplate.name}::${selectedScheduleMetaTemplate.language}`
+                              : ''
+                          }
+                          onChange={e => setSelectedScheduleMetaKey(e.target.value)}
+                          aria-label="Selecionar modelo aprovado pela Meta"
+                          style={{
+                            WebkitAppearance: 'none',
+                            MozAppearance: 'none',
+                            appearance: 'none',
+                            backgroundImage: 'none',
+                          }}
+                          className="appearance-none bg-transparent py-1 text-xs font-semibold text-slate-800 focus:outline-none cursor-pointer min-w-0 w-full truncate"
+                        >
+                          {approvedMetaTemplates.map(tpl => (
+                            <option
+                              key={`${tpl.name}::${tpl.language}`}
+                              value={`${tpl.name}::${tpl.language}`}
+                            >
+                              {tpl.name} • {tpl.category} • {tpl.language}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                      </div>
+
+                      {selectedScheduleMetaTemplate && (
+                        <div className="rounded-lg border border-emerald-200 bg-white p-2.5 space-y-1 max-h-36 overflow-auto">
+                          <span className="block text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-800">
+                            Prévia da mensagem ({selectedScheduleMetaTemplate.category} • {selectedScheduleMetaTemplate.language})
+                          </span>
+                          {selectedScheduleMetaTemplate.headerText && (
+                            <p className="text-xs font-bold text-slate-900 whitespace-pre-wrap">
+                              {selectedScheduleMetaTemplate.headerText}
+                            </p>
+                          )}
+                          <p className="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">
+                            {schedulePreview[0]?.mensagemRenderizada ||
+                              selectedScheduleMetaTemplate.bodyText ||
+                              selectedScheduleMetaTemplate.name}
+                          </p>
+                          {selectedScheduleMetaTemplate.footerText && (
+                            <p className="text-[11px] text-slate-500 whitespace-pre-wrap">
+                              {selectedScheduleMetaTemplate.footerText}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <label className="font-semibold text-slate-700 block">
+                    Modelos para usar / rotacionar neste lote:
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {usableTemplates.map(t => {
+                      const checked = scheduleTemplateIds.includes(t.id);
+                      return (
+                        <label
+                          key={t.id}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                            checked
+                              ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                              : 'bg-white border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setScheduleTemplateIds(prev =>
+                                prev.includes(t.id)
+                                  ? prev.length > 1
+                                    ? prev.filter(x => x !== t.id)
+                                    : prev
+                                  : [...prev, t.id]
+                              )
+                            }
+                            className="rounded border-slate-300 text-emerald-600"
+                          />
+                          <span>{t.nome}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {(scheduleQueueMode === 'ASSISTIDO' ||
+                selectedScheduleMetaTemplate?.headerFormat === 'IMAGE' ||
+                selectedScheduleMetaTemplate?.headerFormat === 'DOCUMENT') && (
+                <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/80 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-800 flex items-center gap-1.5">
+                      <Paperclip className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Anexo para este Lote (opcional — sobrepõe anexo do modelo)</span>
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        ref={scheduleFileInputRef}
+                        type="file"
+                        accept={ACCEPTED_PROSPECT_ATTACHMENT_ATTR}
+                        className="hidden"
+                        onChange={e => void handleUploadScheduleAttachment(e.target.files?.[0])}
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingScheduleFile}
+                        onClick={() => scheduleFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-emerald-50 text-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
                       >
+                        {uploadingScheduleFile ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />
+                        ) : (
+                          <Paperclip className="w-3 h-3 text-emerald-600" />
+                        )}
+                        <span>
+                          {uploadingScheduleFile
+                            ? 'Enviando...'
+                            : scheduleAttachment
+                              ? 'Trocar'
+                              : 'Anexar Arquivo'}
+                        </span>
+                      </button>
+                      {scheduleAttachment && (
+                        <button
+                          type="button"
+                          onClick={() => setScheduleAttachment(null)}
+                          className="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                        >
+                          Remover
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {scheduleFileError && (
+                    <p className="text-[11px] text-rose-700 font-semibold">{scheduleFileError}</p>
+                  )}
+                  {scheduleAttachment && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+                      <span className="font-semibold text-slate-800 truncate">{scheduleAttachment.nome}</span>
+                      <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
                         <input
                           type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setScheduleTemplateIds(prev =>
-                              prev.includes(t.id)
-                                ? prev.length > 1
-                                  ? prev.filter(x => x !== t.id)
-                                  : prev
-                                : [...prev, t.id]
+                          checked={scheduleAttachment.incluirLinkNaMensagem !== false}
+                          onChange={e =>
+                            setScheduleAttachment(prev =>
+                              prev ? { ...prev, incluirLinkNaMensagem: e.target.checked } : prev
                             )
                           }
                           className="rounded border-slate-300 text-emerald-600"
                         />
-                        <span>{t.nome}</span>
+                        <span>Incluir link na mensagem</span>
                       </label>
-                    );
-                  })}
+                    </div>
+                  )}
                 </div>
-              </div>
+              )}
 
-              <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/80 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-800 flex items-center gap-1.5">
-                    <Paperclip className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Anexo para este Lote (opcional — sobrepõe anexo do modelo)</span>
-                  </span>
-                  <div className="flex items-center gap-1.5">
+              {scheduleQueueMode === 'API' && selectedScheduleMetaTemplate && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 space-y-1.5 text-amber-950">
+                  <p className="text-[11px]">
+                    {selectedScheduleMetaTemplate.category === 'UTILITY' ? (
+                      <>
+                        <strong>Estimativa de tarifa Meta:</strong> {schedulePreview.length} contato(s) × modelo UTILITY ≈ R${' '}
+                        {formatCurrencyBR(schedulePreview.length * 0.04)}.
+                      </>
+                    ) : (
+                      <>
+                        <strong>Estimativa de tarifa Meta:</strong> {schedulePreview.length} contato(s) × modelo MARKETING = R${' '}
+                        {formatCurrencyBR(schedulePreview.length * 0.3)} a R${' '}
+                        {formatCurrencyBR(schedulePreview.length * 0.42)}.
+                      </>
+                    )}
+                  </p>
+                  <label className="flex items-center gap-2 text-[11px] font-semibold cursor-pointer">
                     <input
-                      ref={scheduleFileInputRef}
-                      type="file"
-                      accept={ACCEPTED_PROSPECT_ATTACHMENT_ATTR}
-                      className="hidden"
-                      onChange={e => void handleUploadScheduleAttachment(e.target.files?.[0])}
+                      type="checkbox"
+                      checked={scheduleConfirmApiCost}
+                      onChange={e => setScheduleConfirmApiCost(e.target.checked)}
+                      className="accent-brand-600"
                     />
-                    <button
-                      type="button"
-                      disabled={uploadingScheduleFile}
-                      onClick={() => scheduleFileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-emerald-50 text-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                    >
-                      {uploadingScheduleFile ? (
-                        <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />
-                      ) : (
-                        <Paperclip className="w-3 h-3 text-emerald-600" />
-                      )}
-                      <span>
-                        {uploadingScheduleFile
-                          ? 'Enviando...'
-                          : scheduleAttachment
-                            ? 'Trocar'
-                            : 'Anexar Arquivo'}
-                      </span>
-                    </button>
-                    {scheduleAttachment && (
-                      <button
-                        type="button"
-                        onClick={() => setScheduleAttachment(null)}
-                        className="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold cursor-pointer"
-                      >
-                        Remover
-                      </button>
-                    )}
-                  </div>
+                    <span>
+                      Confirmo o envio automático via API Meta ({selectedScheduleMetaTemplate.name}).
+                    </span>
+                  </label>
                 </div>
-                {scheduleFileError && (
-                  <p className="text-[11px] text-rose-700 font-semibold">{scheduleFileError}</p>
-                )}
-                {scheduleAttachment && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
-                    <span className="font-semibold text-slate-800 truncate">{scheduleAttachment.nome}</span>
-                    <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={scheduleAttachment.incluirLinkNaMensagem !== false}
-                        onChange={e =>
-                          setScheduleAttachment(prev =>
-                            prev ? { ...prev, incluirLinkNaMensagem: e.target.checked } : prev
-                          )
-                        }
-                        className="rounded border-slate-300 text-emerald-600"
-                      />
-                      <span>Incluir link na mensagem</span>
-                    </label>
-                  </div>
-                )}
-              </div>
-
-              {whatsappConfig?.transportMode === 'CLOUD_API' &&
-                whatsappConfig?.enableApiProspectingQueue && (
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-slate-800">Modo de Envio deste Lote</span>
-                      <span className="text-[11px] font-mono text-slate-500">
-                        Teto MARKETING: {monthlyMarketingUsed} / {whatsappConfig.monthlyMarketingLimit}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setScheduleQueueMode('ASSISTIDO')}
-                        className={`text-left rounded-lg p-2.5 bg-white cursor-pointer ${
-                          scheduleQueueMode === 'ASSISTIDO'
-                            ? 'border-2 border-brand-600'
-                            : 'border border-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="font-bold text-slate-900">Envio Assistido</span>
-                          <span className="font-bold text-emerald-700">R$ 0,00</span>
-                        </div>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          Disparo manual com 1 clique no WhatsApp Web/App.
-                        </p>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setScheduleQueueMode('API')}
-                        className={`text-left rounded-lg p-2.5 bg-white cursor-pointer ${
-                          scheduleQueueMode === 'API'
-                            ? 'border-2 border-brand-600'
-                            : 'border border-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="font-bold text-slate-900">API Oficial Meta</span>
-                          <span className="font-semibold text-amber-700">MARKETING</span>
-                        </div>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          Worker automático em horário comercial (juju_prospeccao_v1).
-                        </p>
-                      </button>
-                    </div>
-
-                    {scheduleQueueMode === 'API' && (
-                      <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 space-y-1.5 text-amber-950">
-                        <p className="text-[11px]">
-                          <strong>Estimativa de tarifa Meta:</strong> {schedulePreview.length} contato(s) × modelo MARKETING = R${' '}
-                          {formatCurrencyBR(schedulePreview.length * 0.3)} a R${' '}
-                          {formatCurrencyBR(schedulePreview.length * 0.42)}.
-                        </p>
-                        <label className="flex items-center gap-2 text-[11px] font-semibold cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={scheduleConfirmApiCost}
-                            onChange={e => setScheduleConfirmApiCost(e.target.checked)}
-                            className="accent-brand-600"
-                          />
-                          <span>Confirmo o envio automático via API Meta (tarifa MARKETING).</span>
-                        </label>
-                      </div>
-                    )}
-                  </div>
-                )}
+              )}
 
               <div className="border border-slate-200 rounded-xl overflow-hidden">
                 <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-700">
@@ -3336,7 +4598,8 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                 disabled={
                   savingSchedule ||
                   schedulePreview.length === 0 ||
-                  (scheduleQueueMode === 'API' && !scheduleConfirmApiCost)
+                  (scheduleQueueMode === 'API' &&
+                    (!selectedScheduleMetaTemplate || !scheduleConfirmApiCost))
                 }
                 onClick={() => void handleConfirmSchedule()}
                 className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
@@ -3514,6 +4777,55 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                 </div>
               )}
 
+              {(canUseApiQueue || editingQueueItem.modoEnvio === 'API') && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800">Modo de Envio</span>
+                    {editQueueMode === 'API' && (
+                      <span className="text-[11px] font-mono text-slate-500">
+                        Teto MARKETING: {monthlyMarketingUsed} / {whatsappConfig?.monthlyMarketingLimit ?? 200}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleEditQueueModeChange('ASSISTIDO')}
+                      className={`text-left rounded-lg p-2 bg-white cursor-pointer ${
+                        editQueueMode === 'ASSISTIDO'
+                          ? 'border-2 border-brand-600'
+                          : 'border border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-bold text-slate-900">Envio Assistido</span>
+                        <span className="font-bold text-emerald-700">R$ 0,00</span>
+                      </div>
+                      <p className="text-[10px] text-slate-500 mt-0.5">
+                        Texto livre no WhatsApp Web/App.
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleEditQueueModeChange('API')}
+                      className={`text-left rounded-lg p-2 bg-white cursor-pointer ${
+                        editQueueMode === 'API'
+                          ? 'border-2 border-brand-600'
+                          : 'border border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-bold text-slate-900">API Oficial Meta</span>
+                        <span className="font-semibold text-amber-700">Modelos Meta</span>
+                      </div>
+                      <p className="text-[10px] text-slate-500 mt-0.5">
+                        Modelo aprovado pela Meta (automático).
+                      </p>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Data</label>
@@ -3537,123 +4849,292 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                 </div>
                 <div className="col-span-2 sm:col-span-1">
                   <label className="block font-semibold text-slate-700 mb-1">Status</label>
-                  <div className="relative">
+                  <div className="relative h-9 flex items-center border border-slate-300 rounded-lg bg-white pl-2.5 pr-7 overflow-hidden">
                     <select
                       value={editQueueStatus}
                       onChange={e => setEditQueueStatus(e.target.value as CrmProspectQueueStatus)}
-                      className="w-full h-9 appearance-none bg-white border border-slate-300 rounded-lg pl-2.5 pr-7 text-xs font-semibold cursor-pointer"
+                      className="w-full appearance-none bg-transparent py-1 text-xs font-semibold cursor-pointer focus:outline-none"
                     >
                       <option value="PENDENTE">Aguardando</option>
+                      {editQueueStatus === 'PRONTO' && <option value="PRONTO">Pronto</option>}
                       <option value="PAUSADO">Pausado</option>
                       <option value="ENVIADO">Enviado</option>
+                      {editQueueStatus === 'FALHOU' && <option value="FALHOU">Falhou</option>}
                     </select>
                     <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
                   </div>
                 </div>
               </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Aplicar Modelo de Mensagem (opcional)
-                </label>
-                <div className="relative">
-                  <select
-                    value={editQueueTemplateId}
-                    onChange={e => handleApplyTemplateToEditQueue(e.target.value)}
-                    className="w-full h-9 appearance-none bg-white border border-slate-300 rounded-lg pl-2.5 pr-7 text-xs font-semibold cursor-pointer"
-                  >
-                    {usableTemplates.map(t => (
-                      <option key={t.id} value={t.id}>
-                        {t.nome} ({t.campanhaCodigo})
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Mensagem a Enviar</label>
-                <textarea
-                  rows={6}
-                  required
-                  value={editQueueMessage}
-                  onChange={e => setEditQueueMessage(e.target.value)}
-                  className="w-full p-2.5 bg-white border border-slate-300 rounded-lg leading-relaxed focus:outline-none focus:border-brand-500"
-                />
-              </div>
-
-              {/* Attachment editor */}
-              <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/80 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-800 flex items-center gap-1.5">
-                    <Paperclip className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Arquivo Anexo</span>
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      ref={editQueueFileInputRef}
-                      type="file"
-                      accept={ACCEPTED_PROSPECT_ATTACHMENT_ATTR}
-                      className="hidden"
-                      onChange={e => void handleUploadEditQueueAttachment(e.target.files?.[0])}
-                    />
-                    <button
-                      type="button"
-                      disabled={uploadingEditQueueFile}
-                      onClick={() => editQueueFileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-emerald-50 text-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                    >
-                      {uploadingEditQueueFile ? (
-                        <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />
-                      ) : (
-                        <Paperclip className="w-3 h-3 text-emerald-600" />
-                      )}
-                      <span>
-                        {uploadingEditQueueFile
-                          ? 'Enviando...'
-                          : editQueueAttachment
-                            ? 'Trocar'
-                            : 'Anexar'}
-                      </span>
-                    </button>
-                    {editQueueAttachment && (
+              {editQueueMode === 'API' ? (
+                <>
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="font-bold text-slate-800">
+                        Modelo Aprovado pela Meta
+                      </label>
                       <button
                         type="button"
-                        onClick={() => setEditQueueAttachment(null)}
-                        className="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                        disabled={loadingMetaTemplates}
+                        onClick={() => void loadApprovedMetaTemplatesForSchedule()}
+                        className="h-7 px-2.5 rounded-md border border-emerald-300 bg-white hover:bg-emerald-50 text-[11px] font-bold text-emerald-800 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                       >
-                        Remover
+                        <RefreshCw className={`w-3 h-3 ${loadingMetaTemplates ? 'animate-spin' : ''}`} />
+                        <span>{loadingMetaTemplates ? 'Sincronizando...' : 'Sincronizar'}</span>
                       </button>
+                    </div>
+
+                    {metaTemplatesError && (
+                      <p className="text-[11px] text-rose-700 font-semibold">{metaTemplatesError}</p>
+                    )}
+
+                    {approvedMetaTemplates.length === 0 ? (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950 space-y-1">
+                        <p>
+                          {loadingMetaTemplates
+                            ? 'Consultando modelos aprovados na sua conta Meta...'
+                            : 'Nenhum modelo aprovado encontrado na Meta WABA. Crie ou aprove um modelo em Configurar CRM → Canal WhatsApp.'}
+                        </p>
+                        {parseMetaQueueTemplateName(editingQueueItem.templateId) && (
+                          <p className="font-semibold">
+                            Modelo atual salvo: {parseMetaQueueTemplateName(editingQueueItem.templateId)}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="relative h-9 flex items-center border border-slate-300 focus-within:border-emerald-500 rounded-lg bg-white pl-2.5 pr-8 overflow-hidden">
+                          <select
+                            value={
+                              selectedEditMetaTemplate
+                                ? `${selectedEditMetaTemplate.name}::${selectedEditMetaTemplate.language}`
+                                : ''
+                            }
+                            onChange={e => setEditQueueMetaKey(e.target.value)}
+                            aria-label="Selecionar modelo aprovado pela Meta"
+                            style={{
+                              WebkitAppearance: 'none',
+                              MozAppearance: 'none',
+                              appearance: 'none',
+                              backgroundImage: 'none',
+                            }}
+                            className="appearance-none bg-transparent py-1 text-xs font-semibold text-slate-800 focus:outline-none cursor-pointer min-w-0 w-full truncate"
+                          >
+                            {approvedMetaTemplates.map(tpl => (
+                              <option
+                                key={`${tpl.name}::${tpl.language}`}
+                                value={`${tpl.name}::${tpl.language}`}
+                              >
+                                {tpl.name} • {tpl.category} • {tpl.language}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                        </div>
+
+                        {selectedEditMetaTemplate && (
+                          <div className="rounded-lg border border-emerald-200 bg-white p-2.5 space-y-1 max-h-36 overflow-auto">
+                            <span className="block text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-800">
+                              Prévia da mensagem ({selectedEditMetaTemplate.category} • {selectedEditMetaTemplate.language})
+                            </span>
+                            {selectedEditMetaTemplate.headerText && (
+                              <p className="text-xs font-bold text-slate-900 whitespace-pre-wrap">
+                                {selectedEditMetaTemplate.headerText}
+                              </p>
+                            )}
+                            <p className="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">
+                              {editMetaPreviewMessage ||
+                                selectedEditMetaTemplate.bodyText ||
+                                selectedEditMetaTemplate.name}
+                            </p>
+                            {selectedEditMetaTemplate.footerText && (
+                              <p className="text-[11px] text-slate-500 whitespace-pre-wrap">
+                                {selectedEditMetaTemplate.footerText}
+                              </p>
+                            )}
+                            <p className="text-[10px] text-slate-500 pt-1 border-t border-slate-100">
+                              As variáveis do modelo aprovado são preenchidas automaticamente pela API no disparo.
+                            </p>
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
-                </div>
-                {editQueueAttachment && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
-                    <a
-                      href={editQueueAttachment.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="font-semibold text-sky-700 hover:underline truncate max-w-[220px]"
-                    >
-                      {editQueueAttachment.nome}
-                    </a>
-                    <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={editQueueAttachment.incluirLinkNaMensagem !== false}
-                        onChange={e =>
-                          setEditQueueAttachment(prev =>
-                            prev ? { ...prev, incluirLinkNaMensagem: e.target.checked } : prev
-                          )
-                        }
-                        className="rounded border-slate-300 text-emerald-600"
-                      />
-                      <span>Incluir link na mensagem</span>
+
+                  {(selectedEditMetaTemplate?.headerFormat === 'IMAGE' ||
+                    selectedEditMetaTemplate?.headerFormat === 'DOCUMENT') && (
+                    <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/80 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-800 flex items-center gap-1.5">
+                          <Paperclip className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>Arquivo Anexo (Cabeçalho {selectedEditMetaTemplate.headerFormat})</span>
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            ref={editQueueFileInputRef}
+                            type="file"
+                            accept={ACCEPTED_PROSPECT_ATTACHMENT_ATTR}
+                            className="hidden"
+                            onChange={e => void handleUploadEditQueueAttachment(e.target.files?.[0])}
+                          />
+                          <button
+                            type="button"
+                            disabled={uploadingEditQueueFile}
+                            onClick={() => editQueueFileInputRef.current?.click()}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-emerald-50 text-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {uploadingEditQueueFile ? (
+                              <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />
+                            ) : (
+                              <Paperclip className="w-3 h-3 text-emerald-600" />
+                            )}
+                            <span>
+                              {uploadingEditQueueFile
+                                ? 'Enviando...'
+                                : editQueueAttachment
+                                  ? 'Trocar'
+                                  : 'Anexar'}
+                            </span>
+                          </button>
+                          {editQueueAttachment && (
+                            <button
+                              type="button"
+                              onClick={() => setEditQueueAttachment(null)}
+                              className="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Remover
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {editQueueAttachment && (
+                        <div className="flex items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+                          <a
+                            href={editQueueAttachment.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-semibold text-sky-700 hover:underline truncate max-w-[260px]"
+                          >
+                            {editQueueAttachment.nome}
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Aplicar Modelo de Mensagem (opcional)
                     </label>
+                    <div className="relative h-9 flex items-center border border-slate-300 rounded-lg bg-white pl-2.5 pr-7 overflow-hidden">
+                      <select
+                        value={
+                          usableTemplates.some(t => t.id === editQueueTemplateId)
+                            ? editQueueTemplateId
+                            : ''
+                        }
+                        onChange={e => handleApplyTemplateToEditQueue(e.target.value)}
+                        className="w-full appearance-none bg-transparent py-1 text-xs font-semibold cursor-pointer focus:outline-none"
+                      >
+                        {!usableTemplates.some(t => t.id === editQueueTemplateId) && (
+                          <option value="">Personalizado / manter texto atual</option>
+                        )}
+                        {usableTemplates.map(t => (
+                          <option key={t.id} value={t.id}>
+                            {t.nome} ({t.campanhaCodigo})
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+                    </div>
                   </div>
-                )}
-              </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Mensagem a Enviar</label>
+                    <textarea
+                      rows={6}
+                      required
+                      value={editQueueMessage}
+                      onChange={e => setEditQueueMessage(e.target.value)}
+                      className="w-full p-2.5 bg-white border border-slate-300 rounded-lg leading-relaxed focus:outline-none focus:border-brand-500"
+                    />
+                  </div>
+
+                  {/* Attachment editor */}
+                  <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/80 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-800 flex items-center gap-1.5">
+                        <Paperclip className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Arquivo Anexo</span>
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          ref={editQueueFileInputRef}
+                          type="file"
+                          accept={ACCEPTED_PROSPECT_ATTACHMENT_ATTR}
+                          className="hidden"
+                          onChange={e => void handleUploadEditQueueAttachment(e.target.files?.[0])}
+                        />
+                        <button
+                          type="button"
+                          disabled={uploadingEditQueueFile}
+                          onClick={() => editQueueFileInputRef.current?.click()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-emerald-50 text-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {uploadingEditQueueFile ? (
+                            <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />
+                          ) : (
+                            <Paperclip className="w-3 h-3 text-emerald-600" />
+                          )}
+                          <span>
+                            {uploadingEditQueueFile
+                              ? 'Enviando...'
+                              : editQueueAttachment
+                                ? 'Trocar'
+                                : 'Anexar'}
+                          </span>
+                        </button>
+                        {editQueueAttachment && (
+                          <button
+                            type="button"
+                            onClick={() => setEditQueueAttachment(null)}
+                            className="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                          >
+                            Remover
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {editQueueAttachment && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+                        <a
+                          href={editQueueAttachment.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-semibold text-sky-700 hover:underline truncate max-w-[220px]"
+                        >
+                          {editQueueAttachment.nome}
+                        </a>
+                        <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editQueueAttachment.incluirLinkNaMensagem !== false}
+                            onChange={e =>
+                              setEditQueueAttachment(prev =>
+                                prev ? { ...prev, incluirLinkNaMensagem: e.target.checked } : prev
+                              )
+                            }
+                            className="rounded border-slate-300 text-emerald-600"
+                          />
+                          <span>Incluir link na mensagem</span>
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
 
               <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
                 <button
@@ -3682,7 +5163,12 @@ export const CrmProspeccaoTab: React.FC<CrmProspeccaoTabProps> = ({
                   </button>
                   <button
                     type="submit"
-                    disabled={savingEditQueue}
+                    disabled={
+                      savingEditQueue ||
+                      (editQueueMode === 'API' &&
+                        !selectedEditMetaTemplate &&
+                        !editingQueueItem.templateId?.startsWith('meta::'))
+                    }
                     className="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white font-bold cursor-pointer"
                   >
                     {savingEditQueue ? 'Salvando...' : 'Salvar Alterações'}

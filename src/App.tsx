@@ -2363,6 +2363,20 @@ export const App: React.FC = () => {
     setWhatsappChannelMetrics(metrics);
   }, []);
 
+  const handleRefreshProspectingQueue = useCallback(async () => {
+    if (!SupabaseService.isConfigured()) return;
+    const [prospectsRes, queueRes, convsRes, metricsRes] = await Promise.allSettled([
+      SupabaseService.getCrmProspects(),
+      SupabaseService.getCrmProspectQueue(),
+      SupabaseService.getWhatsAppConversations(),
+      SupabaseService.getWhatsAppChannelMetrics(),
+    ]);
+    if (prospectsRes.status === 'fulfilled') setCrmProspects(prospectsRes.value);
+    if (queueRes.status === 'fulfilled') setCrmProspectQueue(queueRes.value);
+    if (convsRes.status === 'fulfilled') setWhatsappConversations(convsRes.value);
+    if (metricsRes.status === 'fulfilled') setWhatsappChannelMetrics(metricsRes.value);
+  }, []);
+
   const handleBulkImportProspects = async (
     rows: Array<Omit<CrmProspect, 'id' | 'createdAt' | 'updatedAt'>>,
     options?: { overwriteDuplicates?: boolean }
@@ -2838,10 +2852,25 @@ export const App: React.FC = () => {
         .catch(console.error);
     });
 
+    let prospectingDebounceTimer: number | null = null;
+    const unsubProspecting = SupabaseService.subscribeToCrmProspecting(() => {
+      if (prospectingDebounceTimer !== null) {
+        window.clearTimeout(prospectingDebounceTimer);
+      }
+      prospectingDebounceTimer = window.setTimeout(() => {
+        prospectingDebounceTimer = null;
+        void handleRefreshProspectingQueue().catch(console.error);
+      }, 350);
+    });
+
     return () => {
+      if (prospectingDebounceTimer !== null) {
+        window.clearTimeout(prospectingDebounceTimer);
+      }
       unsubCrm();
+      unsubProspecting();
     };
-  }, [supabaseUser, isOperatorAuthenticated, trackingTokenParam, crmAllowedForUser]);
+  }, [supabaseUser, isOperatorAuthenticated, trackingTokenParam, crmAllowedForUser, handleRefreshProspectingQueue]);
 
   const allowedCrmLeads = React.useMemo(() => {
     if (!crmAllowedForUser) return [];
@@ -3671,6 +3700,7 @@ export const App: React.FC = () => {
               onWhatsAppConversationUpdated={handleWhatsAppConversationUpdated}
               onRefreshWhatsAppConversations={handleRefreshWhatsAppConversations}
               onRefreshCrmInteractions={handleRefreshCrmInteractions}
+              onRefreshProspectingQueue={handleRefreshProspectingQueue}
               onImportParsedOrderFromChat={handleImportParsedOrderFromChat}
             />
           )}

@@ -1174,6 +1174,28 @@ export class SupabaseService {
     };
   }
 
+  static subscribeToCrmProspecting(onUpdate: () => void) {
+    if (!this.isConfigured()) return () => {};
+
+    const channel = supabase!
+      .channel('realtime_crm_prospecting_channel')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'crm_prospects' },
+        () => onUpdate()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'crm_prospeccao_fila' },
+        () => onUpdate()
+      )
+      .subscribe();
+
+    return () => {
+      supabase!.removeChannel(channel);
+    };
+  }
+
   // ==========================================
   // SEMENTEIRA AUTOMÁTICA (SEED)
   // ==========================================
@@ -3259,6 +3281,7 @@ export class SupabaseService {
         template_id: item.templateId,
         campanha_codigo: item.campanhaCodigo,
         mensagem_renderizada: item.mensagemRenderizada,
+        modo_envio: item.modoEnvio || 'ASSISTIDO',
         status: item.status,
         enviado_em: item.enviadoEm || null,
         tentativas: item.tentativas,
@@ -3377,6 +3400,7 @@ export class SupabaseService {
       atribuidoParaEmail: c.atribuido_para_email || undefined,
       atribuidoParaNome: c.atribuido_para_nome || undefined,
       atribuidoEm: c.atribuido_em || undefined,
+      tags: Array.isArray(c.tags) ? c.tags.map((t: unknown) => String(t).trim()).filter(Boolean) : [],
       createdAt: c.created_at || undefined,
     };
   }
@@ -3546,6 +3570,46 @@ export class SupabaseService {
     return data ? this.mapWhatsAppConversationRow(data) : null;
   }
 
+  static async updateWhatsAppConversationUnit(
+    conversaId: string,
+    unidadeId: string | null
+  ): Promise<WhatsAppConversation | null> {
+    if (!this.isConfigured() || !conversaId) return null;
+    const { data, error } = await supabase!
+      .from('whatsapp_conversas')
+      .update({ unidade_id: unidadeId })
+      .eq('id', conversaId)
+      .select('*')
+      .single();
+    if (error) throw error;
+    return data ? this.mapWhatsAppConversationRow(data) : null;
+  }
+
+  static async updateWhatsAppConversationTags(
+    conversaId: string,
+    tags: string[]
+  ): Promise<WhatsAppConversation | null> {
+    if (!this.isConfigured() || !conversaId) return null;
+    const seen = new Set<string>();
+    const normalized: string[] = [];
+    for (const raw of tags) {
+      const cleaned = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      normalized.push(cleaned);
+    }
+    const { data, error } = await supabase!
+      .from('whatsapp_conversas')
+      .update({ tags: normalized })
+      .eq('id', conversaId)
+      .select('*')
+      .single();
+    if (error) throw error;
+    return data ? this.mapWhatsAppConversationRow(data) : null;
+  }
+
   static async markWhatsAppConversationRead(conversaId: string): Promise<void> {
     if (!this.isConfigured() || !conversaId) return;
     const { error } = await supabase!
@@ -3676,6 +3740,47 @@ export class SupabaseService {
     return (data || { ok: false, message: 'Resposta vazia de whatsapp-send.' }) as any;
   }
 
+  static async processWhatsAppProspectingQueueNow(options?: {
+    ignoreSchedule?: boolean;
+  }): Promise<{
+    ok: boolean;
+    skipped?: boolean;
+    reason?: string;
+    message?: string;
+    processed?: number;
+    sent?: number;
+    failed?: number;
+    canceled?: number;
+  }> {
+    if (!this.isConfigured()) {
+      return { ok: false, message: 'Supabase não configurado.' };
+    }
+    const { data, error } = await supabase!.functions.invoke('whatsapp-queue-worker', {
+      body: {
+        manualTrigger: true,
+        ignoreSchedule: Boolean(options?.ignoreSchedule),
+      },
+    });
+    if (error) {
+      try {
+        const ctx = (error as any).context;
+        if (ctx && typeof ctx.json === 'function') {
+          const errJson = await ctx.json();
+          if (errJson && typeof errJson === 'object') {
+            return { ok: false, ...errJson };
+          }
+        }
+      } catch {
+        // ignore parse fallback
+      }
+      return {
+        ok: false,
+        message: (error as any)?.message || 'Falha ao invocar whatsapp-queue-worker.',
+      };
+    }
+    return (data || { ok: false, message: 'Resposta vazia de whatsapp-queue-worker.' }) as any;
+  }
+
   static async runMetaHealthcheck(): Promise<{
     ok: boolean;
     code?: string;
@@ -3694,6 +3799,46 @@ export class SupabaseService {
     marketingUsed?: number;
   }> {
     return this.invokeWhatsAppSend({ action: 'sync_templates' });
+  }
+
+  static async upsertMetaTemplate(payload: {
+    templateId?: string | null;
+    name: string;
+    language?: string;
+    category: MetaTemplateCategory;
+    headerText?: string | null;
+    bodyText: string;
+    footerText?: string | null;
+    exampleParams?: string[];
+    allowCategoryEdit?: boolean;
+  }): Promise<{
+    ok: boolean;
+    code?: string;
+    message?: string;
+    id?: string | null;
+    status?: string;
+    category?: string;
+    name?: string;
+    language?: string;
+  }> {
+    return this.invokeWhatsAppSend({
+      action: 'upsert_template',
+      ...payload,
+    });
+  }
+
+  static async deleteMetaTemplate(params: {
+    name: string;
+    templateId?: string;
+  }): Promise<{
+    ok: boolean;
+    code?: string;
+    message?: string;
+  }> {
+    return this.invokeWhatsAppSend({
+      action: 'delete_template',
+      ...params,
+    });
   }
 
   static subscribeToWhatsAppRealtime(handlers: {
