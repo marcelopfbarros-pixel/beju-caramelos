@@ -69,8 +69,8 @@ export function computeStatementSuggestions(
 ): Map<string, StatementMatchSuggestion> {
   const recordByOrderId = new Map(financialRecords.map(r => [r.pedidoId, r]));
   const openOrders = orders.filter(o => {
-    if (!isOrderEligibleForFinancial(o)) return false;
     const rec = recordByOrderId.get(o.id);
+    if (!isOrderEligibleForFinancial(o, rec, channels)) return false;
     if (getEffectiveReconciliationStatus(o, rec) === 'CONCILIADO') return false;
     return getOrderOpenBalance(o, rec) > 0.01;
   });

@@ -879,16 +879,16 @@ export const ReportPreviewBanner: React.FC<ReportPreviewBannerProps> = ({
             <div className="text-xs font-semibold text-rose-900">{reportTitle}</div>
           </div>
         </div>
-        <div className="text-right font-mono text-[10px] text-slate-600">
+        <div className="text-right font-mono text-[10px] text-slate-600 min-w-0 max-w-full sm:max-w-[55%] break-words">
           <div className="font-bold text-slate-800">
             {generatedAtLabel} • Página 1 de 1
           </div>
-          <div>{rightMeta}</div>
+          <div className="break-words">{rightMeta}</div>
         </div>
       </div>
 
       {filterParts.length > 0 && (
-        <div className="px-3 py-1.5 bg-[#f8f9ff] border-b border-slate-200 text-[10px] text-slate-600 font-medium">
+        <div className="px-3 py-1.5 bg-[#f8f9ff] border-b border-slate-200 text-[10px] text-slate-600 font-medium break-words leading-relaxed">
           {filterParts.map((part, idx) => (
             <React.Fragment key={`${part.label}-${idx}`}>
               {idx > 0 && ' • '}

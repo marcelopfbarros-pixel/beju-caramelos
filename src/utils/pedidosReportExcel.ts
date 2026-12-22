@@ -5,6 +5,7 @@ import {
   PedidosReportData,
   PedidosReportOrderRow,
   PedidosReportOrientation,
+  PedidosReportTone,
   getPedidosReportColumnTotal,
   getPedidosReportCombinedParts,
   getPedidosReportOrderCellText,
@@ -19,7 +20,10 @@ const XLSX = (
 export interface ExcelRichTextCellSpec {
   primary: string;
   secondary: string;
+  primaryRgb: string;
+  primaryBold: boolean;
   secondaryRgb: string;
+  secondaryBold: boolean;
 }
 
 export interface PedidosExcelBuildResult {
@@ -116,6 +120,33 @@ function applyMergedRange(
         s: style,
       });
     }
+  }
+}
+
+function resolveCombinedToneExcelRgb(
+  tone: PedidosReportTone | undefined,
+  isPrimary: boolean,
+  isBold: boolean
+): string {
+  switch (tone) {
+    case 'emerald':
+      return COLORS.brand700;
+    case 'blue':
+      return COLORS.blue700;
+    case 'amber':
+      return COLORS.amber800;
+    case 'purple':
+      return COLORS.purple800;
+    case 'indigo':
+      return COLORS.indigo800;
+    case 'rose':
+      return COLORS.rose700;
+    case 'slate':
+    default:
+      if (isPrimary) {
+        return isBold ? COLORS.slate900 : COLORS.slate700;
+      }
+      return COLORS.slate600;
   }
 }
 
@@ -407,16 +438,19 @@ export function buildPedidosReportWorkbook(data: PedidosReportData): PedidosExce
           const combined = getPedidosReportCombinedParts(orderRow, col.key);
           if (combined) {
             const ref = XLSX.utils.encode_cell({ r, c: colIdx });
-            const secondaryRgb =
-              combined.secondaryTone === 'blue'
-                ? COLORS.blue700
-                : combined.secondaryTone === 'amber'
-                ? COLORS.amber800
-                : COLORS.slate600;
+            const primaryBold = combined.primaryBold !== false;
+            const secondaryBold = Boolean(combined.secondaryBold);
             richTextCells.set(ref, {
               primary: combined.primary,
               secondary: combined.secondary,
-              secondaryRgb,
+              primaryRgb: resolveCombinedToneExcelRgb(combined.primaryTone, true, primaryBold),
+              primaryBold,
+              secondaryRgb: resolveCombinedToneExcelRgb(
+                combined.secondaryTone,
+                false,
+                secondaryBold
+              ),
+              secondaryBold,
             });
           }
           const colWch = Math.max(8, colWidths1[colIdx]?.wch || 14);
@@ -797,14 +831,16 @@ function patchRichTextCellsInXml(
     );
     patched = patched.replace(cellRegex, (_match, rawAttrs: string) => {
       const cleanAttrs = rawAttrs.replace(/\s*xml:space="preserve"/g, '');
-      return (
-        `<c r="${ref}"${cleanAttrs}t="inlineStr"><is>` +
-        `<r><rPr><b/><sz val="9.5"/><color rgb="FF${COLORS.slate900}"/><rFont val="Calibri"/></rPr>` +
-        `<t xml:space="preserve">${escapeXml(spec.primary)}&#10;</t></r>` +
-        `<r><rPr><sz val="8.5"/><color rgb="FF${spec.secondaryRgb}"/><rFont val="Calibri"/></rPr>` +
-        `<t xml:space="preserve">${escapeXml(spec.secondary)}</t></r>` +
-        `</is></c>`
-      );
+      const primaryBoldTag = spec.primaryBold ? '<b/>' : '';
+      const secondaryBoldTag = spec.secondaryBold ? '<b/>' : '';
+      const primaryRun =
+        `<r><rPr>${primaryBoldTag}<sz val="9.5"/><color rgb="FF${spec.primaryRgb}"/><rFont val="Calibri"/></rPr>` +
+        `<t xml:space="preserve">${escapeXml(spec.primary)}${spec.secondary ? '&#10;' : ''}</t></r>`;
+      const secondaryRun = spec.secondary
+        ? `<r><rPr>${secondaryBoldTag}<sz val="8.5"/><color rgb="FF${spec.secondaryRgb}"/><rFont val="Calibri"/></rPr>` +
+          `<t xml:space="preserve">${escapeXml(spec.secondary)}</t></r>`
+        : '';
+      return `<c r="${ref}"${cleanAttrs}t="inlineStr"><is>${primaryRun}${secondaryRun}</is></c>`;
     });
   });
   return patched;

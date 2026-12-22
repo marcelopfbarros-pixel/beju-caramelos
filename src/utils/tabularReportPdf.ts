@@ -100,6 +100,14 @@ function formatTotalCellValue(value: number, kind: TabularColumnKind): string {
   return String(Number(value.toFixed(3)));
 }
 
+function sanitizePdfHeaderText(value: string): string {
+  return (value || '')
+    .replace(/\s*→\s*/g, ' / ')
+    .replace(/[↑↓]/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 export interface TabularPdfBuildOptions {
   logoDataUrl?: string;
 }
@@ -116,9 +124,31 @@ export function buildTabularReportPdfDocument(
   const marginX = 8;
   const usableWidth = pageWidth - marginX * 2;
 
-  // Beju Caramelos rose-50 header banner
+  // Measure left title & right metadata before drawing the rose-50 header banner
   const headerY = 8;
-  const headerH = 15.5;
+  const titleStartX = options?.logoDataUrl ? marginX + 16 : marginX + 3.5;
+  const rightX = marginX + usableWidth - 3.5;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(isPortrait ? 11 : 12.5);
+  const bejuWidth = doc.getTextWidth('Beju Caramelos');
+
+  const safeTitle = sanitizePdfHeaderText(data.title);
+  doc.setFontSize(isPortrait ? 8.8 : 9.6);
+  const subtitleWidth = doc.getTextWidth(safeTitle);
+  const leftTitleWidth = Math.max(bejuWidth, subtitleWidth);
+  const rightMaxWidth = Math.max(
+    58,
+    usableWidth - (titleStartX - marginX) - leftTitleWidth - 8
+  );
+
+  const safeRightMeta = sanitizePdfHeaderText(data.rightMeta);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(isPortrait ? 6.0 : 6.6);
+  const wrappedRightMeta = doc.splitTextToSize(safeRightMeta, rightMaxWidth) as string[];
+  const rightMetaLines = wrappedRightMeta.slice(0, 2);
+  const headerH = rightMetaLines.length > 1 ? 18.5 : 15.5;
+
   doc.setFillColor(...PDF_COLORS.rose50);
   doc.setDrawColor(...PDF_COLORS.rose200);
   doc.setLineWidth(0.25);
@@ -128,14 +158,12 @@ export function buildTabularReportPdfDocument(
   doc.setLineWidth(0.6);
   doc.line(marginX + 1, headerY + headerH, marginX + usableWidth - 1, headerY + headerH);
 
-  let titleStartX = marginX + 3.5;
   if (options?.logoDataUrl) {
     try {
       doc.addImage(options.logoDataUrl, 'JPEG', marginX + 3, headerY + 2.5, 10.5, 10.5);
       doc.setDrawColor(...PDF_COLORS.rose300);
       doc.setLineWidth(0.35);
       doc.roundedRect(marginX + 3, headerY + 2.5, 10.5, 10.5, 1.5, 1.5, 'S');
-      titleStartX = marginX + 16;
     } catch {
       // ignore invalid image
     }
@@ -149,21 +177,29 @@ export function buildTabularReportPdfDocument(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(isPortrait ? 8.8 : 9.6);
   doc.setTextColor(...PDF_COLORS.rose900);
-  doc.text(data.title, titleStartX, headerY + 12.2);
+  doc.text(safeTitle, titleStartX, headerY + 12.2);
 
-  const rightX = marginX + usableWidth - 3.5;
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(isPortrait ? 6.4 : 7);
+  doc.setFontSize(isPortrait ? 6.0 : 6.6);
   doc.setTextColor(...PDF_COLORS.slate500);
-  doc.text(data.rightMeta, rightX, headerY + 11.8, { align: 'right' });
+  const rightMetaStartY = headerY + (rightMetaLines.length > 1 ? 10.6 : 11.8);
+  rightMetaLines.forEach((line, idx) => {
+    doc.text(line, rightX, rightMetaStartY + idx * 3.4, { align: 'right' });
+  });
 
   // Filter metadata bar
   const metaY = headerY + headerH + 2;
-  const metaLine = data.filterParts.map(p => `${p.label}: ${p.value}`).join('   |   ');
+  const metaLine = data.filterParts
+    .map(p => `${sanitizePdfHeaderText(p.label)}: ${sanitizePdfHeaderText(p.value)}`)
+    .join('  |  ');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(isPortrait ? 6.1 : 6.8);
-  const metaLines = doc.splitTextToSize(metaLine || 'Sem filtros adicionais', usableWidth - 5) as string[];
-  const metaH = Math.max(7.4, metaLines.slice(0, 2).length * 3.8 + 3);
+  doc.setFontSize(isPortrait ? 5.9 : 6.5);
+  const metaLines = doc.splitTextToSize(
+    metaLine || 'Sem filtros adicionais',
+    usableWidth - 7
+  ) as string[];
+  const visibleMetaLines = metaLines.slice(0, 4);
+  const metaH = Math.max(7.4, visibleMetaLines.length * 3.6 + 3.4);
 
   doc.setFillColor(...PDF_COLORS.slate50);
   doc.setDrawColor(...PDF_COLORS.slate300);
@@ -171,8 +207,8 @@ export function buildTabularReportPdfDocument(
   doc.roundedRect(marginX, metaY, usableWidth, metaH, 1.2, 1.2, 'FD');
 
   doc.setTextColor(...PDF_COLORS.slate700);
-  metaLines.slice(0, 2).forEach((line, idx) => {
-    doc.text(line, marginX + 2.5, metaY + 4.3 + idx * 3.8);
+  visibleMetaLines.forEach((line, idx) => {
+    doc.text(line, marginX + 3.5, metaY + 4.2 + idx * 3.6);
   });
 
   const cols = data.selectedColumns;

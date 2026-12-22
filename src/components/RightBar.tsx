@@ -59,9 +59,9 @@ import {
   FileSpreadsheet
 } from 'lucide-react';
 
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import { Customer } from '../types';
+import { RoteiroReportPreviewModal } from './RoteiroReportPreviewModal';
+import type { RoteiroExcelExportParams, RoteiroPageBreakMode } from '../utils/roteiroEntregasExcel';
 import { MapPin, Navigation, Share2, FileDown, ExternalLink, X, ChevronDown, ChevronUp, Wrench, Search, Loader2, UserCheck, Send, ChefHat, HelpCircle, Store, ShoppingBag, Wallet, Printer, Landmark, Minus, Plus } from 'lucide-react';
 import {
   DEFAULT_FINANCIAL_PAYMENT_CHANNELS,
@@ -243,6 +243,18 @@ export const RightBar: React.FC<RightBarProps> = ({
     [financialChannels]
   );
 
+  const routeEligibleSelectedCount = useMemo(
+    () =>
+      orders.filter(
+        o =>
+          selectedDeliveryIds.includes(o.id) &&
+          o.tipoEntrega === 'DELIVERY' &&
+          o.status !== 'ENTREGUE' &&
+          o.status !== 'CANCELADO'
+      ).length,
+    [orders, selectedDeliveryIds]
+  );
+
   const financialRecordsByOrderId = useMemo(
     () => new Map(financialRecords.map(r => [r.pedidoId, r])),
     [financialRecords]
@@ -353,10 +365,8 @@ export const RightBar: React.FC<RightBarProps> = ({
     const rows: FaturamentoReportRow[] = [];
 
     for (const order of orders) {
-      if (!isOrderEligibleForFinancial(order)) continue;
-
       const record = recordsByOrderId.get(order.id);
-      if (isOrderPureBonified(order, record, channels)) continue;
+      if (!isOrderEligibleForFinancial(order, record, channels)) continue;
 
       const preferredId = resolveOrderBillingUnitId(order);
       const resolvedUnit = unitMap.get(preferredId) || unitMap.get(order.unidadeOrigemId);
@@ -700,9 +710,9 @@ export const RightBar: React.FC<RightBarProps> = ({
             >
               <Wrench className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'FERRAMENTAS' ? 'text-brand-600' : 'text-slate-400'}`} />
               <span className="truncate">Ferramentas</span>
-              {selectedDeliveryIds.length > 0 && (
+              {routeEligibleSelectedCount > 0 && (
                 <span className="shrink-0 px-1 py-0.2 rounded-full text-[9px] font-mono bg-brand-600 text-white">
-                  {selectedDeliveryIds.length}
+                  {routeEligibleSelectedCount}
                 </span>
               )}
             </button>
@@ -1423,6 +1433,7 @@ export const RightBar: React.FC<RightBarProps> = ({
                 .filter(
                   o =>
                     o.status !== 'CANCELADO' &&
+                    !o.bonificado &&
                     !isReplenishmentOrder(o) &&
                     !isOrderPureBonified(
                       o,
@@ -2801,6 +2812,24 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
   const [activeRouteTab, setActiveRouteTab] = useState<'ALL' | number>('ALL');
   const [focusedStopId, setFocusedStopId] = useState<string | null>(null);
   const [multiRoute, setMultiRoute] = useState<OptimizedMultiRouteResult | null>(null);
+  const [exportChoiceRequest, setExportChoiceRequest] = useState<{
+    mode: 'SINGLE_ROUTE' | 'CONSOLIDATED';
+    targetRoute?: OptimizedSubRoute;
+    openedAt: string;
+  } | null>(null);
+  const [exportPageBreakMode, setExportPageBreakMode] = useState<RoteiroPageBreakMode>('CONTINUOUS');
+  const [exportIncludeMapsLink, setExportIncludeMapsLink] = useState<boolean>(true);
+
+  const openExportPreviewModal = (
+    mode: 'SINGLE_ROUTE' | 'CONSOLIDATED',
+    targetRoute?: OptimizedSubRoute
+  ) => {
+    setExportChoiceRequest({
+      mode,
+      targetRoute,
+      openedAt: new Date().toLocaleString('pt-BR'),
+    });
+  };
 
   const pendingDeliveries = useMemo(
     () =>
@@ -2813,7 +2842,14 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
   );
 
   const rawSelectedDeliveries = useMemo(
-    () => orders.filter(o => selectedDeliveryIds.includes(o.id)),
+    () =>
+      orders.filter(
+        o =>
+          selectedDeliveryIds.includes(o.id) &&
+          o.tipoEntrega === 'DELIVERY' &&
+          o.status !== 'ENTREGUE' &&
+          o.status !== 'CANCELADO'
+      ),
     [orders, selectedDeliveryIds]
   );
 
@@ -3262,149 +3298,149 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
     );
   };
 
-  const handleGeneratePdf = async (
+  const resolveExportTargetRoutes = (
     mode: 'SINGLE_ROUTE' | 'CONSOLIDATED',
     targetRoute?: OptimizedSubRoute
-  ) => {
-    const targetRoutes: OptimizedSubRoute[] =
-      mode === 'SINGLE_ROUTE' && targetRoute
-        ? [targetRoute]
-        : routes.length > 0
-        ? routes
-        : pendingDeliveries.length > 0
-        ? [
-            {
-              routeIndex: 1,
-              label: 'Rota 1',
-              color: '#db2777',
-              stops: pendingDeliveries.map((order, idx) => ({
-                order,
-                stopIndex: idx + 1,
-                coords: { lat: -12.9822, lng: -38.4812 },
-                distanceFromPrevKm: 0,
-                durationFromPrevMin: 0,
-                cumulativeDistanceKm: 0,
-                cumulativeDurationMin: 0,
-              })),
-              deliveryDistanceKm: 0,
-              deliveryDurationMin: 0,
-              returnDistanceKm: 0,
-              returnDurationMin: 0,
-              totalDistanceKm: 0,
-              totalDurationMin: 0,
-            },
-          ]
-        : [];
+  ): OptimizedSubRoute[] =>
+    mode === 'SINGLE_ROUTE' && targetRoute
+      ? [targetRoute]
+      : routes.length > 0
+      ? routes
+      : pendingDeliveries.length > 0
+      ? [
+          {
+            routeIndex: 1,
+            label: 'Rota 1',
+            color: '#db2777',
+            stops: pendingDeliveries.map((order, idx) => ({
+              order,
+              stopIndex: idx + 1,
+              coords: { lat: -12.9822, lng: -38.4812 },
+              distanceFromPrevKm: 0,
+              durationFromPrevMin: 0,
+              cumulativeDistanceKm: 0,
+              cumulativeDurationMin: 0,
+            })),
+            deliveryDistanceKm: 0,
+            deliveryDurationMin: 0,
+            returnDistanceKm: 0,
+            returnDurationMin: 0,
+            totalDistanceKm: 0,
+            totalDurationMin: 0,
+          },
+        ]
+      : [];
 
-    if (targetRoutes.length === 0) return;
+  const formatDownloadTimestamp = (): string => {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(
+      now.getHours()
+    )}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+  };
 
-    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const buildRoteiroExportParams = (
+    targetRoutes: OptimizedSubRoute[],
+    pageBreakMode: RoteiroPageBreakMode = exportPageBreakMode,
+    generatedAtStr?: string,
+    includeMapsLink: boolean = exportIncludeMapsLink
+  ): RoteiroExcelExportParams => {
     const isSingle = targetRoutes.length === 1;
     const totalStopsCount = targetRoutes.reduce((sum, r) => sum + r.stops.length, 0);
+    const title = 'ROTA DE ENTREGAS - BEJU CARAMELOS';
+    const originSubtitle = `Partida/Retorno (${originUnit?.nome || 'Unidade'}): ${originAddress}`;
+    const metaSubtitle = `Gerado em: ${generatedAtStr || new Date().toLocaleString('pt-BR')} | ${
+      isSingle
+        ? `Entregas: ${totalStopsCount}${
+            targetRoutes[0]?.totalDistanceKm > 0
+              ? ` | Ida/Volta: ~${targetRoutes[0].totalDistanceKm} km (~${targetRoutes[0].totalDurationMin} min)`
+              : ''
+          }`
+        : `Total: ${targetRoutes.length} rotas | ${totalStopsCount} entregas | ~${multiRoute?.totalDistanceKm || 0} km (~${multiRoute?.totalDurationMin || 0} min)`
+    }`;
 
-    doc.setFontSize(14);
-    doc.setFont('helvetica', 'bold');
-    doc.text(
-      isSingle && routes.length > 1
-        ? `ROMANEIO ${targetRoutes[0].label.toUpperCase()} DE ${routes.length} - BEJU CARAMELOS`
-        : 'ROMANEIO E ROTA DE ENTREGAS - BEJU CARAMELOS',
-      14,
-      14
+    return {
+      title,
+      originSubtitle,
+      metaSubtitle,
+      pageBreakMode,
+      includeMapsLink,
+      routes: targetRoutes.map(rt => ({
+        routeIndex: rt.routeIndex,
+        label: rt.label,
+        mapsUrl: buildGoogleMapsRouteUrl(
+          rt.stops.map(s => s.order),
+          true
+        ),
+        totalDistanceKm: rt.totalDistanceKm,
+        totalDurationMin: rt.totalDurationMin,
+        stops: rt.stops.map((stop, idx) => ({
+          stopIndex: idx + 1,
+          numeroPedido: stop.order.numeroPedido,
+          clienteNome: stop.order.clienteNome,
+          clienteTelefone: stop.order.clienteTelefone,
+          enderecoEntrega: stop.order.enderecoEntrega || '-',
+          produtosSummary: getOrderProductsSummary(stop.order),
+          detalheEntrega: getOrderDeliveryDetail(stop.order),
+        })),
+      })),
+    };
+  };
+
+  const exportPreviewData = useMemo<RoteiroExcelExportParams | null>(() => {
+    if (!exportChoiceRequest) return null;
+    const targetRoutes = resolveExportTargetRoutes(
+      exportChoiceRequest.mode,
+      exportChoiceRequest.targetRoute
     );
-
-    doc.setFontSize(9);
-    doc.setFont('helvetica', 'normal');
-    doc.text(
-      `Partida/Retorno (${originUnit?.nome || 'Unidade'}): ${originAddress}`,
-      14,
-      20
+    if (targetRoutes.length === 0) return null;
+    return buildRoteiroExportParams(
+      targetRoutes,
+      exportPageBreakMode,
+      exportChoiceRequest.openedAt,
+      exportIncludeMapsLink
     );
-    doc.text(
-      `Gerado em: ${new Date().toLocaleString('pt-BR')} | ${
-        isSingle
-          ? `Entregas: ${totalStopsCount}${
-              targetRoutes[0].totalDistanceKm > 0
-                ? ` | Ida/Volta: ~${targetRoutes[0].totalDistanceKm} km (~${targetRoutes[0].totalDurationMin} min)`
-                : ''
-            }`
-          : `Total: ${targetRoutes.length} rotas | ${totalStopsCount} entregas | ~${multiRoute?.totalDistanceKm || 0} km (~${multiRoute?.totalDurationMin || 0} min)`
-      }`,
-      14,
-      25
-    );
+  }, [
+    exportChoiceRequest,
+    exportPageBreakMode,
+    exportIncludeMapsLink,
+    routes,
+    pendingDeliveries,
+    originUnit,
+    originAddress,
+    multiRoute,
+    products,
+    customers,
+  ]);
 
-    let cursorY = 30;
-    targetRoutes.forEach((route, rIdx) => {
-      if (rIdx > 0) {
-        const lastFinalY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY;
-        cursorY = (lastFinalY ?? cursorY) + 10;
-        if (cursorY > 165) {
-          doc.addPage();
-          cursorY = 16;
-        }
-      }
-
-      if (!isSingle) {
-        doc.setFontSize(10.5);
-        doc.setFont('helvetica', 'bold');
-        doc.text(
-          `${route.label} (${route.stops.length} entregas • ~${route.totalDistanceKm} km • ~${route.totalDurationMin} min ida/volta)`,
-          14,
-          cursorY
-        );
-        cursorY += 3;
-      }
-
-      const tableRows = route.stops.map((stop, idx) => [
-        `${idx + 1} (${stop.order.numeroPedido})`,
-        stop.order.clienteNome,
-        stop.order.clienteTelefone,
-        stop.order.enderecoEntrega || '-',
-        getOrderProductsSummary(stop.order),
-        getOrderDeliveryDetail(stop.order),
-      ]);
-
-      autoTable(doc, {
-        startY: cursorY,
-        head: [
-          [
-            '# / Pedido',
-            'Cliente',
-            'Telefone',
-            'Endereço',
-            'Produtos',
-            'Detalhe do Endereço',
-          ],
-        ],
-        body: tableRows,
-        styles: {
-          fontSize: 8.5,
-          cellPadding: 2.5,
-          overflow: 'linebreak',
-        },
-        headStyles: {
-          fillColor: [219, 39, 119],
-          textColor: [255, 255, 255],
-          fontStyle: 'bold',
-        },
-        columnStyles: {
-          0: { cellWidth: 24 },
-          1: { cellWidth: 42 },
-          2: { cellWidth: 32 },
-          3: { cellWidth: 72 },
-          4: { cellWidth: 55 },
-          5: { cellWidth: 44 },
-        },
-      });
+  const routeColorsByIndex = useMemo<Record<number, string>>(() => {
+    const map: Record<number, string> = {};
+    routes.forEach(r => {
+      map[r.routeIndex] = r.color;
     });
+    return map;
+  }, [routes]);
 
-    const dateTag = new Date().toISOString().slice(0, 10);
+  const handleGeneratePdf = async (
+    mode: 'SINGLE_ROUTE' | 'CONSOLIDATED',
+    targetRoute?: OptimizedSubRoute,
+    pageBreakMode: RoteiroPageBreakMode = exportPageBreakMode,
+    includeMapsLink: boolean = exportIncludeMapsLink
+  ) => {
+    const targetRoutes = resolveExportTargetRoutes(mode, targetRoute);
+    if (targetRoutes.length === 0) return;
+
+    const isSingle = targetRoutes.length === 1;
+    const { buildRoteiroEntregasPdfDoc } = await import('../utils/roteiroEntregasPdf');
+    const { doc } = buildRoteiroEntregasPdfDoc(
+      buildRoteiroExportParams(targetRoutes, pageBreakMode, undefined, includeMapsLink)
+    );
+
+    const timestamp = formatDownloadTimestamp();
     const fileName =
       isSingle && routes.length > 1
-        ? `romaneio-rota-${targetRoutes[0].routeIndex}-${dateTag}.pdf`
-        : !isSingle
-        ? `romaneio-entregas-${targetRoutes.length}-rotas-${dateTag}.pdf`
-        : `romaneio-entregas-${dateTag}.pdf`;
+        ? `Rota de Entregas - ${targetRoutes[0].label} - ${timestamp}.pdf`
+        : `Rota de Entregas - ${timestamp}.pdf`;
     doc.save(fileName);
 
     const pdfBlob = doc.output('blob');
@@ -3434,6 +3470,29 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
 
     const msg = `${shareText}\n\n📄 *O PDF com a tabela de entregas (${fileName}) foi baixado para envio ao entregador!*`;
     openWhatsAppUrl(undefined, msg);
+  };
+
+  const handleGenerateXlsx = async (
+    mode: 'SINGLE_ROUTE' | 'CONSOLIDATED',
+    targetRoute?: OptimizedSubRoute,
+    pageBreakMode: RoteiroPageBreakMode = exportPageBreakMode,
+    includeMapsLink: boolean = exportIncludeMapsLink
+  ) => {
+    const targetRoutes = resolveExportTargetRoutes(mode, targetRoute);
+    if (targetRoutes.length === 0) return;
+
+    const isSingle = targetRoutes.length === 1;
+    const timestamp = formatDownloadTimestamp();
+    const fileName =
+      isSingle && routes.length > 1
+        ? `Rota de Entregas - ${targetRoutes[0].label} - ${timestamp}.xlsx`
+        : `Rota de Entregas - ${timestamp}.xlsx`;
+
+    const { exportRoteiroEntregasXlsx } = await import('../utils/roteiroEntregasExcel');
+    exportRoteiroEntregasXlsx(
+      buildRoteiroExportParams(targetRoutes, pageBreakMode, undefined, includeMapsLink),
+      fileName
+    );
   };
 
   return (
@@ -3636,9 +3695,9 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
             {pendingDeliveries.length > 0 && (
               <button
                 type="button"
-                onClick={() => void handleGeneratePdf('CONSOLIDATED')}
-                title="Baixar PDF das entregas prontas"
-                aria-label="Baixar PDF das entregas prontas"
+                onClick={() => openExportPreviewModal('CONSOLIDATED')}
+                title="Baixar romaneio das entregas prontas (PDF ou Excel)"
+                aria-label="Baixar romaneio das entregas prontas (PDF ou Excel)"
                 className="p-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-md transition-colors cursor-pointer shrink-0"
               >
                 <FileDown className="w-3.5 h-3.5" />
@@ -3666,7 +3725,11 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
             {onChangeSelectedDeliveryIds && (
               <button
                 type="button"
-                onClick={() => onChangeSelectedDeliveryIds([])}
+                onClick={() =>
+                  onChangeSelectedDeliveryIds(
+                    selectedDeliveryIds.filter(id => !rawSelectedDeliveries.some(o => o.id === id))
+                  )
+                }
                 className="text-red-600 hover:underline font-semibold"
               >
                 Limpar
@@ -3806,9 +3869,9 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handleGeneratePdf('CONSOLIDATED')}
-                        title="Baixar PDF consolidado de todas as rotas"
-                        aria-label="Baixar PDF consolidado de todas as rotas"
+                        onClick={() => openExportPreviewModal('CONSOLIDATED')}
+                        title="Baixar romaneio consolidado de todas as rotas (PDF ou Excel)"
+                        aria-label="Baixar romaneio consolidado de todas as rotas (PDF ou Excel)"
                         className="h-7 rounded-md flex items-center justify-center bg-slate-900 hover:bg-slate-800 text-white transition-colors cursor-pointer"
                       >
                         <FileDown className="w-3.5 h-3.5" />
@@ -3862,9 +3925,11 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handleGeneratePdf('SINGLE_ROUTE', activeRoute)}
-                        title={`Baixar PDF ${activeRoute.label}`}
-                        aria-label={`Baixar PDF ${activeRoute.label}`}
+                        onClick={() =>
+                          openExportPreviewModal('SINGLE_ROUTE', activeRoute)
+                        }
+                        title={`Baixar romaneio ${activeRoute.label} (PDF ou Excel)`}
+                        aria-label={`Baixar romaneio ${activeRoute.label} (PDF ou Excel)`}
                         className="h-7 rounded-md flex items-center justify-center bg-slate-900 hover:bg-slate-800 text-white transition-colors cursor-pointer"
                       >
                         <FileDown className="w-3.5 h-3.5" />
@@ -4045,18 +4110,20 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      void handleGeneratePdf(
+                      openExportPreviewModal(
                         focusedSingleRoute ? 'SINGLE_ROUTE' : 'CONSOLIDATED',
                         focusedSingleRoute || undefined
                       )
                     }
+                    title="Baixar romaneio (PDF ou Excel)"
+                    aria-label="Baixar romaneio (PDF ou Excel)"
                     className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer"
                   >
                     <FileDown className="w-3.5 h-3.5 shrink-0" />
                     <span className="hidden sm:inline">
-                      {focusedSingleRoute ? `PDF (${focusedSingleRoute.label})` : 'PDF Consolidado'}
+                      {focusedSingleRoute ? `Baixar (${focusedSingleRoute.label})` : 'Baixar (PDF/XLSX)'}
                     </span>
-                    <span className="sm:hidden">PDF</span>
+                    <span className="sm:hidden">Baixar</span>
                   </button>
                   <button
                     type="button"
@@ -4124,8 +4191,11 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleGeneratePdf('SINGLE_ROUTE', route)}
-                            title={`PDF ${route.label}`}
+                            onClick={() =>
+                              openExportPreviewModal('SINGLE_ROUTE', route)
+                            }
+                            title={`Baixar romaneio ${route.label} (PDF ou Excel)`}
+                            aria-label={`Baixar romaneio ${route.label} (PDF ou Excel)`}
                             className="p-1 rounded bg-slate-900 hover:bg-slate-800 text-white cursor-pointer"
                           >
                             <FileDown className="w-3 h-3" />
@@ -4184,6 +4254,30 @@ const RoutePlannerTool: React.FC<RoutePlannerToolProps> = ({
           </div>,
           document.body
         )}
+
+      {/* Report Preview & Export Modal (PDF / Excel) */}
+      <RoteiroReportPreviewModal
+        isOpen={Boolean(exportChoiceRequest && exportPreviewData)}
+        onClose={() => setExportChoiceRequest(null)}
+        exportData={exportPreviewData}
+        routeColorsByIndex={routeColorsByIndex}
+        pageBreakMode={exportPageBreakMode}
+        onPageBreakModeChange={setExportPageBreakMode}
+        includeMapsLink={exportIncludeMapsLink}
+        onIncludeMapsLinkChange={setExportIncludeMapsLink}
+        onDownloadPdf={async () => {
+          if (!exportChoiceRequest) return;
+          const req = exportChoiceRequest;
+          await handleGeneratePdf(req.mode, req.targetRoute, exportPageBreakMode, exportIncludeMapsLink);
+          setExportChoiceRequest(null);
+        }}
+        onDownloadXlsx={async () => {
+          if (!exportChoiceRequest) return;
+          const req = exportChoiceRequest;
+          await handleGenerateXlsx(req.mode, req.targetRoute, exportPageBreakMode, exportIncludeMapsLink);
+          setExportChoiceRequest(null);
+        }}
+      />
     </div>
   );
 };

@@ -23,6 +23,7 @@ import {
   PedidosReportOrientation,
   PedidosReportSortBy,
   PedidosReportSortDirection,
+  PedidosReportTone,
   buildPedidosReportData,
   computeBalancedColumnWidthsMm,
   getPedidosReportColumnTotal,
@@ -42,7 +43,20 @@ interface PedidosReportModalProps {
   searchTerm: string;
 }
 
+type PedidosReportStatusFilter =
+  | 'SEM_CANCELADOS'
+  | 'TODOS'
+  | 'SEM_ENTREGUES'
+  | 'PENDENTE'
+  | 'CONFIRMADO'
+  | 'EM_PRODUCAO'
+  | 'PRONTO'
+  | 'EM_ROTA'
+  | 'ENTREGUE'
+  | 'CANCELADO';
+
 const STATUS_FILTER_LABELS: Record<string, string> = {
+  SEM_CANCELADOS: 'Sem os Cancelados',
   SEM_ENTREGUES: 'Em Aberto (Sem Entregues/Cancelados)',
   TODOS: 'Todos os Status',
   PENDENTE: 'Pendente',
@@ -53,6 +67,33 @@ const STATUS_FILTER_LABELS: Record<string, string> = {
   ENTREGUE: 'Entregue',
   CANCELADO: 'Cancelado',
 };
+
+function resolveCombinedToneTailwindClass(
+  tone: PedidosReportTone | undefined,
+  isPrimary: boolean,
+  isBold: boolean
+): string {
+  switch (tone) {
+    case 'emerald':
+      return 'text-emerald-700';
+    case 'blue':
+      return 'text-blue-700';
+    case 'amber':
+      return 'text-amber-800';
+    case 'purple':
+      return 'text-purple-800';
+    case 'indigo':
+      return 'text-indigo-800';
+    case 'rose':
+      return 'text-rose-700';
+    case 'slate':
+    default:
+      if (isPrimary) {
+        return isBold ? 'text-slate-900' : 'text-slate-700';
+      }
+      return 'text-slate-500';
+  }
+}
 
 function toLocalYyyyMmDd(date: Date): string {
   const yyyy = date.getFullYear();
@@ -152,6 +193,8 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
   const [originUnitFilter, setOriginUnitFilter] = useState<string>('TODAS');
   const [pickupUnitFilter, setPickupUnitFilter] = useState<string>('TODAS');
   const [modalityFilter, setModalityFilter] = useState<'TODAS' | 'DELIVERY' | 'RETIRADA'>('TODAS');
+  const [reportStatusFilter, setReportStatusFilter] =
+    useState<PedidosReportStatusFilter>('SEM_CANCELADOS');
   const [sortBy, setSortBy] = useState<PedidosReportSortBy>('dataEntrega');
   const [sortDirection, setSortDirection] = useState<PedidosReportSortDirection>('asc');
   const [selectedColumns, setSelectedColumns] = useState<PedidosReportColumnKey[]>(
@@ -202,6 +245,7 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
     setOriginUnitFilter('TODAS');
     setPickupUnitFilter('TODAS');
     setModalityFilter('TODAS');
+    setReportStatusFilter('SEM_CANCELADOS');
     setStep('config');
   }, [isOpen, hasActiveFilterDiff, clearPreviewArtifacts]);
 
@@ -218,8 +262,42 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
     return orders;
   }, [scope, hasActiveFilterDiff, filteredOrders, orders]);
 
+  const handleReportStatusFilterChange = (next: PedidosReportStatusFilter) => {
+    setReportStatusFilter(next);
+    if (scope === 'filtered' && hasActiveFilterDiff && statusFilter !== 'TODOS') {
+      const isSubset =
+        next === statusFilter ||
+        (statusFilter === 'SEM_ENTREGUES' &&
+          (next === 'PENDENTE' ||
+            next === 'CONFIRMADO' ||
+            next === 'EM_PRODUCAO' ||
+            next === 'PRONTO' ||
+            next === 'EM_ROTA'));
+      if (!isSubset) {
+        setScope('all');
+      }
+    }
+  };
+
   const targetOrders = useMemo(() => {
     return baseOrders.filter(o => {
+      if (reportStatusFilter === 'SEM_CANCELADOS' && o.status === 'CANCELADO') {
+        return false;
+      }
+      if (
+        reportStatusFilter === 'SEM_ENTREGUES' &&
+        (o.status === 'ENTREGUE' || o.status === 'CANCELADO')
+      ) {
+        return false;
+      }
+      if (
+        reportStatusFilter !== 'TODOS' &&
+        reportStatusFilter !== 'SEM_CANCELADOS' &&
+        reportStatusFilter !== 'SEM_ENTREGUES' &&
+        o.status !== reportStatusFilter
+      ) {
+        return false;
+      }
       if (originUnitFilter !== 'TODAS' && o.unidadeOrigemId !== originUnitFilter) {
         return false;
       }
@@ -235,7 +313,7 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
       }
       return true;
     });
-  }, [baseOrders, originUnitFilter, pickupUnitFilter, modalityFilter]);
+  }, [baseOrders, reportStatusFilter, originUnitFilter, pickupUnitFilter, modalityFilter]);
 
   const reportConfig: PedidosReportConfig = useMemo(
     () => ({
@@ -288,9 +366,15 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
         : modalityFilter === 'RETIRADA'
         ? ' (Retirada)'
         : '';
-    const statusLabel = `${
-      scope === 'all' ? 'Todos os Status' : STATUS_FILTER_LABELS[statusFilter] || statusFilter
-    }${modalitySuffix}`;
+    const resolvedStatusLabel =
+      scope === 'filtered' &&
+      hasActiveFilterDiff &&
+      statusFilter !== 'TODOS' &&
+      (reportStatusFilter === 'TODOS' ||
+        (reportStatusFilter === 'SEM_CANCELADOS' && statusFilter !== 'CANCELADO'))
+        ? STATUS_FILTER_LABELS[statusFilter] || statusFilter
+        : STATUS_FILTER_LABELS[reportStatusFilter] || reportStatusFilter;
+    const statusLabel = `${resolvedStatusLabel}${modalitySuffix}`;
     const scopeLabel =
       scope === 'filtered' && hasActiveFilterDiff
         ? `Pedidos filtrados (${targetOrders.length} de ${orders.length})`
@@ -315,6 +399,7 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
     originUnitFilter,
     pickupUnitFilter,
     modalityFilter,
+    reportStatusFilter,
     units,
     statusFilter,
     hasActiveFilterDiff,
@@ -334,7 +419,8 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
       orderEndDate ||
       originUnitFilter !== 'TODAS' ||
       pickupUnitFilter !== 'TODAS' ||
-      modalityFilter !== 'TODAS'
+      modalityFilter !== 'TODAS' ||
+      reportStatusFilter !== 'SEM_CANCELADOS'
   );
 
   const handleClearFilters = () => {
@@ -347,6 +433,7 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
     setOriginUnitFilter('TODAS');
     setPickupUnitFilter('TODAS');
     setModalityFilter('TODAS');
+    setReportStatusFilter('SEM_CANCELADOS');
   };
 
   const handleDeliveryPresetChange = (nextPreset: DeliveryDatePresetKey) => {
@@ -613,24 +700,40 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
 
                               const combined = getPedidosReportCombinedParts(orderRow, col.key);
                               if (combined) {
-                                const secCls =
-                                  combined.secondaryTone === 'blue'
-                                    ? 'text-blue-700'
-                                    : combined.secondaryTone === 'amber'
-                                    ? 'text-amber-800'
-                                    : 'text-slate-500';
+                                const primaryIsBold = combined.primaryBold !== false;
+                                const secondaryIsBold = Boolean(combined.secondaryBold);
+                                const priCls = resolveCombinedToneTailwindClass(
+                                  combined.primaryTone,
+                                  true,
+                                  primaryIsBold
+                                );
+                                const secCls = resolveCombinedToneTailwindClass(
+                                  combined.secondaryTone,
+                                  false,
+                                  secondaryIsBold
+                                );
                                 return (
                                   <td
                                     key={col.key}
                                     rowSpan={rowSpan}
                                     className={`py-1.5 px-2 border border-slate-200 align-middle ${alignCls}`}
                                   >
-                                    <div className="font-bold text-slate-900 leading-snug">
+                                    <div
+                                      className={`${
+                                        primaryIsBold ? 'font-bold' : 'font-normal'
+                                      } ${priCls} leading-snug`}
+                                    >
                                       {combined.primary}
                                     </div>
-                                    <div className={`font-normal text-[10px] leading-snug ${secCls}`}>
-                                      {combined.secondary}
-                                    </div>
+                                    {combined.secondary && (
+                                      <div
+                                        className={`${
+                                          secondaryIsBold ? 'font-bold' : 'font-normal'
+                                        } text-[10px] leading-snug ${secCls}`}
+                                      >
+                                        {combined.secondary}
+                                      </div>
+                                    )}
                                   </td>
                                 );
                               }
@@ -894,8 +997,39 @@ export const PedidosReportModal: React.FC<PedidosReportModalProps> = ({
               })}
             </div>
 
-            {/* Unidade de Origem + Unidade de Retirada + Modalidade */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2.5 border-t border-slate-100">
+            {/* Status + Unidade de Origem + Unidade de Retirada + Modalidade */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-2.5 border-t border-slate-100">
+              <div>
+                <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                  Status
+                </span>
+                <div className="relative">
+                  <select
+                    aria-label="Filtrar por status do pedido"
+                    value={reportStatusFilter}
+                    onChange={e =>
+                      handleReportStatusFilterChange(e.target.value as PedidosReportStatusFilter)
+                    }
+                    className="w-full h-9 appearance-none bg-white border border-slate-300 rounded-lg pl-3 pr-8 text-xs font-semibold text-slate-800 outline-none focus:border-brand-500 cursor-pointer"
+                  >
+                    <option value="SEM_CANCELADOS">Sem os Cancelados</option>
+                    <option value="TODOS">Todos os Status</option>
+                    <option value="SEM_ENTREGUES">Em Aberto (Sem Entregues/Cancelados)</option>
+                    <option value="PENDENTE">Pendente</option>
+                    <option value="CONFIRMADO">Confirmado</option>
+                    <option value="EM_PRODUCAO">Em Produção</option>
+                    <option value="PRONTO">Pronto</option>
+                    <option value="EM_ROTA">Em Rota</option>
+                    <option value="ENTREGUE">Entregue</option>
+                    <option value="CANCELADO">Cancelado</option>
+                  </select>
+                  <ChevronDown
+                    className="w-4 h-4 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                </div>
+              </div>
+
               <div>
                 <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">
                   Unidade de Origem

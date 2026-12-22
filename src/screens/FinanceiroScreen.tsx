@@ -66,6 +66,7 @@ import {
   getOrderBonifiedCommercialValue,
   isOrderPureBonified,
 } from '../utils/bonificacao';
+import { isReplenishmentOrder } from '../utils/orderStatusStyles';
 import { getUnitColorScheme } from '../utils/unitColors';
 import {
   AlertCircle,
@@ -493,9 +494,11 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
   const allEligibleFinancialRows = useMemo(
     () =>
       orders
-        .filter(isOrderEligibleForFinancial)
+        .filter(order =>
+          isOrderEligibleForFinancial(order, recordsByOrderId.get(order.id), financialChannels)
+        )
         .map(order => ({ order, record: recordsByOrderId.get(order.id) })),
-    [orders, recordsByOrderId]
+    [orders, recordsByOrderId, financialChannels]
   );
 
   const scopedEligibleOrders = useMemo(() => {
@@ -529,7 +532,11 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     };
 
     return orders.filter(order => {
-      if (!isOrderEligibleForFinancial(order)) return false;
+      if (
+        !isOrderEligibleForFinancial(order, recordsByOrderId.get(order.id), financialChannels)
+      ) {
+        return false;
+      }
       const matchesUnit =
         activeUnitId === 'all' ||
         resolveOrderBillingUnitId(order) === activeUnitId;
@@ -2098,7 +2105,7 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
     }
 
     const sourceList = orders
-      .filter(isOrderEligibleForFinancial)
+      .filter(order => order.status !== 'CANCELADO' && !isReplenishmentOrder(order))
       .map(order => ({
         order,
         record: recordsByOrderId.get(order.id),
@@ -2113,38 +2120,9 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         continue;
       }
 
-      if (billingReportStatus === 'CONCILIADO') {
-        if (getEffectiveReconciliationStatus(order, record) !== 'CONCILIADO') continue;
-      } else if (billingReportStatus === 'NAO_CONCILIADO') {
-        if (getEffectiveReconciliationStatus(order, record) === 'CONCILIADO') continue;
-      } else if (billingReportStatus === 'NF_EMITIDA') {
-        if (getEffectiveInvoiceStatus(record) !== 'EMITIDA') continue;
-      } else if (billingReportStatus === 'NF_PENDENTE') {
-        if (getEffectiveInvoiceStatus(record) !== 'PENDENTE') continue;
-      }
-
-      const { entries, entriesTotal, saldoDevedor } = getOrderRowMetrics(order, record);
-
-      const rawStatementDates = entries
-        .map(ent => {
-          const isCash = isEntryCash(ent, financialChannels);
-          return toLocalDateInput(ent.dataExtrato || (isCash ? ent.dataPagamento : '') || '');
-        })
-        .filter(Boolean);
-
-      if (rawStatementDates.length === 0 && record?.dataExtrato) {
-        const fallbackIso = toLocalDateInput(record.dataExtrato);
-        if (fallbackIso) rawStatementDates.push(fallbackIso);
-      }
-
-      const uniqueSortedDates = Array.from(new Set(rawStatementDates)).sort((a, b) =>
-        a.localeCompare(b)
-      );
-      const dataExtratoIso =
-        uniqueSortedDates.length > 0 ? uniqueSortedDates[uniqueSortedDates.length - 1] : '';
-
-      const isPureBonifiedOrder = isOrderPureBonified(order, record, financialChannels);
-      if (isPureBonifiedOrder) {
+      const isBonifiedForReport =
+        Boolean(order.bonificado) || isOrderPureBonified(order, record, financialChannels);
+      if (isBonifiedForReport) {
         const dataPedidoIso =
           toLocalDateInput(order.dataPedido || '') ||
           toLocalDateInput(record?.dataPagamento || '');
@@ -2178,6 +2156,36 @@ export const FinanceiroScreen: React.FC<FinanceiroScreenProps> = ({
         });
         continue;
       }
+
+      if (billingReportStatus === 'CONCILIADO') {
+        if (getEffectiveReconciliationStatus(order, record) !== 'CONCILIADO') continue;
+      } else if (billingReportStatus === 'NAO_CONCILIADO') {
+        if (getEffectiveReconciliationStatus(order, record) === 'CONCILIADO') continue;
+      } else if (billingReportStatus === 'NF_EMITIDA') {
+        if (getEffectiveInvoiceStatus(record) !== 'EMITIDA') continue;
+      } else if (billingReportStatus === 'NF_PENDENTE') {
+        if (getEffectiveInvoiceStatus(record) !== 'PENDENTE') continue;
+      }
+
+      const { entries, entriesTotal, saldoDevedor } = getOrderRowMetrics(order, record);
+
+      const rawStatementDates = entries
+        .map(ent => {
+          const isCash = isEntryCash(ent, financialChannels);
+          return toLocalDateInput(ent.dataExtrato || (isCash ? ent.dataPagamento : '') || '');
+        })
+        .filter(Boolean);
+
+      if (rawStatementDates.length === 0 && record?.dataExtrato) {
+        const fallbackIso = toLocalDateInput(record.dataExtrato);
+        if (fallbackIso) rawStatementDates.push(fallbackIso);
+      }
+
+      const uniqueSortedDates = Array.from(new Set(rawStatementDates)).sort((a, b) =>
+        a.localeCompare(b)
+      );
+      const dataExtratoIso =
+        uniqueSortedDates.length > 0 ? uniqueSortedDates[uniqueSortedDates.length - 1] : '';
 
       if (billingReportStartDate || billingReportEndDate) {
         if (!dataExtratoIso) continue;

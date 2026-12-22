@@ -3956,7 +3956,7 @@ export const PedidosScreen: React.FC<PedidosScreenProps> = ({
                 ) : editingOrder.bonificado && (editingOrder.valorTotal || 0) <= 0.009 ? (
                   <div className="p-2.5 sm:p-3 rounded-xl bg-purple-50 border border-purple-200 text-xs text-purple-900 font-semibold flex items-center gap-2">
                     <Gift className="w-4 h-4 text-purple-700 shrink-0" />
-                    <span>Cortesia • Sem cobrança — será conciliado automaticamente no Financeiro (NF Dispensada).</span>
+                    <span>Cortesia • Sem cobrança — dispensado de conciliação no Financeiro (NF Dispensada).</span>
                   </div>
                 ) : (
                 <div className="space-y-1.5 sm:space-y-2.5">

@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { normalizeSearchText } from '../utils/textSearch';
 import { Order, OrderStatus, Product, StoreUnit, Customer, StockItem } from '../types';
-import { ORDER_CARD_STATUS_STYLES } from '../utils/orderStatusStyles';
+import { ORDER_CARD_STATUS_STYLES, isReplenishmentOrder } from '../utils/orderStatusStyles';
 import { formatDeliveryTimeRange } from '../utils/deliveryTimeRange';
 import {
   PAYMENT_STATUS_BADGE_CLASSES,
@@ -10,7 +10,7 @@ import {
   getOrderPaidAmount,
   getOrderRemainingAmount,
 } from '../utils/paymentStatus';
-import { Printer, Clock, MapPin, Phone, CheckCircle, Tag, Layers, MessageSquare, ChevronDown, ChevronRight, X, Download, Calendar, Filter, RotateCcw, ExternalLink, Lock, Store } from 'lucide-react';
+import { Printer, Clock, MapPin, Phone, CheckCircle, Tag, Layers, MessageSquare, ChevronDown, ChevronRight, X, Download, Calendar, Filter, RotateCcw, ExternalLink, Lock, Store, Eye, EyeOff } from 'lucide-react';
 import { ViewModeToggle } from '../components/ViewModeToggle';
 import { PrintReportHeader } from '../components/PrintReportHeader';
 import { HybridFilterSort } from '../components/HybridFilterSort';
@@ -43,8 +43,11 @@ interface EntregasScreenProps {
   onVerifyPin?: (pin: string) => Promise<boolean> | boolean;
 }
 
-const KANBAN_STAGE_CONFIG: Array<{
-  status: OrderStatus;
+type KanbanColumnKey = 'RETIRADA' | 'ENTREGA' | 'EM_ROTA' | 'ENTREGUE' | 'CANCELADO';
+
+const KANBAN_COLUMN_CONFIG: Array<{
+  key: KanbanColumnKey;
+  targetStatus: OrderStatus;
   title: string;
   dotClass: string;
   headerClass: string;
@@ -52,15 +55,26 @@ const KANBAN_STAGE_CONFIG: Array<{
   dropRingClass: string;
 }> = [
   {
-    status: 'PRONTO',
-    title: 'Pronto',
+    key: 'RETIRADA',
+    targetStatus: 'PRONTO',
+    title: 'Retirada',
+    dotClass: 'bg-teal-500',
+    headerClass: 'bg-teal-50 border-teal-200 text-teal-900',
+    badgeClass: 'bg-teal-100 text-teal-800 border-teal-300',
+    dropRingClass: 'ring-2 ring-teal-400 bg-teal-50/40',
+  },
+  {
+    key: 'ENTREGA',
+    targetStatus: 'PRONTO',
+    title: 'Entrega',
     dotClass: 'bg-purple-500',
     headerClass: 'bg-purple-50 border-purple-200 text-purple-900',
     badgeClass: 'bg-purple-100 text-purple-800 border-purple-300',
     dropRingClass: 'ring-2 ring-purple-400 bg-purple-50/40',
   },
   {
-    status: 'EM_ROTA',
+    key: 'EM_ROTA',
+    targetStatus: 'EM_ROTA',
     title: 'Em Rota',
     dotClass: 'bg-sky-500',
     headerClass: 'bg-sky-50 border-sky-200 text-sky-900',
@@ -68,7 +82,8 @@ const KANBAN_STAGE_CONFIG: Array<{
     dropRingClass: 'ring-2 ring-sky-400 bg-sky-50/40',
   },
   {
-    status: 'ENTREGUE',
+    key: 'ENTREGUE',
+    targetStatus: 'ENTREGUE',
     title: 'Entregue',
     dotClass: 'bg-emerald-500',
     headerClass: 'bg-emerald-50 border-emerald-200 text-emerald-900',
@@ -76,7 +91,8 @@ const KANBAN_STAGE_CONFIG: Array<{
     dropRingClass: 'ring-2 ring-emerald-400 bg-emerald-50/40',
   },
   {
-    status: 'CANCELADO',
+    key: 'CANCELADO',
+    targetStatus: 'CANCELADO',
     title: 'Cancelado',
     dotClass: 'bg-rose-500',
     headerClass: 'bg-rose-50 border-rose-200 text-rose-900',
@@ -84,6 +100,33 @@ const KANBAN_STAGE_CONFIG: Array<{
     dropRingClass: 'ring-2 ring-rose-400 bg-rose-50/40',
   },
 ];
+
+function getKanbanColumnForOrder(order: Order): KanbanColumnKey {
+  if (order.status === 'PRONTO') {
+    return order.tipoEntrega === 'RETIRADA' ? 'RETIRADA' : 'ENTREGA';
+  }
+  if (order.status === 'EM_ROTA') return 'EM_ROTA';
+  if (order.status === 'ENTREGUE') return 'ENTREGUE';
+  return 'CANCELADO';
+}
+
+function canDropOrderOnKanbanColumn(order: Order, targetCol: KanbanColumnKey): boolean {
+  if (getKanbanColumnForOrder(order) === targetCol) return false;
+  if (order.tipoEntrega === 'RETIRADA') {
+    return targetCol === 'RETIRADA' || targetCol === 'ENTREGUE' || targetCol === 'CANCELADO';
+  }
+  return targetCol !== 'RETIRADA';
+}
+
+function formatKanbanStatusLabel(order: Order, status: OrderStatus): string {
+  if (status === 'PRONTO') {
+    return order.tipoEntrega === 'RETIRADA' ? 'Retirada' : 'Entrega';
+  }
+  if (status === 'EM_ROTA') return 'Em Rota';
+  if (status === 'ENTREGUE') return 'Entregue';
+  if (status === 'CANCELADO') return 'Cancelado';
+  return status.replace('_', ' ');
+}
 
 function resolveUnitCityState(unit?: StoreUnit, rawAddr = ''): { city: string; state: string } {
   const phoneDigits = (unit?.telefone || '').replace(/\D/g, '');
@@ -171,17 +214,21 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
 }) => {
   const toggleRouteDelivery = (orderId: string) => {
     if (!onChangeSelectedDeliveryIds) return;
-    const targetOrder = orders.find(o => o.id === orderId);
-    if (
-      (targetOrder?.status === 'ENTREGUE' || targetOrder?.status === 'CANCELADO') &&
-      !selectedDeliveryIds.includes(orderId)
-    ) {
-      return;
-    }
     if (selectedDeliveryIds.includes(orderId)) {
       onChangeSelectedDeliveryIds(selectedDeliveryIds.filter(id => id !== orderId));
     } else {
       onChangeSelectedDeliveryIds([...selectedDeliveryIds, orderId]);
+    }
+  };
+
+  const toggleSelectColumnOrders = (columnOrders: Order[]) => {
+    if (!onChangeSelectedDeliveryIds || columnOrders.length === 0) return;
+    const colIds = columnOrders.map(o => o.id);
+    const allSelected = colIds.every(id => selectedDeliveryIds.includes(id));
+    if (allSelected) {
+      onChangeSelectedDeliveryIds(selectedDeliveryIds.filter(id => !colIds.includes(id)));
+    } else {
+      onChangeSelectedDeliveryIds(Array.from(new Set([...selectedDeliveryIds, ...colIds])));
     }
   };
   const [selectedOrderForPrint, setSelectedOrderForPrint] = useState<Order | null>(null);
@@ -195,7 +242,8 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
   const [confirmPinError, setConfirmPinError] = useState<string | null>(null);
   const [isVerifyingPin, setIsVerifyingPin] = useState(false);
   const [draggedOrderId, setDraggedOrderId] = useState<string | null>(null);
-  const [dragOverStage, setDragOverStage] = useState<OrderStatus | null>(null);
+  const [dragOverStage, setDragOverStage] = useState<KanbanColumnKey | null>(null);
+  const [showCancelledKanban, setShowCancelledKanban] = useState<boolean>(false);
   const [printMode, setPrintMode] = useState<'receipt' | 'label' | 'batch_labels' | 'report'>('receipt');
   const [labelFormat, setLabelFormat] = useState<'A4361' | '6181'>('A4361');
   const [labelColorMode, setLabelColorMode] = useState<'COLOR' | 'BW'>('COLOR');
@@ -343,13 +391,71 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
     [units]
   );
 
+  const kanbanEligibleOrders = useMemo(
+    () =>
+      orders.filter(
+        o =>
+          ALLOWED_DELIVERY_STATUSES.includes(o.status) &&
+          (o.tipoEntrega === 'DELIVERY' || (o.tipoEntrega === 'RETIRADA' && !isReplenishmentOrder(o)))
+      ),
+    [orders]
+  );
+
   const kanbanDeliveries = useMemo(
     () =>
-      deliveryOrders
+      kanbanEligibleOrders
         .filter(o => matchesDateAndSearch(o, kanbanDateFilterMode, kanbanCustomDate))
         .sort((a, b) => new Date(a.dataHoraEntrega).getTime() - new Date(b.dataHoraEntrega).getTime()),
-    [deliveryOrders, kanbanDateFilterMode, kanbanCustomDate, destinationUnitFilter, searchTerm, todayKey, tomorrowKey, next7DaysEndKey, customers]
+    [kanbanEligibleOrders, kanbanDateFilterMode, kanbanCustomDate, destinationUnitFilter, searchTerm, todayKey, tomorrowKey, next7DaysEndKey, customers]
   );
+
+  const cancelledKanbanCount = useMemo(
+    () => kanbanDeliveries.filter(o => o.status === 'CANCELADO').length,
+    [kanbanDeliveries]
+  );
+
+  const visibleKanbanColumns = useMemo(
+    () =>
+      showCancelledKanban
+        ? KANBAN_COLUMN_CONFIG
+        : KANBAN_COLUMN_CONFIG.filter(c => c.key !== 'CANCELADO'),
+    [showCancelledKanban]
+  );
+
+  const visibleKanbanDeliveries = useMemo(
+    () =>
+      showCancelledKanban
+        ? kanbanDeliveries
+        : kanbanDeliveries.filter(o => o.status !== 'CANCELADO'),
+    [kanbanDeliveries, showCancelledKanban]
+  );
+
+  const filteredReportOrders = useMemo(() => {
+    if (viewMode === 'KANBAN') return visibleKanbanDeliveries;
+    return kanbanEligibleOrders.filter(o => {
+      if (statusFilter === 'SEM_ENTREGUES') {
+        if (o.status === 'ENTREGUE' || o.status === 'CANCELADO') return false;
+      } else if (statusFilter === 'SO_ENTREGUES') {
+        if (o.status !== 'ENTREGUE') return false;
+      } else if (statusFilter === 'SO_CANCELADOS') {
+        if (o.status !== 'CANCELADO') return false;
+      }
+      return matchesDateAndSearch(o, dateFilterMode, customDate);
+    });
+  }, [
+    viewMode,
+    visibleKanbanDeliveries,
+    kanbanEligibleOrders,
+    statusFilter,
+    dateFilterMode,
+    customDate,
+    destinationUnitFilter,
+    searchTerm,
+    todayKey,
+    tomorrowKey,
+    next7DaysEndKey,
+    customers,
+  ]);
 
   const resolveDestinationUnit = (order: Order): StoreUnit | undefined => {
     const destId = resolveOrderBillingUnitId(order);
@@ -492,13 +598,25 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
     }, 150);
   };
 
-  const activeVisibleDeliveries = viewMode === 'KANBAN' ? kanbanDeliveries : pendingDeliveries;
+  const activeVisibleDeliveries = viewMode === 'KANBAN' ? visibleKanbanDeliveries : pendingDeliveries;
 
   const selectedDeliveriesForLabels = useMemo(() => {
     const inFiltered = activeVisibleDeliveries.filter(o => selectedDeliveryIds.includes(o.id));
     if (inFiltered.length > 0) return inFiltered;
-    return deliveryOrders.filter(o => selectedDeliveryIds.includes(o.id));
-  }, [activeVisibleDeliveries, deliveryOrders, selectedDeliveryIds]);
+    return kanbanEligibleOrders.filter(o => selectedDeliveryIds.includes(o.id));
+  }, [activeVisibleDeliveries, kanbanEligibleOrders, selectedDeliveryIds]);
+
+  const selectedRouteDeliveriesCount = useMemo(
+    () =>
+      orders.filter(
+        o =>
+          selectedDeliveryIds.includes(o.id) &&
+          o.tipoEntrega === 'DELIVERY' &&
+          o.status !== 'ENTREGUE' &&
+          o.status !== 'CANCELADO'
+      ).length,
+    [orders, selectedDeliveryIds]
+  );
 
   useEffect(() => {
     if (!isBatchLabelsChoiceOpen) return;
@@ -531,6 +649,7 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
     viewMode === 'KANBAN'
       ? kanbanDateFilterMode !== 'HOJE' ||
         destinationUnitFilter !== 'TODAS' ||
+        showCancelledKanban ||
         searchTerm.trim() !== ''
       : statusFilter !== 'SEM_ENTREGUES' ||
         dateFilterMode !== 'TODAS' ||
@@ -542,6 +661,7 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
       setKanbanDateFilterMode('HOJE');
       setKanbanCustomDate(todayKey);
       setDestinationUnitFilter('TODAS');
+      setShowCancelledKanban(false);
       setSearchTerm('');
       return;
     }
@@ -611,7 +731,7 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
     if (searchTerm.trim()) {
       parts.push(`Busca: "${searchTerm.trim()}"`);
     }
-    const visibleCount = viewMode === 'KANBAN' ? kanbanDeliveries.length : pendingDeliveries.length;
+    const visibleCount = viewMode === 'KANBAN' ? visibleKanbanDeliveries.length : pendingDeliveries.length;
     return `${visibleCount} entrega(s) • ${parts.join(' • ')}`;
   })();
 
@@ -637,29 +757,29 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
           <button
             type="button"
             onClick={() => {
-              if (selectedDeliveryIds.length > 0 && onOpenRouteTool) {
+              if (selectedRouteDeliveriesCount > 0 && onOpenRouteTool) {
                 onOpenRouteTool();
                 return;
               }
               if (!onChangeSelectedDeliveryIds) return;
               const readyIds = activeVisibleDeliveries
-                .filter(o => o.status === 'PRONTO')
+                .filter(o => o.tipoEntrega === 'DELIVERY' && o.status === 'PRONTO')
                 .map(o => o.id);
               onChangeSelectedDeliveryIds(readyIds);
             }}
             className={`h-8 w-8 p-0 inline-flex items-center justify-center rounded-lg transition-colors border shrink-0 ${
-              selectedDeliveryIds.length > 0
+              selectedRouteDeliveriesCount > 0
                 ? 'bg-brand-600 text-white border-brand-600 hover:bg-brand-700'
                 : 'bg-white text-slate-700 border-slate-300 hover:border-brand-500'
             }`}
             title={
-              selectedDeliveryIds.length > 0
-                ? `Rota (${selectedDeliveryIds.length} selecionada(s)) — Abrir ferramenta Roteiro`
+              selectedRouteDeliveriesCount > 0
+                ? `Rota (${selectedRouteDeliveriesCount} selecionada(s)) — Abrir ferramenta Roteiro`
                 : 'Selecionar entregas com status Pronto para planejar rota'
             }
             aria-label={
-              selectedDeliveryIds.length > 0
-                ? `Rota (${selectedDeliveryIds.length} selecionada(s)) — Abrir ferramenta Roteiro`
+              selectedRouteDeliveriesCount > 0
+                ? `Rota (${selectedRouteDeliveriesCount} selecionada(s)) — Abrir ferramenta Roteiro`
                 : 'Selecionar entregas com status Pronto para planejar rota'
             }
           >
@@ -669,8 +789,8 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
             <button
               type="button"
               onClick={() => onChangeSelectedDeliveryIds?.([])}
-              title="Limpar Rota"
-              aria-label="Limpar Rota"
+              title="Limpar seleção"
+              aria-label="Limpar seleção"
               className="h-8 w-8 p-0 inline-flex items-center justify-center rounded-lg text-slate-600 bg-slate-100 border border-slate-200 hover:bg-slate-200 transition-colors shrink-0"
             >
               <X className="w-4 h-4" />
@@ -680,8 +800,8 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
           <button
             type="button"
             onClick={() => setIsReportModalOpen(true)}
-            title="Exportar Relatório de Entregas (PDF / XLSX)"
-            aria-label="Exportar Relatório de Entregas (PDF / XLSX)"
+            title="Exportar Relatório de Entregas e Retiradas (PDF / XLSX)"
+            aria-label="Exportar Relatório de Entregas e Retiradas (PDF / XLSX)"
             className="flex items-center justify-center h-8 w-8 p-0 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors shadow-xs cursor-pointer shrink-0"
           >
             <Download className="w-4 h-4 text-slate-500" />
@@ -847,6 +967,26 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
               />
             )}
             {renderDestinationUnitFilter()}
+            <button
+              type="button"
+              onClick={() => setShowCancelledKanban(prev => !prev)}
+              aria-pressed={showCancelledKanban}
+              title={showCancelledKanban ? 'Ocultar coluna Cancelado' : 'Mostrar coluna Cancelado'}
+              className={`inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                showCancelledKanban
+                  ? 'bg-rose-50 border-rose-300 text-rose-800'
+                  : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              {showCancelledKanban ? (
+                <Eye className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+              ) : (
+                <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              )}
+              <span>
+                Cancelado{cancelledKanbanCount > 0 ? ` (${cancelledKanbanCount})` : ''}
+              </span>
+            </button>
             {hasActiveFilters && (
               <button
                 type="button"
@@ -972,22 +1112,42 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
             : 'flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden p-3 sm:p-6 print:hidden'
         }
       >
-        {viewMode === 'KANBAN' ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5 items-start min-w-0">
-            {KANBAN_STAGE_CONFIG.map(col => {
-              const stageOrders = kanbanDeliveries.filter(o => o.status === col.status);
+        {viewMode === 'KANBAN' ? (() => {
+          const draggedOrder = draggedOrderId
+            ? kanbanDeliveries.find(o => o.id === draggedOrderId) || null
+            : null;
+          return (
+          <div className={`grid grid-cols-1 md:grid-cols-2 ${showCancelledKanban ? 'xl:grid-cols-5' : 'xl:grid-cols-4'} gap-3.5 items-start min-w-0`}>
+            {visibleKanbanColumns.map(col => {
+              const stageOrders = kanbanDeliveries.filter(o => getKanbanColumnForOrder(o) === col.key);
               const stageTotal = stageOrders.reduce((acc, o) => acc + (Number(o.valorTotal) || 0), 0);
-              const isDropTarget = dragOverStage === col.status;
+              const selectedInColCount = stageOrders.filter(o => selectedDeliveryIds.includes(o.id)).length;
+              const isAllColSelected = stageOrders.length > 0 && selectedInColCount === stageOrders.length;
+              const isPartiallyColSelected =
+                selectedInColCount > 0 && selectedInColCount < stageOrders.length;
+              const canAcceptDrop = draggedOrder
+                ? canDropOrderOnKanbanColumn(draggedOrder, col.key)
+                : false;
+              const isDropTarget = dragOverStage === col.key && canAcceptDrop;
+              const isDimmedColumn = Boolean(
+                draggedOrder &&
+                  !canAcceptDrop &&
+                  getKanbanColumnForOrder(draggedOrder) !== col.key
+              );
 
               return (
                 <div
-                  key={col.status}
+                  key={col.key}
                   onDragOver={(e) => {
-                    e.preventDefault();
-                    if (dragOverStage !== col.status) setDragOverStage(col.status);
+                    if (canAcceptDrop) {
+                      e.preventDefault();
+                      if (dragOverStage !== col.key) setDragOverStage(col.key);
+                    } else if (dragOverStage === col.key) {
+                      setDragOverStage(null);
+                    }
                   }}
                   onDragLeave={() => {
-                    if (dragOverStage === col.status) setDragOverStage(null);
+                    if (dragOverStage === col.key) setDragOverStage(null);
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
@@ -996,15 +1156,35 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                     setDraggedOrderId(null);
                     if (!droppedId) return;
                     const droppedOrder = kanbanDeliveries.find(o => o.id === droppedId);
-                    if (!droppedOrder || droppedOrder.status === col.status) return;
-                    setPendingStatusConfirm({ order: droppedOrder, nextStatus: col.status });
+                    if (!droppedOrder || !canDropOrderOnKanbanColumn(droppedOrder, col.key)) return;
+                    setPendingStatusConfirm({ order: droppedOrder, nextStatus: col.targetStatus });
                   }}
                   className={`rounded-xl border border-slate-200 bg-slate-50/80 flex flex-col min-w-0 transition-all ${
                     isDropTarget ? col.dropRingClass : ''
-                  }`}
+                  } ${isDimmedColumn ? 'opacity-60' : ''}`}
                 >
                   <div className={`px-3 py-2.5 rounded-t-xl border-b flex items-center justify-between gap-2 ${col.headerClass}`}>
                     <div className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        ref={(el) => {
+                          if (el) el.indeterminate = isPartiallyColSelected;
+                        }}
+                        disabled={stageOrders.length === 0}
+                        checked={isAllColSelected}
+                        onChange={() => toggleSelectColumnOrders(stageOrders)}
+                        title={
+                          stageOrders.length === 0
+                            ? `Nenhum pedido em ${col.title}`
+                            : isAllColSelected
+                            ? `Desmarcar todos os ${stageOrders.length} pedido(s) de ${col.title}`
+                            : `Selecionar todos os ${stageOrders.length} pedido(s) de ${col.title}`
+                        }
+                        aria-label={`Selecionar todos os pedidos de ${col.title}`}
+                        className={`w-3.5 h-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500 shrink-0 ${
+                          stageOrders.length === 0 ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+                        }`}
+                      />
                       <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${col.dotClass}`} />
                       <h3 className="text-xs font-bold uppercase tracking-wide truncate">{col.title}</h3>
                       <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full border ${col.badgeClass}`}>
@@ -1019,12 +1199,16 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                   <div className="p-2.5 space-y-2.5 min-h-[140px]">
                     {stageOrders.length === 0 ? (
                       <div className="py-8 text-center text-[11px] text-slate-400 border border-dashed border-slate-200 rounded-lg bg-white/60">
-                        Nenhuma entrega em {col.title}
+                        {col.key === 'RETIRADA'
+                          ? 'Nenhuma retirada pendente'
+                          : `Nenhum pedido em ${col.title}`}
                       </div>
                     ) : (
                       stageOrders.map(order => {
                         const destUnit = resolveDestinationUnit(order);
-                        const isLockedForRoute = order.status === 'ENTREGUE' || order.status === 'CANCELADO';
+                        const isPickup = order.tipoEntrega === 'RETIRADA';
+                        const isRouteEligible =
+                          !isPickup && order.status !== 'ENTREGUE' && order.status !== 'CANCELADO';
                         const isSelectedForRoute = selectedDeliveryIds.includes(order.id);
                         const hasPhone = Boolean(normalizePhoneForWhatsApp(order.clienteTelefone));
                         const hasAddress = Boolean((order.enderecoEntrega || '').trim());
@@ -1044,7 +1228,7 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                               setDragOverStage(null);
                             }}
                             className={`rounded-xl p-3 shadow-xs border transition-all bg-white space-y-2 min-w-0 ${
-                              !isLockedForRoute && isSelectedForRoute
+                              isSelectedForRoute
                                 ? 'ring-2 ring-brand-500/40 border-brand-500'
                                 : 'border-slate-200 hover:border-slate-300'
                             } ${draggedOrderId === order.id ? 'opacity-60' : ''}`}
@@ -1054,17 +1238,15 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                               <div className="flex items-start gap-2 min-w-0">
                                 <input
                                   type="checkbox"
-                                  disabled={isLockedForRoute}
-                                  checked={!isLockedForRoute && isSelectedForRoute}
+                                  checked={isSelectedForRoute}
                                   onChange={() => toggleRouteDelivery(order.id)}
                                   title={
-                                    isLockedForRoute
-                                      ? 'Pedido entregue/cancelado não pode ser selecionado para a rota'
-                                      : 'Incluir esta entrega no roteirizador Google Maps'
+                                    isRouteEligible
+                                      ? 'Selecionar pedido para rota e/ou impressão de etiquetas'
+                                      : 'Selecionar pedido (ex.: impressão de etiquetas)'
                                   }
-                                  className={`mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500 ${
-                                    isLockedForRoute ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
-                                  }`}
+                                  aria-label={`Selecionar pedido ${order.numeroPedido}`}
+                                  className="mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500 cursor-pointer"
                                 />
                                 <div className="min-w-0">
                                   <button
@@ -1078,9 +1260,16 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                                   >
                                     {order.numeroPedido}
                                   </button>
-                                  <span className="text-[10px] text-slate-500 block truncate">
-                                    Destino: {destUnit?.nome || 'Unidade'}
-                                  </span>
+                                  <div className="flex items-center gap-1 min-w-0">
+                                    <span className="text-[10px] text-slate-500 truncate">
+                                      Destino: {destUnit?.nome || 'Unidade'}
+                                    </span>
+                                    {isPickup && (
+                                      <span className="text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-teal-50 text-teal-800 border border-teal-200 shrink-0">
+                                        Retirada
+                                      </span>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
                               <div className="flex items-center gap-1 text-[10px] font-mono font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 shrink-0">
@@ -1126,7 +1315,14 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                                 </div>
                               )}
 
-                              {hasAddress ? (
+                              {isPickup ? (
+                                <div className="flex items-start gap-1.5 text-[11px] text-teal-900 bg-teal-50/70 p-1.5 rounded-lg border border-teal-200">
+                                  <Store className="w-3 h-3 text-teal-600 shrink-0 mt-0.5" />
+                                  <span className="leading-tight truncate">
+                                    Retirada na loja: {destUnit?.nome || 'Unidade'}
+                                  </span>
+                                </div>
+                              ) : hasAddress ? (
                                 <a
                                   href={buildSingleDeliveryRouteUrl(order)}
                                   target="_blank"
@@ -1177,10 +1373,20 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                                   aria-label={`Estágio do pedido ${order.numeroPedido}`}
                                   className="appearance-none bg-transparent w-full h-full pl-2 pr-4 -mr-4 text-[11px] font-bold text-slate-800 focus:outline-none cursor-pointer"
                                 >
-                                  <option value="PRONTO">Pronto</option>
-                                  <option value="EM_ROTA">Em Rota</option>
-                                  <option value="ENTREGUE">Entregue</option>
-                                  <option value="CANCELADO">Cancelado</option>
+                                  {isPickup ? (
+                                    <>
+                                      <option value="PRONTO">Retirada</option>
+                                      <option value="ENTREGUE">Entregue</option>
+                                      <option value="CANCELADO">Cancelado</option>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <option value="PRONTO">Entrega</option>
+                                      <option value="EM_ROTA">Em Rota</option>
+                                      <option value="ENTREGUE">Entregue</option>
+                                      <option value="CANCELADO">Cancelado</option>
+                                    </>
+                                  )}
                                 </select>
                                 <ChevronDown className="w-3 h-3 text-slate-400 pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2" />
                               </div>
@@ -1234,7 +1440,8 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
               );
             })}
           </div>
-        ) : pendingDeliveries.length === 0 ? (
+          );
+        })() : pendingDeliveries.length === 0 ? (
           <div className="py-16 text-center text-slate-400 bg-white rounded-xl border border-slate-200">
             <CheckCircle className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
             <p className="text-sm font-semibold text-slate-700">Nenhuma entrega encontrada para esta data!</p>
@@ -2236,8 +2443,8 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
                 <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
                   Deseja alterar o status do pedido{' '}
                   <strong className="font-mono text-slate-900">{pendingStatusConfirm.order.numeroPedido}</strong> de{' '}
-                  <strong>{pendingStatusConfirm.order.status.replace('_', ' ')}</strong> para{' '}
-                  <strong>{pendingStatusConfirm.nextStatus.replace('_', ' ')}</strong>?
+                  <strong>{formatKanbanStatusLabel(pendingStatusConfirm.order, pendingStatusConfirm.order.status)}</strong> para{' '}
+                  <strong>{formatKanbanStatusLabel(pendingStatusConfirm.order, pendingStatusConfirm.nextStatus)}</strong>?
                 </p>
               </div>
 
@@ -2371,15 +2578,22 @@ export const EntregasScreen: React.FC<EntregasScreenProps> = ({
       <EntregasReportModal
         isOpen={isReportModalOpen}
         onClose={() => setIsReportModalOpen(false)}
-        allDeliveries={deliveryOrders}
-        filteredDeliveries={activeVisibleDeliveries}
+        allDeliveries={kanbanEligibleOrders}
+        filteredDeliveries={filteredReportOrders}
         products={products}
         units={units}
         customers={customers}
         initialDateFilter={viewMode === 'KANBAN' ? kanbanDateFilterMode : dateFilterMode}
         initialCustomDate={viewMode === 'KANBAN' ? kanbanCustomDate : customDate}
-        initialStatusFilter={statusFilter === 'SO_CANCELADOS' ? 'SEM_FILTRO' : statusFilter}
+        initialStatusFilter={
+          viewMode === 'KANBAN'
+            ? showCancelledKanban
+              ? 'SEM_FILTRO'
+              : 'SEM_CANCELADOS'
+            : statusFilter
+        }
         initialGroupBy={groupBy}
+        initialDestinationUnitId={destinationUnitFilter}
         searchTerm={searchTerm}
       />
     </div>

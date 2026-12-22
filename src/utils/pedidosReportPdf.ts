@@ -7,6 +7,7 @@ import {
   PedidosReportCombinedParts,
   PedidosReportColumnDef,
   PedidosReportData,
+  PedidosReportTone,
   computeBalancedColumnWidthsMm,
   getPedidosReportColumnTotal,
   getPedidosReportCombinedParts,
@@ -112,6 +113,33 @@ function computePdfColumnLayout(
   }
 
   return { columnWidths, fontSize, headFontSize, cellPadding };
+}
+
+function resolveCombinedTonePdfColor(
+  tone: PedidosReportTone | undefined,
+  isPrimary: boolean,
+  isBold: boolean
+): [number, number, number] {
+  switch (tone) {
+    case 'emerald':
+      return PDF_COLORS.brand700;
+    case 'blue':
+      return PDF_COLORS.blue700;
+    case 'amber':
+      return PDF_COLORS.amber800;
+    case 'purple':
+      return PDF_COLORS.purple800;
+    case 'indigo':
+      return PDF_COLORS.indigo800;
+    case 'rose':
+      return PDF_COLORS.rose700;
+    case 'slate':
+    default:
+      if (isPrimary) {
+        return isBold ? PDF_COLORS.slate900 : PDF_COLORS.slate700;
+      }
+      return PDF_COLORS.slate600;
+  }
 }
 
 function getOrderStatusPdfColors(
@@ -476,12 +504,12 @@ export function buildPedidosReportPdfDocument(
     didParseCell: hookData => {
       if (hookData.section === 'head') {
         hookData.cell.styles.halign = 'center';
-      } else if (
-        hookData.section === 'body' &&
-        combinedCells.has(`${hookData.row.index}:${hookData.column.index}`)
-      ) {
-        // Use bold during autoTable height measurement so bold Line 1 never clips
-        hookData.cell.styles.fontStyle = 'bold';
+      } else if (hookData.section === 'body') {
+        const entry = combinedCells.get(`${hookData.row.index}:${hookData.column.index}`);
+        if (entry && (entry.primaryBold !== false || Boolean(entry.secondaryBold))) {
+          // Use bold during autoTable height measurement so bold lines never clip
+          hookData.cell.styles.fontStyle = 'bold';
+        }
       }
     },
     willDrawCell: hookData => {
@@ -502,14 +530,18 @@ export function buildPedidosReportPdfDocument(
       const maxW = Math.max(4, hookData.cell.width - padX * 2);
       const primaryFontSize = layout.fontSize;
       const secondaryFontSize = Math.max(4.7, layout.fontSize - 0.6);
+      const primaryIsBold = entry.primaryBold !== false;
+      const secondaryIsBold = Boolean(entry.secondaryBold);
 
-      doc.setFont('helvetica', 'bold');
+      doc.setFont('helvetica', primaryIsBold ? 'bold' : 'normal');
       doc.setFontSize(primaryFontSize);
       const primaryLines = doc.splitTextToSize(entry.primary, maxW) as string[];
 
-      doc.setFont('helvetica', 'normal');
+      doc.setFont('helvetica', secondaryIsBold ? 'bold' : 'normal');
       doc.setFontSize(secondaryFontSize);
-      const secondaryLines = doc.splitTextToSize(entry.secondary, maxW) as string[];
+      const secondaryLines = entry.secondary
+        ? (doc.splitTextToSize(entry.secondary, maxW) as string[])
+        : [];
 
       const lineH1 = primaryFontSize * 0.405;
       const lineH2 = secondaryFontSize * 0.405;
@@ -532,29 +564,32 @@ export function buildPedidosReportPdfDocument(
           ? { align: 'right' as const }
           : undefined;
 
-      // Line 1: Bold primary text
-      doc.setFont('helvetica', 'bold');
+      // Line 1: Primary text
+      doc.setFont('helvetica', primaryIsBold ? 'bold' : 'normal');
       doc.setFontSize(primaryFontSize);
-      doc.setTextColor(...PDF_COLORS.slate900);
+      doc.setTextColor(
+        ...resolveCombinedTonePdfColor(entry.primaryTone, true, primaryIsBold)
+      );
       primaryLines.forEach(line => {
         doc.text(line, anchorX, cursorY, textOpts);
         cursorY += lineH1;
       });
 
-      // Line 2: Regular secondary text
-      const secColor =
-        entry.secondaryTone === 'blue'
-          ? PDF_COLORS.blue700
-          : entry.secondaryTone === 'amber'
-          ? PDF_COLORS.amber800
-          : PDF_COLORS.slate600;
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(secondaryFontSize);
-      doc.setTextColor(...secColor);
-      secondaryLines.forEach(line => {
-        doc.text(line, anchorX, cursorY, textOpts);
-        cursorY += lineH2;
-      });
+      // Line 2: Secondary text
+      if (secondaryLines.length > 0) {
+        const secColor = resolveCombinedTonePdfColor(
+          entry.secondaryTone,
+          false,
+          secondaryIsBold
+        );
+        doc.setFont('helvetica', secondaryIsBold ? 'bold' : 'normal');
+        doc.setFontSize(secondaryFontSize);
+        doc.setTextColor(...secColor);
+        secondaryLines.forEach(line => {
+          doc.text(line, anchorX, cursorY, textOpts);
+          cursorY += lineH2;
+        });
+      }
     },
   });
 

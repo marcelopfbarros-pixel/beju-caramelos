@@ -94,8 +94,50 @@ export function formatDateBR(dateStr?: string): string {
   return parsed.toLocaleDateString('pt-BR');
 }
 
-export function isOrderEligibleForFinancial(order: Order): boolean {
-  return order.status !== 'CANCELADO' && !isReplenishmentOrder(order);
+export function isOrderExemptFromFinancialReconciliation(
+  order: Order,
+  record?: OrderFinancialRecord,
+  channels: FinancialPaymentChannel[] = DEFAULT_FINANCIAL_PAYMENT_CHANNELS
+): boolean {
+  if (order.bonificado) return true;
+  if (!record) return false;
+  const effectiveChannels =
+    channels.length > 0 ? channels : DEFAULT_FINANCIAL_PAYMENT_CHANNELS;
+  const entries: OrderFinancialPaymentEntry[] =
+    record.lancamentos && record.lancamentos.length > 0
+      ? record.lancamentos
+      : record.meioPagamentoId ||
+        record.meioPagamentoNome ||
+        record.dataPagamento ||
+        record.dataExtrato ||
+        record.valorConciliado > 0
+      ? [
+          {
+            id: `legacy-${record.pedidoId}`,
+            dataPagamento: record.dataPagamento || '',
+            dataExtrato: record.dataExtrato || '',
+            meioPagamentoId: record.meioPagamentoId,
+            meioPagamentoNome: record.meioPagamentoNome || '',
+            valor: record.valorConciliado || 0,
+            referenciaExtrato: record.referenciaExtrato || '',
+          },
+        ]
+      : [];
+  if (!entries.some(e => isEntryBonificado(e, effectiveChannels))) return false;
+  const nonBonificadoCash = entries
+    .filter(e => !isEntryBonificado(e, effectiveChannels))
+    .reduce((sum, e) => sum + Math.max(0, Number(e.valor) || 0), 0);
+  return nonBonificadoCash <= 0.009;
+}
+
+export function isOrderEligibleForFinancial(
+  order: Order,
+  record?: OrderFinancialRecord,
+  channels?: FinancialPaymentChannel[]
+): boolean {
+  if (order.status === 'CANCELADO' || isReplenishmentOrder(order)) return false;
+  if (isOrderExemptFromFinancialReconciliation(order, record, channels)) return false;
+  return true;
 }
 
 export function isOrderOperationallyReadyForInvoice(order: Order): boolean {
@@ -144,9 +186,10 @@ export function isOrderReadyForInvoice(
 
 export function isOrderPendingFinancialAction(
   order: Order,
-  record?: OrderFinancialRecord
+  record?: OrderFinancialRecord,
+  channels?: FinancialPaymentChannel[]
 ): boolean {
-  if (!isOrderEligibleForFinancial(order)) return false;
+  if (!isOrderEligibleForFinancial(order, record, channels)) return false;
   return (
     getEffectiveReconciliationStatus(order, record) !== 'CONCILIADO' ||
     getEffectiveInvoiceStatus(record) === 'PENDENTE'
@@ -376,10 +419,10 @@ export function computeFinancialSummary(
   const channelTotals = new Map<string, { orderIds: Set<string>; amount: number }>();
 
   for (const order of orders) {
-    if (!isOrderEligibleForFinancial(order)) continue;
+    const record = recordsByOrderId.get(order.id);
+    if (!isOrderEligibleForFinancial(order, record, channels)) continue;
     totalOrders += 1;
 
-    const record = recordsByOrderId.get(order.id);
     const recStatus = getEffectiveReconciliationStatus(order, record);
     const nfStatus = getEffectiveInvoiceStatus(record);
     const valorTotal = Math.max(0, Number(order.valorTotal) || 0);

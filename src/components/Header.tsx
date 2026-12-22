@@ -6,6 +6,7 @@ import { AuthModal } from './AuthModal';
 import { getSeasonalDecoration } from '../utils/seasonalDecoration';
 import { canOpenSettings } from '../utils/permissions';
 import { getUnitColorScheme } from '../utils/unitColors';
+import { APP_VERSION } from 'virtual:app-version';
 
 function isLocalHostedEnvironment(): boolean {
   if (typeof window === 'undefined') return true;
@@ -227,7 +228,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   const isLocalEnv = useMemo(() => isLocalHostedEnvironment(), []);
   const envHostLabel = typeof window !== 'undefined' ? window.location.host : '';
-  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0';
+  const appVersion = APP_VERSION || '1.0.0';
 
   return (
     <>

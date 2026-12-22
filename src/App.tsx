@@ -23,7 +23,6 @@ import {
   DEFAULT_FINANCIAL_PAYMENT_CHANNELS,
   isEntryBonificado,
   isOrderPendingFinancialAction,
-  toLocalDateInput,
 } from './utils/financialReconciliation';
 import {
   getBonificadoMotivoLabel,
@@ -1134,57 +1133,8 @@ export const App: React.FC = () => {
         return;
       }
 
-      const bonifChannel =
-        channels.find(c => c.categoria === 'BONIFICADO') ||
-        DEFAULT_FINANCIAL_PAYMENT_CHANNELS.find(c => c.categoria === 'BONIFICADO') ||
-        channels[0];
-      const existingBonifEntry = existing?.lancamentos?.find(
-        e => e.meioPagamentoNome?.toLowerCase().includes('bonificad')
-      );
-      const motivoLabel = getBonificadoMotivoLabel(targetOrder.bonificadoMotivo);
-      const record: OrderFinancialRecord = {
-        id: existing?.id || `fin-${targetOrder.id}`,
-        pedidoId: targetOrder.id,
-        conciliacaoStatus: 'CONCILIADO',
-        meioPagamentoId: bonifChannel?.id,
-        meioPagamentoNome: bonifChannel?.nome || 'Bonificado',
-        dataPagamento: toLocalDateInput(targetOrder.dataPedido),
-        dataExtrato: '',
-        valorConciliado: 0,
-        lancamentos: [
-          {
-            id: existingBonifEntry?.id || `ent-bonif-${targetOrder.id}`,
-            dataPagamento: toLocalDateInput(targetOrder.dataPedido),
-            dataExtrato: '',
-            meioPagamentoId: bonifChannel?.id,
-            meioPagamentoNome: bonifChannel?.nome || 'Bonificado',
-            valor: 0,
-            referenciaExtrato: motivoLabel,
-          },
-        ],
-        referenciaExtrato: motivoLabel,
-        nfStatus: existing?.nfStatus === 'EMITIDA' ? 'EMITIDA' : 'DISPENSADA',
-        observacoes: existing?.observacoes,
-        updatedAt: new Date().toISOString(),
-      };
-
-      setFinancialRecords(prev => {
-        const exists = prev.some(r => r.pedidoId === record.pedidoId);
-        return exists
-          ? prev.map(r => (r.pedidoId === record.pedidoId ? record : r))
-          : [record, ...prev];
-      });
-
-      if (isSupabaseOnline) {
-        try {
-          const savedRec = await SupabaseService.saveOrderFinancialRecord(record);
-          setFinancialRecords(prev =>
-            prev.map(r => (r.pedidoId === savedRec.pedidoId ? savedRec : r))
-          );
-        } catch (err) {
-          console.error('Erro ao auto-conciliar pedido bonificado no Financeiro:', err);
-        }
-      }
+      // Pedidos bonificados não precisam ser conciliados no Financeiro
+      return;
     };
 
     if (newOrder.bonificado && (!previousOrder || !previousOrder.bonificado)) {
@@ -3081,9 +3031,13 @@ export const App: React.FC = () => {
   const pendingFinancialCount = React.useMemo(
     () =>
       scopedOrders.filter(o =>
-        isOrderPendingFinancialAction(o, financialRecordsByOrderId.get(o.id))
+        isOrderPendingFinancialAction(
+          o,
+          financialRecordsByOrderId.get(o.id),
+          financialChannels
+        )
       ).length,
-    [scopedOrders, financialRecordsByOrderId]
+    [scopedOrders, financialRecordsByOrderId, financialChannels]
   );
 
   useEffect(() => {

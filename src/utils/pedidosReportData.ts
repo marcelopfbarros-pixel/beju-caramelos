@@ -320,18 +320,18 @@ export const PEDIDOS_REPORT_COLUMNS: PedidosReportColumnDef[] = [
   },
   {
     key: 'observacoes',
-    label: 'Observações',
-    shortLabel: 'Observações',
+    label: 'Observações / Status',
+    shortLabel: 'Observações / Status',
     isDefault: true,
     level: 'order',
     kind: 'text',
     align: 'left',
-    pdfWeight: 20,
-    pdfMinWidthMm: 16,
-    pdfMaxWidthMm: 52,
-    excelWch: 24,
-    excelMinWch: 12,
-    excelMaxWch: 36,
+    pdfWeight: 22,
+    pdfMinWidthMm: 20,
+    pdfMaxWidthMm: 54,
+    excelWch: 26,
+    excelMinWch: 16,
+    excelMaxWch: 38,
     isFlexible: true,
   },
   {
@@ -644,10 +644,43 @@ function resolveOrderUnitName(order: Order, unitMap: Map<string, StoreUnit>): st
   return unitMap.get(order.unidadeOrigemId)?.nome || 'Unidade';
 }
 
+export type PedidosReportTone =
+  | 'slate'
+  | 'emerald'
+  | 'blue'
+  | 'amber'
+  | 'purple'
+  | 'indigo'
+  | 'rose';
+
 export interface PedidosReportCombinedParts {
   primary: string;
   secondary: string;
-  secondaryTone?: 'slate' | 'blue' | 'amber';
+  primaryTone?: PedidosReportTone;
+  primaryBold?: boolean;
+  secondaryTone?: PedidosReportTone;
+  secondaryBold?: boolean;
+}
+
+function getOrderStatusTone(status: OrderStatus): PedidosReportTone {
+  switch (status) {
+    case 'PENDENTE':
+      return 'amber';
+    case 'CONFIRMADO':
+      return 'emerald';
+    case 'EM_PRODUCAO':
+      return 'blue';
+    case 'PRONTO':
+      return 'purple';
+    case 'EM_ROTA':
+      return 'indigo';
+    case 'ENTREGUE':
+      return 'slate';
+    case 'CANCELADO':
+      return 'rose';
+    default:
+      return 'slate';
+  }
 }
 
 export function getPedidosReportCombinedParts(
@@ -675,6 +708,28 @@ export function getPedidosReportCombinedParts(
         secondary: row.modalidadeLabel,
         secondaryTone: row.tipoEntrega === 'DELIVERY' ? 'blue' : 'amber',
       };
+    case 'observacoes': {
+      const trimmedObs = row.observacoes?.trim() || '';
+      const hasObs = Boolean(trimmedObs && trimmedObs !== '—');
+      if (hasObs) {
+        return {
+          primary: trimmedObs,
+          secondary: row.statusLabel,
+          primaryTone: 'slate',
+          primaryBold: false,
+          secondaryTone: getOrderStatusTone(row.status),
+          secondaryBold: true,
+        };
+      }
+      return {
+        primary: row.statusLabel,
+        secondary: '',
+        primaryTone: getOrderStatusTone(row.status),
+        primaryBold: true,
+        secondaryTone: 'slate',
+        secondaryBold: false,
+      };
+    }
     default:
       return null;
   }
@@ -687,7 +742,7 @@ export function getPedidosReportOrderCellText(
 ): string {
   const combined = getPedidosReportCombinedParts(row, colKey);
   if (combined) {
-    return `${combined.primary}\n${combined.secondary}`;
+    return combined.secondary ? `${combined.primary}\n${combined.secondary}` : combined.primary;
   }
 
   switch (colKey) {
